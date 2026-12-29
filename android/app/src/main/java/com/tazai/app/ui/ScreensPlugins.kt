@@ -365,7 +365,7 @@ private fun PluginCardDetail(
             )
         }
         Text(
-            "性格模板已存好，捏新角色时选用是下一步的事。",
+            "性格模板已存好，捏新角色时可以在顶部选用填充。",
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
     }

@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import com.tazai.app.data.RELATIONSHIPS
 import com.tazai.app.data.friendlyError
 import com.tazai.app.data.ImportPreview
 import com.tazai.app.data.parseMessageTimeMillis
+import com.tazai.app.data.PluginTemplateInfo
 import com.tazai.app.data.timeSeparatorLabel
 import com.tazai.app.data.statusCapsuleInnerWidthDp
 import com.tazai.app.data.statusCapsuleOverflowPx
@@ -316,7 +318,7 @@ fun StatusCapsule(text: String) {
 }
 
 /**
- * 关系选择：预设 chip + 「自定义」chip（炮友、青梅竹马、师徒……）。
+ * 关系选择：预设 chip + 「自定义」chip（青梅竹马、师徒、同事……）。
  * 已选值不在预设里时视为自定义并回显到输入框；创建/导入/资料页共用。
  */
 @Composable
@@ -349,7 +351,7 @@ fun RelationshipPicker(selected: String, onSelect: (String) -> Unit) {
                     customText = value.take(16)
                     onSelect(customText)
                 },
-                "比如：炮友、青梅竹马、师徒",
+                "比如：青梅竹马、师徒、同事",
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -377,11 +379,32 @@ fun CreateCharacterScreen(
     var gender by remember { mutableStateOf("女") }
     var metDate by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var templates by remember { mutableStateOf<List<PluginTemplateInfo>>(emptyList()) }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        templates = runCatching {
+            Api.plugins().flatMap { it.personalityTemplates }
+        }.getOrDefault(emptyList())
+    }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
             ScreenHeader("自己捏一个角色", "像聊天一样告诉我这是谁", onBack)
+            if (templates.isNotEmpty()) {
+                Text(
+                    "从性格模板开始（可选）",
+                    style = MaterialTheme.typography.labelMedium, color = Palette.Muted,
+                )
+                Spacer(Modifier.height(8.dp))
+                ChoiceChips(templates.map { it.name }, "") { choice ->
+                    templates.firstOrNull { it.name == choice }?.let { tpl ->
+                        if (tpl.detail.isNotBlank()) summary = tpl.detail
+                        if (tpl.description.isNotBlank()) personality = tpl.description
+                        showMessage("已用「${tpl.name}」填好介绍和性格，可以再改。")
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             LabeledField("叫什么名字？", name, { name = it }, "名字")
             AgeGenderRow(
                 ageLabel = "多大了？（必填，决定分寸）",

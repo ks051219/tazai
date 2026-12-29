@@ -696,8 +696,20 @@ CREATE TABLE IF NOT EXISTS model_profiles (
     model TEXT NOT NULL DEFAULT '',
     is_primary INTEGER NOT NULL DEFAULT 0,
     is_fallback INTEGER NOT NULL DEFAULT 0,
+    is_background INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS theater_user_scenes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    override_key TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    subtitle TEXT NOT NULL DEFAULT '',
+    scene_prompt TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT 'L0' CHECK (level IN ('L0','L1','L2')),
+    min_stage INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS character_prefs (
     character_id INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
@@ -1034,6 +1046,17 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS life_events (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, event_date TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', used_in TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
          CREATE INDEX IF NOT EXISTS idx_life_events_char_date ON life_events(character_id, event_date, id);",
+    ).map_err(|e| e.to_string())?;
+    // 0.1.8：后台模型标记只加法补列；自建/编辑幕新表 SCHEMA 已补建，
+    // 旧库再显式建一次防 SCHEMA 顺序问题。
+    ensure_column(
+        &conn,
+        "model_profiles",
+        "is_background",
+        "ALTER TABLE model_profiles ADD COLUMN is_background INTEGER NOT NULL DEFAULT 0",
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS theater_user_scenes (id INTEGER PRIMARY KEY AUTOINCREMENT, override_key TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', subtitle TEXT NOT NULL DEFAULT '', scene_prompt TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'L0', min_stage INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');",
     ).map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS theater_personas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '');",

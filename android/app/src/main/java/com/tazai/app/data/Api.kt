@@ -460,7 +460,26 @@ object Api {
         }
     }
 
-    /** 删除一幕预设（仅 category=preset）；返回删除后已删总数。 */
+    /** 保存自建/编辑幕（0.1.8）；sceneId 为空=新增，user:{id}=改自建，
+     *  预设/插件 id=存用户版本并隐藏原幕。 */
+    suspend fun saveUserScene(
+        id: Long, sceneId: String, title: String, subtitle: String,
+        prompt: String, level: String,
+    ) {
+        val body = JSONObject()
+            .put("scene_id", sceneId).put("title", title)
+            .put("subtitle", subtitle).put("prompt", prompt).put("level", level)
+        request("POST", "/characters/$id/theater/scenes/save", body)
+        invalidateTheaterCache()
+    }
+
+    /** 删除已保存身份。 */
+    suspend fun deletePersona(personaId: Long) {
+        request("DELETE", "/theater/personas/$personaId")
+        invalidateTheaterCache()
+    }
+
+    /** 删除一幕（预设/插件进 hidden 清单，自建幕删行）；返回已删总数。 */
     suspend fun deletePresetScene(id: Long, sceneId: String): Int {
         val body = JSONObject().put("scene_id", sceneId)
         return JSONObject(request("POST", "/characters/$id/theater/presets/delete", body))

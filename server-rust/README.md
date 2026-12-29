@@ -70,7 +70,7 @@ axum + tokio + rusqlite(bundled) 本地服务，SQLite 单库 `rootDir/tazai.db`
 - 时间感知：chat/theater 可带 `local_time`（缺省 UTC+8），注入真实日期星期时段。
 - 备份：`GET /backup/export`、`POST /backup/import {backup,mode:merge|replace}`，
   密钥永不进备份，导入忽略 api_key。
-- 关系可自定义（如炮友/青梅竹马/师徒），按关键词启发给三维起点，未知自定义中等起点。
+- 关系可自定义（如青梅竹马/师徒/同事），按关键词启发给三维起点，未知自定义中等起点。
 
 ## 0.0.4 新增
 

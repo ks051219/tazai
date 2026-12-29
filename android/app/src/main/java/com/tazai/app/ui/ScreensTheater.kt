@@ -130,12 +130,12 @@ fun TheaterScreen(
     var newPersonaDesc by remember(character.id) { mutableStateOf("") }
     var greetingIndex by remember(character.id) { mutableStateOf(0) }
     var hiddenPresetCount by remember(character.id) { mutableStateOf(0) }
-    var sceneToDelete by remember(character.id) { mutableStateOf<TheaterScene?>(null) }
     // 选幕页开场编辑/删除（0.1.7）：全文从资料详情取，保存后刷新幕单。
     var openingsFull by remember(character.id) { mutableStateOf<List<String>>(emptyList()) }
     var editingGreeting by remember(character.id) { mutableStateOf<Int?>(null) }
     var deletingGreeting by remember(character.id) { mutableStateOf<Int?>(null) }
     var greetingSaving by remember(character.id) { mutableStateOf(false) }
+    var addingGreeting by remember(character.id) { mutableStateOf(false) }
     var loadingScenes by remember(character.id) { mutableStateOf(true) }
     var theaterLevelAvailable by remember(character.id) { mutableStateOf(false) }
     var starting by remember(character.id) { mutableStateOf(false) }
@@ -152,12 +152,6 @@ fun TheaterScreen(
     var failedText by remember(character.id) { mutableStateOf<String?>(null) }
     var failedLineId by remember(character.id) { mutableStateOf<Long?>(null) }
 
-    // 自定义幕表单
-    var customTitle by remember(character.id) { mutableStateOf("") }
-    var customPrompt by remember(character.id) { mutableStateOf("") }
-    var customLevel by remember(character.id) { mutableStateOf("日常") }
-    // 预设幕默认折叠：卡片开场和自己写的一幕优先，预设只是备选。
-    var presetsExpanded by remember(character.id) { mutableStateOf(false) }
     // 结束确认（0.0.18）：防误触，点「结束演出」先问一句，默认继续演。
     var confirmEnd by remember(character.id) { mutableStateOf(false) }
     // 0.1.1 暖纸/深茶墨切换：本机记住选择。
@@ -347,37 +341,6 @@ fun TheaterScreen(
         }
     }
 
-    fun startCustom() {
-        if (starting || !personaReady()) return
-        if (customTitle.isBlank()) { showMessage("先给这一幕起个名字。"); return }
-        if (customPrompt.isBlank()) { showMessage("写一句场景描述，幕才能拉开。"); return }
-        val level = when (customLevel) {
-            "暧昧" -> "L1"
-            "只在剧场" -> "L2"
-            else -> "L0"
-        }
-        starting = true
-        startCancelled = false
-        pendingStage = TheaterStart(0, customTitle.trim(), level, "", emptyList())
-        stageLoading = true
-        lines.clear(); choices = emptyList(); statusFields = emptyList()
-        scope.launch {
-            runCatching {
-                Api.theaterStart(
-                    character.id,
-                    title = customTitle.trim(),
-                    prompt = customPrompt.trim(),
-                    level = level,
-                    personaId = selectedPersonaId.takeIf { it > 0 },
-                    personaName = if (selectedPersonaId == -1L) newPersonaName else null,
-                    personaDesc = if (selectedPersonaId == -1L) newPersonaDesc else null,
-                )
-            }.onSuccess { enterSession(it) }
-                .onFailure { startFailed(it) }
-            starting = false
-        }
-    }
-
     fun resumeActive() {
         val active = activeSession ?: return
         if (starting) return
@@ -475,53 +438,68 @@ fun TheaterScreen(
     // 进剧场闪退）。状态与逻辑仍全在这里，子函数只收参数与回调，行为不变。
     val current = session ?: pendingStage
     if (current == null) {
-        TheaterScenePicker(
+        TheaterPickerScreen(
             character = character,
             scenes = scenes,
+            greetings = greetings,
+            personas = personas,
+            activeSession = activeSession,
             theaterLevelAvailable = theaterLevelAvailable,
-            hiddenPresetCount = hiddenPresetCount,
             loadingScenes = loadingScenes,
             starting = starting,
-            customTitle = customTitle,
-            onCustomTitleChange = { customTitle = it },
-            customPrompt = customPrompt,
-            onCustomPromptChange = { customPrompt = it },
-            customLevel = customLevel,
-            onCustomLevelChange = { customLevel = it },
-            presetsExpanded = presetsExpanded,
-            onTogglePresets = { presetsExpanded = !presetsExpanded },
-            sceneToDelete = sceneToDelete,
-            onSceneToDeleteChange = { sceneToDelete = it },
-            personas = personas,
-            greetings = greetings,
-            activeSession = activeSession,
+            greetingIndex = greetingIndex,
+            onSelectGreeting = { greetingIndex = it },
             selectedPersonaId = selectedPersonaId,
             onSelectPersona = { selectedPersonaId = it },
             newPersonaName = newPersonaName,
             onNewPersonaNameChange = { newPersonaName = it },
             newPersonaDesc = newPersonaDesc,
             onNewPersonaDescChange = { newPersonaDesc = it },
-            greetingIndex = greetingIndex,
-            onSelectGreeting = { greetingIndex = it },
-            onEditGreeting = { idx -> loadOpeningsThen { editingGreeting = idx } },
-            onDeleteGreeting = { idx -> loadOpeningsThen { deletingGreeting = idx } },
-            onResume = { resumeActive() },
-            onBack = onBack,
-            onStartPreset = { startPreset(it) },
-            onStartCustom = { startCustom() },
-            onDeletePreset = { scene ->
+            onDeletePersona = { persona ->
                 scope.launch {
-                    runCatching { Api.deletePresetScene(character.id, scene.id) }
-                        .onSuccess { count ->
-                            scenes = scenes.filterNot { it.id == scene.id }
-                            hiddenPresetCount = count
-                            showMessage("已删除「" + scene.title + "」。")
+                    runCatching { Api.deletePersona(persona.id) }
+                        .onSuccess {
+                            personas = personas.filterNot { it.id == persona.id }
+                            if (selectedPersonaId == persona.id) selectedPersonaId = 0L
+                            showMessage("已删除身份「" + persona.name + "」。")
                         }
-                        .onFailure {
-                            showMessage(friendlyError(it, "删除没成功，再试一次。"))
-                        }
+                        .onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
                 }
             },
+            onResume = { resumeActive() },
+            onBack = onBack,
+            onStart = { startPreset(it) },
+            onSaveScene = { sceneId, title, subtitle, prompt, level ->
+                scope.launch {
+                    runCatching {
+                        Api.saveUserScene(character.id, sceneId, title, subtitle, prompt, level)
+                        Api.theaterScenes(character.id)
+                    }.onSuccess { result ->
+                        scenes = result.scenes; personas = result.personas
+                        greetings = result.greetings; activeSession = result.activeSession
+                        hiddenPresetCount = result.hiddenPresetCount
+                        theaterLevelAvailable = result.theaterLevelAvailable
+                        showMessage("这一幕保存好了。")
+                    }.onFailure { showMessage(friendlyError(it, "保存没成功，再试一次。")) }
+                }
+            },
+            onDeleteScene = { scene ->
+                scope.launch {
+                    runCatching {
+                        val count = Api.deletePresetScene(character.id, scene.id)
+                        count to Api.theaterScenes(character.id)
+                    }.onSuccess { (count, result) ->
+                        scenes = result.scenes; personas = result.personas
+                        greetings = result.greetings; activeSession = result.activeSession
+                        hiddenPresetCount = count
+                        theaterLevelAvailable = result.theaterLevelAvailable
+                        showMessage("已删除「" + scene.title + "」。")
+                    }.onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
+                }
+            },
+            onAddGreeting = { loadOpeningsThen { addingGreeting = true } },
+            onEditGreeting = { idx -> loadOpeningsThen { editingGreeting = idx } },
+            onDeleteGreeting = { idx -> loadOpeningsThen { deletingGreeting = idx } },
         )
     } else {
         TheaterStage(
@@ -567,6 +545,23 @@ fun TheaterScreen(
         )
     }
 
+    if (addingGreeting) {
+        OpeningEditorDialog(
+            title = "新增开场白",
+            initial = "",
+            saving = greetingSaving,
+            onDismiss = { if (!greetingSaving) addingGreeting = false },
+            onSave = { text ->
+                saveOpenings(openingsFull + text, null) { ok ->
+                    if (ok) {
+                        addingGreeting = false
+                        greetingIndex = openingsFull.size - 1
+                    }
+                }
+            },
+        )
+    }
+
     GreetingEditDeleteDialogs(
         openings = openingsFull,
         editingIndex = editingGreeting,
@@ -594,174 +589,6 @@ fun TheaterScreen(
         onCloseAfterglow = { afterglow = null; onBack() },
     )
 }
-
-/** 选幕页（0.0.22 从 TheaterScreen 拆出，纯 UI，状态与逻辑在上层）。 */
-@Composable
-private fun TheaterScenePicker(
-    character: CharacterItem,
-    scenes: List<TheaterScene>,
-    theaterLevelAvailable: Boolean,
-    hiddenPresetCount: Int,
-    loadingScenes: Boolean,
-    starting: Boolean,
-    customTitle: String,
-    onCustomTitleChange: (String) -> Unit,
-    customPrompt: String,
-    onCustomPromptChange: (String) -> Unit,
-    customLevel: String,
-    onCustomLevelChange: (String) -> Unit,
-    presetsExpanded: Boolean,
-    onTogglePresets: () -> Unit,
-    sceneToDelete: TheaterScene?,
-    onSceneToDeleteChange: (TheaterScene?) -> Unit,
-    personas: List<TheaterPersona>,
-    greetings: List<TheaterGreeting>,
-    activeSession: TheaterActiveSession?,
-    selectedPersonaId: Long,
-    onSelectPersona: (Long) -> Unit,
-    newPersonaName: String,
-    onNewPersonaNameChange: (String) -> Unit,
-    newPersonaDesc: String,
-    onNewPersonaDescChange: (String) -> Unit,
-    greetingIndex: Int,
-    onSelectGreeting: (Int) -> Unit,
-    onEditGreeting: (Int) -> Unit = {},
-    onDeleteGreeting: (Int) -> Unit = {},
-    onResume: () -> Unit,
-    onBack: () -> Unit,
-    onStartPreset: (TheaterScene) -> Unit,
-    onStartCustom: () -> Unit,
-    onDeletePreset: (TheaterScene) -> Unit,
-) {
-    // ---- 选幕页：卡片开场置顶突出，自己写一幕其次，预设幕折叠次要 ----
-    val cardOpenings = scenes.filter { it.isCardOpening }
-    val presetScenes = scenes.filterNot { it.isCardOpening }
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "theater-header") {
-            ScreenHeader(
-                "小剧场",
-                "和${character.name}共同演出，日常之外的一幕",
-                onBack,
-            )
-            if (starting) {
-                LoadingRow("${character.pronoun}在入戏…")
-            } else if (loadingScenes) {
-                LoadingRow("正在翻幕单…")
-            }
-        }
-        if (activeSession != null) {
-            item(key = "theater-resume") {
-                TheaterResumeCard(activeSession, starting, onResume)
-            }
-        }
-        item(key = "theater-persona") {
-            TheaterPersonaPicker(
-                personas, selectedPersonaId, newPersonaName, onNewPersonaNameChange,
-                newPersonaDesc, onNewPersonaDescChange, onSelectPersona,
-            )
-        }
-        if (greetings.isNotEmpty()) {
-            item(key = "theater-greetings") {
-                TheaterGreetingPicker(
-                    greetings, greetingIndex, onSelectGreeting,
-                    onEditGreeting, onDeleteGreeting,
-                )
-            }
-        }
-        if (!loadingScenes && scenes.isEmpty()) {
-            item(key = "theater-empty") {
-                EmptyState("幕单还是空的", "可以在下面自己写一幕，马上开演。")
-            }
-        }
-        // 卡片开场：导入卡的开场白，置顶、大卡、主按钮。
-        itemsIndexed(
-            cardOpenings,
-            key = { index, scene -> "card-${scene.id}#$index" },
-        ) { _, scene ->
-            TheaterCardOpeningCard(
-                character = character,
-                scene = scene,
-                greetings = greetings,
-                greetingIndex = greetingIndex,
-                starting = starting,
-                onStartPreset = onStartPreset,
-            )
-        }
-        item(key = "theater-custom") {
-            TheaterCustomSceneForm(
-                character = character,
-                customTitle = customTitle,
-                onCustomTitleChange = onCustomTitleChange,
-                customPrompt = customPrompt,
-                onCustomPromptChange = onCustomPromptChange,
-                customLevel = customLevel,
-                onCustomLevelChange = onCustomLevelChange,
-                theaterLevelAvailable = theaterLevelAvailable,
-                starting = starting,
-                onStartCustom = onStartCustom,
-            )
-        }
-        if (presetScenes.isNotEmpty()) {
-            item(key = "theater-presets-toggle") {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable { onTogglePresets() }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "预设幕（${presetScenes.size}）",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Palette.Muted,
-                        )
-                        Text(
-                            "不想自己写时，再展开挑一幕",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Palette.Muted,
-                        )
-                    }
-                    Text(
-                        if (presetsExpanded) "收起 ▴" else "展开 ▾",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Palette.Accent,
-                    )
-                }
-            }
-            if (presetsExpanded) {
-                itemsIndexed(
-                    presetScenes,
-                    key = { index, scene -> "preset-${scene.id}#$index" },
-                ) { _, scene ->
-                    TheaterPresetSceneRow(
-                        scene = scene,
-                        onStartPreset = onStartPreset,
-                        onDelete = { onSceneToDeleteChange(it) },
-                    )
-                }
-            }
-        }
-        item(key = "theater-bottom-spacer") { Spacer(Modifier.height(32.dp)) }
-    }
-    // 删除预设幕确认（防误触）：删了就没了，不可恢复。
-    sceneToDelete?.let { scene ->
-        ConfirmDialog(
-            title = "删除这一幕？",
-            text = "「" + scene.title + "」将从预设幕里移除，删了就没了，不能恢复。",
-            confirmLabel = "删除",
-            danger = true,
-            onDismiss = { onSceneToDeleteChange(null) },
-            onConfirm = {
-                        onSceneToDeleteChange(null)
-                        onDeletePreset(scene)
-                    },
-        )
-    }
-}
-
 
 /** 演出页（0.0.22 从 TheaterScreen 拆出，纯 UI，状态与逻辑在上层）。 */
 @Composable
@@ -917,189 +744,6 @@ private fun TheaterDialogs(
 }
 
 /** 卡片开场大卡（0.0.22 拆分）。 */
-@Composable
-private fun TheaterCardOpeningCard(
-    character: CharacterItem,
-    scene: TheaterScene,
-    greetings: List<TheaterGreeting>,
-    greetingIndex: Int,
-    starting: Boolean,
-    onStartPreset: (TheaterScene) -> Unit,
-) {
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(Palette.AccentSoft)
-            .clickable { onStartPreset(scene) }
-            .padding(20.dp)
-    ) {
-        Text(
-            "卡片开场",
-            style = MaterialTheme.typography.labelMedium,
-            color = Palette.Accent,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            scene.title.ifBlank { "从${character.pronoun}的开场白演起" },
-            style = MaterialTheme.typography.titleLarge,
-            color = Palette.Ink,
-        )
-        // 预览跟随所选开场（B批）；锁定开场只显示遮蔽文案。
-        val subtitle = greetingPreviewText(
-            greetings, greetingIndex,
-            scene.subtitle.ifBlank { "导入卡里的开场白，从这里演起" },
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Palette.Muted,
-            maxLines = 3,
-        )
-        Spacer(Modifier.height(14.dp))
-        Button(
-            onClick = { onStartPreset(scene) },
-            enabled = !starting && !scene.locked,
-            // 锁定原因可能两行：最小高度 50dp、允许长高，不截断第二行。
-            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Palette.Accent,
-            ),
-        ) {
-            Text(
-                if (scene.locked) {
-                    chineseErrorText(scene.lockReason, "这一幕还锁着")
-                } else if (starting) {
-                    "${character.pronoun}在入戏…"
-                } else {
-                    "从开场白开始演"
-                }
-            )
-        }
-    }
-}
-
-/** 自己写一幕表单（0.0.22 拆分）。 */
-@Composable
-private fun TheaterCustomSceneForm(
-    character: CharacterItem,
-    customTitle: String,
-    onCustomTitleChange: (String) -> Unit,
-    customPrompt: String,
-    onCustomPromptChange: (String) -> Unit,
-    customLevel: String,
-    onCustomLevelChange: (String) -> Unit,
-    theaterLevelAvailable: Boolean,
-    starting: Boolean,
-    onStartCustom: () -> Unit,
-) {
-    SectionTitle("自己写一幕")
-    PaperCard {
-        LabeledField(
-            "幕名", customTitle, { onCustomTitleChange(it) },
-            "比如：雨夜的便利店",
-        )
-        LabeledField(
-            "场景描述", customPrompt, { onCustomPromptChange(it) },
-            "比如：深夜下雨，你们在便利店门口躲雨，只剩一把伞",
-            singleLine = false, minLines = 3,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "分寸",
-            style = MaterialTheme.typography.labelMedium,
-            color = Palette.Muted,
-        )
-        Spacer(Modifier.height(8.dp))
-        ChoiceChips(
-            listOf("日常", "暧昧", "只在剧场"),
-            customLevel,
-        ) {
-            onCustomLevelChange(it)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "「只在剧场」的分寸只进小剧场，日常聊天不会带。选了即可开演。",
-            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-        )
-        Spacer(Modifier.height(16.dp))
-        Button(
-            onClick = { onStartCustom() },
-            enabled = !starting,
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-        ) { Text(if (starting) "${character.pronoun}在入戏…" else "拉开帷幕") }
-    }
-}
-
-/** 预设幕紧凑行（0.0.22 拆分）。 */
-@Composable
-private fun TheaterPresetSceneRow(
-    scene: TheaterScene,
-    onStartPreset: (TheaterScene) -> Unit,
-    onDelete: (TheaterScene) -> Unit,
-) {
-    // 次要样式：小字、弱色、紧凑行，不和卡片开场抢注意力。
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Palette.Card)
-            .clickable { onStartPreset(scene) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                scene.title.ifBlank { "无名的一幕" },
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (scene.locked) {
-                    Palette.Muted
-                } else {
-                    Palette.Ink
-                },
-            )
-            if (scene.subtitle.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    scene.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Palette.Muted,
-                    maxLines = 2,
-                )
-            }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                if (scene.locked) {
-                    "🔒 " + chineseErrorText(
-                        scene.lockReason, "这一幕还锁着",
-                    )
-                } else {
-                    when (scene.category) {
-                        "date" -> "小剧场 · 约会 · 分寸 ${levelLabel(scene.level)}"
-                        "unlocked" -> "关系到了才有的幕 · 分寸 ${levelLabel(scene.level)}"
-                        else -> "分寸 · ${levelLabel(scene.level)}"
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.Muted,
-            )
-        }
-        // 预设幕与插件幕可删除（0.0.19 起）；约会/解锁幕不给删除入口。
-        if (scene.category == "preset" || scene.category == "plugin") {
-            TextButton(onClick = { onDelete(scene) }) {
-                Text("删除", color = Palette.Muted)
-            }
-        }
-        if (!scene.locked) {
-            Text(
-                "›", color = Palette.Muted,
-                style = MaterialTheme.typography.titleMedium,
-            )
-        }
-    }
-}
-
-/** 演出页顶栏（0.0.22 拆分）。 */
 @Composable
 private fun TheaterStageHeader(
     character: CharacterItem,

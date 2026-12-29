@@ -156,6 +156,14 @@ pub fn router(state: AppState) -> Router {
             "/characters/:id/theater/presets/delete",
             post(theater_preset_delete),
         )
+        .route(
+            "/characters/:id/theater/scenes/save",
+            post(theater_user_scene_save),
+        )
+        .route(
+            "/theater/personas/:id",
+            axum::routing::delete(theater_persona_delete),
+        )
         .route("/characters/:id/theater/start", post(theater_start))
         .route("/characters/:id/theater/chat", post(theater_chat))
         .route("/characters/:id/theater/resume", post(theater_resume))
@@ -2181,6 +2189,7 @@ struct ModelProfile {
     model: String,
     is_primary: bool,
     is_fallback: bool,
+    is_background: bool,
     created_at: String,
     updated_at: String,
 }
@@ -2194,8 +2203,9 @@ fn profile_from_row(r: &rusqlite::Row) -> rusqlite::Result<ModelProfile> {
         model: normalize_model(&r.get::<_, String>(4)?),
         is_primary: r.get::<_, i64>(5)? != 0,
         is_fallback: r.get::<_, i64>(6)? != 0,
-        created_at: r.get(7)?,
-        updated_at: r.get(8)?,
+        is_background: r.get::<_, i64>(7)? != 0,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
     })
 }
 
@@ -2203,7 +2213,8 @@ fn profile_from_row(r: &rusqlite::Row) -> rusqlite::Result<ModelProfile> {
 const PROFILE_COLS: &str = "CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
     COALESCE(CAST(base_url AS TEXT),''),COALESCE(CAST(api_key AS TEXT),''),\
     COALESCE(CAST(model AS TEXT),''),COALESCE(CAST(is_primary AS INTEGER),0),\
-    COALESCE(CAST(is_fallback AS INTEGER),0),COALESCE(CAST(created_at AS TEXT),''),\
+    COALESCE(CAST(is_fallback AS INTEGER),0),COALESCE(CAST(is_background AS INTEGER),0),\
+    COALESCE(CAST(created_at AS TEXT),''),\
     COALESCE(CAST(updated_at AS TEXT),'')";
 
 /// 全部模型配置：主配置在前、备用其次、其余按 id。
@@ -2303,6 +2314,26 @@ fn model_attempt_profiles(conn: &Connection) -> Vec<ModelProfile> {
     attempts
 }
 
+/// 后台任务（记忆/日记/三维/摘要/主动素材）尝试顺序（0.1.8 双模型）：
+/// 设了后台模型则后台优先、聊天主配置兜底；没设/后台没密钥则直接用
+/// 聊天尝试顺序。后台调用失败由 call_model_with_fallback 切到聊天模型。
+fn background_attempt_profiles(conn: &Connection) -> Vec<ModelProfile> {
+    let profiles = load_model_profiles(conn);
+    let background = profiles.iter().find(|p| p.is_background).cloned();
+    let mut attempts = Vec::new();
+    if let Some(b) = &background {
+        if !b.api_key.trim().is_empty() {
+            attempts.push(b.clone());
+        }
+    }
+    for p in model_attempt_profiles(conn) {
+        if background.as_ref().map(|b| b.id) != Some(p.id) {
+            attempts.push(p);
+        }
+    }
+    attempts
+}
+
 /// 对外 JSON：api_key 只回掩码 + 是否已设置，绝不回明文。
 fn profile_json(p: &ModelProfile) -> Value {
     json!({
@@ -2314,6 +2345,7 @@ fn profile_json(p: &ModelProfile) -> Value {
         "model": p.model,
         "is_primary": p.is_primary,
         "is_fallback": p.is_fallback,
+        "is_background": p.is_background,
         "created_at": p.created_at,
         "updated_at": p.updated_at,
     })
@@ -2743,9 +2775,9 @@ fn collect_context(
     })
 }
 
-/// system 公共部分：人设（宏展开）+ 关系三维人话 + 称呼 + 真实时间。
-/// daily=true 时再注入作息状态（剧场场景时间自成一体，不注入日常作息）。
-fn base_system(c: &CharacterRow, local_time: Option<&str>, user_name: &str, daily: bool) -> String {
+/// system 固定前缀（0.1.8 提示词缓存）：人设/关系/阶段/卡指令等
+/// 不随每轮变化的内容靠前，服务商前缀缓存才能命中。
+fn base_system_stable(c: &CharacterRow, user_name: &str, daily: bool) -> String {
     let mut system = String::new();
     system.push_str(&format!("你是{}，一个真实生活着的人。\n", c.name));
     system.push_str(&format!(
@@ -2781,14 +2813,7 @@ fn base_system(c: &CharacterRow, local_time: Option<&str>, user_name: &str, dail
     ));
     system.push_str(&stage_context_for(effective_stage(c), &c.gender));
     system.push('\n');
-    system.push_str(&resolve_time_context(local_time));
-    system.push('\n');
     if daily {
-        let hour = resolve_local_hour(local_time);
-        system.push_str(&format!(
-            "你现在{}，过着自己的日子。聊天时自然带过就好，不要像报备行程一样逐项汇报，也不要每句都提。\n",
-            routine_status(hour, c.id)
-        ));
         if is_stranger_like(&c.relationship) && c.closeness < 0.30 {
             system.push_str("你们还不熟：称呼和语气保持克制礼貌，不要过分亲昵。\n");
         } else {
@@ -2802,6 +2827,28 @@ fn base_system(c: &CharacterRow, local_time: Option<&str>, user_name: &str, dail
             truncate_chars(&expand_macros(c.card_system_prompt.trim(), user_name, &c.name), 4000)
         ));
     }
+    system
+}
+
+/// system 动态后缀（0.1.8）：真实时间/作息每轮都变，放固定前缀之后。
+fn base_system_dynamic(c: &CharacterRow, local_time: Option<&str>, daily: bool) -> String {
+    let mut system = String::new();
+    system.push_str(&resolve_time_context(local_time));
+    system.push('\n');
+    if daily {
+        let hour = resolve_local_hour(local_time);
+        system.push_str(&format!(
+            "你现在{}，过着自己的日子。聊天时自然带过就好，不要像报备行程一样逐项汇报，也不要每句都提。\n",
+            routine_status(hour, c.id)
+        ));
+    }
+    system
+}
+
+/// system 公共部分：固定前缀 + 动态后缀（语义与旧版一致，只调顺序）。
+fn base_system(c: &CharacterRow, local_time: Option<&str>, user_name: &str, daily: bool) -> String {
+    let mut system = base_system_stable(c, user_name, daily);
+    system.push_str(&base_system_dynamic(c, local_time, daily));
     system
 }
 
@@ -2912,7 +2959,7 @@ fn build_daily_messages(
         t
     };
     let ctx = collect_context(conn, id, &expanded_text, &hit_text, &allowed, &user_name, &c.name)?;
-    let mut system = base_system(c, local_time, &user_name, true);
+    let mut system = base_system_stable(c, &user_name, true);
     system.push_str("你正在和对方日常聊天。\n");
     if l1_allowed {
         system.push_str(
@@ -2928,6 +2975,7 @@ fn build_daily_messages(
     );
     system.push_str(DAILY_STYLE_GUIDE);
     system.push_str(&plugin_pack_context(conn, id, &allowed, false, &user_name, &c.name));
+    system.push_str(&base_system_dynamic(c, local_time, true));
     append_daily_status_fields(&mut system, conn, c);
     system.push_str(&anniversary_context(conn, c, local_time));
     system.push_str(&emotion_context(c));
@@ -3265,10 +3313,11 @@ async fn create_model_profile(
     let existing = load_model_profiles(&conn);
     let is_primary = opt_bool(&body, "is_primary").unwrap_or(false) || existing.is_empty();
     let is_fallback = !is_primary && opt_bool(&body, "is_fallback").unwrap_or(false);
+    let is_background = opt_bool(&body, "is_background").unwrap_or(false);
     let now = now_iso();
     conn.execute(
-        "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+        "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
         params![
             name,
             base_url,
@@ -3276,6 +3325,7 @@ async fn create_model_profile(
             model,
             is_primary as i64,
             is_fallback as i64,
+            is_background as i64,
             now
         ],
     )
@@ -3291,6 +3341,13 @@ async fn create_model_profile(
     if is_fallback {
         conn.execute(
             "UPDATE model_profiles SET is_fallback=0 WHERE id<>?1",
+            [id],
+        )
+        .map_err(db_err)?;
+    }
+    if is_background {
+        conn.execute(
+            "UPDATE model_profiles SET is_background=0 WHERE id<>?1",
             [id],
         )
         .map_err(db_err)?;
@@ -3312,6 +3369,7 @@ async fn update_model_profile(
     let existing = load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?;
     let want_primary = opt_bool(&body, "is_primary");
     let want_fallback = opt_bool(&body, "is_fallback");
+    let want_background = opt_bool(&body, "is_background");
     if want_primary == Some(false) && existing.is_primary {
         return Err(bad_request(
             "主配置不能直接取消，请先把另一条配置设为主配置。",
@@ -3359,6 +3417,16 @@ async fn update_model_profile(
         .map_err(db_err)?;
     } else if want_fallback == Some(false) {
         conn.execute("UPDATE model_profiles SET is_fallback=0 WHERE id=?1", [id])
+            .map_err(db_err)?;
+    }
+    if want_background == Some(true) {
+        conn.execute(
+            "UPDATE model_profiles SET is_background=CASE WHEN id=?1 THEN 1 ELSE 0 END",
+            [id],
+        )
+        .map_err(db_err)?;
+    } else if want_background == Some(false) {
+        conn.execute("UPDATE model_profiles SET is_background=0 WHERE id=?1", [id])
             .map_err(db_err)?;
     }
     sync_settings_from_primary(&conn)
@@ -4335,6 +4403,185 @@ fn set_hidden_preset_ids(conn: &Connection, ids: &[String]) -> Result<(), Respon
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))
 }
 
+/// 自建/编辑幕（0.1.8）：override_key 非空表示编辑预设/插件幕的用户版本，
+/// 原幕进 hidden 清单隐藏；删掉用户版本后原幕仍隐藏（不可恢复）。
+#[derive(Clone)]
+struct UserScene {
+    id: i64,
+    override_key: String,
+    title: String,
+    subtitle: String,
+    scene_prompt: String,
+    level: Level,
+    min_stage: i64,
+}
+
+fn load_user_scenes(conn: &Connection) -> Vec<UserScene> {
+    let mut stmt = match conn.prepare(
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(override_key AS TEXT),''),\
+         COALESCE(CAST(title AS TEXT),''),COALESCE(CAST(subtitle AS TEXT),''),\
+         COALESCE(CAST(scene_prompt AS TEXT),''),COALESCE(CAST(level AS TEXT),'L0'),\
+         COALESCE(CAST(min_stage AS INTEGER),0) FROM theater_user_scenes ORDER BY CAST(id AS INTEGER) ASC",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log_conn_error(conn, "theater_user_scenes.load", &format!("自建幕整表查询失败：{e}"));
+            return Vec::new();
+        }
+    };
+    let mapped = match stmt.query_map([], |r| {
+        Ok(UserScene {
+            id: r.get(0)?,
+            override_key: r.get(1)?,
+            title: r.get(2)?,
+            subtitle: r.get(3)?,
+            scene_prompt: r.get(4)?,
+            level: Level::parse(&r.get::<_, String>(5)?).unwrap_or(Level::L0),
+            min_stage: r.get(6)?,
+        })
+    }) {
+        Ok(m) => m,
+        Err(e) => {
+            log_conn_error(conn, "theater_user_scenes.load", &format!("自建幕整表查询失败：{e}"));
+            return Vec::new();
+        }
+    };
+    let mut scenes = Vec::new();
+    let mut skipped = 0usize;
+    for row in mapped {
+        match row {
+            Ok(v) => scenes.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        log_conn_error(conn, "theater_user_scenes.load", &format!("有 {skipped} 条自建幕读不出，已跳过"));
+    }
+    scenes
+}
+
+fn save_user_scene(
+    conn: &Connection,
+    id: Option<i64>,
+    override_key: &str,
+    title: &str,
+    subtitle: &str,
+    scene_prompt: &str,
+    level: Level,
+) -> Result<i64, Response> {
+    let now = now_iso();
+    let saved_id = if let Some(existing_id) = id.filter(|v| *v > 0) {
+        let changed = conn.execute(
+            "UPDATE theater_user_scenes SET title=?1,subtitle=?2,scene_prompt=?3,level=?4,updated_at=?5 WHERE id=?6",
+            params![title, subtitle, scene_prompt, level.as_str(), now, existing_id],
+        ).map_err(db_err)?;
+        if changed == 0 {
+            return Err(not_found("这一幕不存在了。"));
+        }
+        existing_id
+    } else if !override_key.trim().is_empty() {
+        if let Some(existing) = load_user_scenes(conn).into_iter().find(|sc| sc.override_key == override_key) {
+            conn.execute(
+                "UPDATE theater_user_scenes SET title=?1,subtitle=?2,scene_prompt=?3,level=?4,updated_at=?5 WHERE id=?6",
+                params![title, subtitle, scene_prompt, level.as_str(), now, existing.id],
+            ).map_err(db_err)?;
+            existing.id
+        } else {
+            // 编辑预设/插件幕：保留原幕阶段门槛，用户版本不绕过解锁。
+            let min_stage = find_scene(override_key).map(|sc| sc.min_stage).unwrap_or(0);
+            conn.execute(
+                "INSERT INTO theater_user_scenes(override_key,title,subtitle,scene_prompt,level,min_stage,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+                params![override_key, title, subtitle, scene_prompt, level.as_str(), min_stage, now],
+            ).map_err(db_err)?;
+            conn.last_insert_rowid()
+        }
+    } else {
+        conn.execute(
+            "INSERT INTO theater_user_scenes(override_key,title,subtitle,scene_prompt,level,min_stage,created_at,updated_at) VALUES('',?1,?2,?3,?4,0,?5,?5)",
+            params![title, subtitle, scene_prompt, level.as_str(), now],
+        ).map_err(db_err)?;
+        conn.last_insert_rowid()
+    };
+    if !override_key.trim().is_empty() {
+        let mut hidden = hidden_preset_ids(conn);
+        if !hidden.iter().any(|h| h == override_key) {
+            hidden.push(override_key.to_string());
+            set_hidden_preset_ids(conn, &hidden)?;
+        }
+    }
+    Ok(saved_id)
+}
+
+fn delete_user_scene(conn: &Connection, id: i64) -> Result<bool, Response> {
+    let changed = conn.execute("DELETE FROM theater_user_scenes WHERE id=?1", [id]).map_err(db_err)?;
+    Ok(changed > 0)
+}
+
+fn export_user_scenes(conn: &Connection) -> Vec<Value> {
+    load_user_scenes(conn).iter().map(|sc| json!({
+        "override_key": sc.override_key,
+        "title": sc.title,
+        "subtitle": sc.subtitle,
+        "scene_prompt": sc.scene_prompt,
+        "level": sc.level.as_str(),
+        "min_stage": sc.min_stage,
+    })).collect()
+}
+
+/// 保存自建/编辑幕。编辑插件幕口径：存为用户版本并隐藏插件原幕，
+/// 插件包本身不动；卸载插件不影响用户版本，删用户版本原幕不恢复。
+async fn theater_user_scene_save(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let title = opt_str(&body, "title").map(|v| v.trim().to_string()).unwrap_or_default();
+    let subtitle = opt_str(&body, "subtitle").map(|v| v.trim().to_string()).unwrap_or_default();
+    let prompt = opt_str(&body, "prompt").map(|v| v.trim().to_string()).unwrap_or_default();
+    if title.is_empty() {
+        return Err(bad_request("先给这一幕起个名字。"));
+    }
+    if prompt.is_empty() {
+        return Err(bad_request("写一句场景设定，幕才能拉开。"));
+    }
+    let level = match opt_str(&body, "level") {
+        Some(l) if !l.trim().is_empty() => {
+            Level::parse(&l).ok_or_else(|| bad_request("level 只能是 L0、L1 或 L2。"))?
+        }
+        _ => Level::L0,
+    };
+    let scene_id = opt_str(&body, "scene_id").map(|v| v.trim().to_string()).unwrap_or_default();
+    let (user_id, override_key) = if let Some(rest) = scene_id.strip_prefix("user:") {
+        (rest.parse::<i64>().ok(), String::new())
+    } else if scene_id.is_empty() || scene_id == "card_opening" {
+        (None, String::new())
+    } else {
+        // 只许编辑预设幕与插件幕；约会/解锁幕保持原样。
+        let editable = scene_id.starts_with("plugin:")
+            || find_scene(&scene_id).map(|sc| sc.category == "preset").unwrap_or(false);
+        if !editable {
+            return Err(bad_request("这一幕不能编辑，约会和关系解锁的幕保持原样。"));
+        }
+        (None, scene_id.clone())
+    };
+    let saved = save_user_scene(&conn, user_id, &override_key, &title, &subtitle, &prompt, level)?;
+    Ok(ok_json(json!({"ok": true, "scene_id": format!("user:{saved}")})))
+}
+
+/// 删除已保存身份（0.1.8）：只删身份本身，不影响已演场次记录。
+async fn theater_persona_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM theater_personas WHERE id=?1", [id]).map_err(db_err)?;
+    Ok(ok_json(json!({"ok": true})))
+}
+
 /// 选幕页可见的幕：只过滤 category=preset 的已删幕，
 /// 约会（date）与解锁（unlocked）场景永远不受删除影响。
 fn visible_theater_scenes(hidden: &[String]) -> Vec<crate::domain::TheaterScene> {
@@ -4355,6 +4602,17 @@ async fn theater_preset_delete(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| bad_request("缺少 scene_id。"))?;
     let conn = state.conn()?;
+    if let Some(rest) = scene_id.strip_prefix("user:") {
+        if load_character(&conn, id)?.is_none() {
+            return Err(not_found("角色不存在。"));
+        }
+        let user_id: i64 = rest.parse().map_err(|_| bad_request("这一幕的标识不对。"))?;
+        delete_user_scene(&conn, user_id)?;
+        return Ok(ok_json(json!({
+            "ok": true,
+            "hidden_preset_count": hidden_preset_ids(&conn).len(),
+        })));
+    }
     // 预设幕与插件幕都可删（hidden 清单，升级/重装不复活）；
     // 约会/解锁幕不可删。插件幕用完整 id，旧清单的幕内 id 兼容。
     let plugin_scene = scene_id.starts_with("plugin:")
@@ -4684,6 +4942,67 @@ fn refresh_theater_summary(conn: &Connection, character_id: i64, session_id: i64
         }
     }
     (summary, upto)
+}
+
+/// 长篇摘要模型版（0.1.8）：后台模型把早期剧情压成连贯摘要；
+/// 无密钥/调用失败/空摘要一律回退本地抽取式 refresh_theater_summary。
+async fn refresh_theater_summary_model(state: &AppState, character_id: i64, session_id: i64) {
+    let job = {
+        let Ok(conn) = state.conn() else { return };
+        let lines = theater_lines(&conn, character_id, session_id);
+        if lines.len() <= 24 {
+            return;
+        }
+        let (summary, upto) = conn.query_row(
+            "SELECT COALESCE(summary,''),COALESCE(summary_upto_id,0) FROM theater_sessions WHERE id=?1",
+            [session_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap_or_default();
+        let cut = lines.len() - 16;
+        let target_upto = lines[cut - 1].0;
+        if target_upto <= upto {
+            return;
+        }
+        let early: Vec<String> = lines.iter()
+            .filter(|(id, _, _, _)| *id > upto && *id <= target_upto)
+            .map(|(_, role, content, _)| {
+                let who = if role == "user" { "对方" } else { "她" };
+                format!("{who}：{}", truncate_chars(&strip_status_bar(content).0.replace('\n', " "), 300))
+            }).collect();
+        if early.is_empty() {
+            return;
+        }
+        let profiles = background_attempt_profiles(&conn);
+        (summary, target_upto, early.join("\n"), profiles)
+    };
+    let (old_summary, target_upto, early_text, profiles) = job;
+    let mut written = false;
+    if !profiles.is_empty() {
+        // 固定指令在前、剧情材料在后（提示词缓存口径）。
+        let system = "你是剧情摘要员。把下面小剧场早期剧情压成一段连贯摘要：保留人物、地点、关键选择、关系变化与未解的钩子，第三人称，不续写、不评论，300字以内。只输出摘要本身。";
+        let user = if old_summary.trim().is_empty() {
+            format!("剧情：\n{early_text}")
+        } else {
+            format!("已有摘要：{}\n新增剧情：\n{early_text}\n请合并成一段新摘要。", truncate_chars(old_summary.trim(), 1000))
+        };
+        let messages = assemble_prompt(system, &[("user".to_string(), user)]);
+        if let Ok(raw) = call_model_with_fallback(state, &profiles, messages).await {
+            let clean = truncate_chars(raw.trim(), 2000);
+            if !clean.is_empty() {
+                if let Ok(conn) = state.conn() {
+                    // 只在游标未被推进时写入，防并发覆盖更新的摘要。
+                    written = conn.execute(
+                        "UPDATE theater_sessions SET summary=?1, summary_upto_id=?2 WHERE id=?3 AND COALESCE(summary_upto_id,0)<?2",
+                        params![clean, target_upto, session_id],
+                    ).map(|n| n > 0).unwrap_or(false);
+                }
+            }
+        }
+    }
+    if !written {
+        if let Ok(conn) = state.conn() {
+            let _ = refresh_theater_summary(&conn, character_id, session_id);
+        }
+    }
 }
 
 /// 单个开场白的选幕预览（S6）：按原文内容定级，level_lock_reason_for
@@ -5031,6 +5350,9 @@ async fn theater_scenes_list(
             "locked": reason.is_some(),
             "lock_reason": reason,
             "is_card_opening": true,
+            "category": "card",
+            "source": "card",
+            "prompt": "",
         }));
         }
     }
@@ -5063,8 +5385,37 @@ async fn theater_scenes_list(
             "is_card_opening": false,
             "min_stage": scene.min_stage,
             "category": scene.category,
+            "source": "preset",
+            "prompt": scene.scene_prompt,
         })
     }));
+    // 自建/编辑幕（0.1.8）：排在预设幕之后、插件幕之前；L2 没装剧场级时隐藏。
+    for scene in load_user_scenes(&conn) {
+        if !theater_level_available && scene.level == Level::L2 {
+            continue;
+        }
+        let stage_reason = if stage < scene.min_stage {
+            Some("再亲近一点，这一幕自然就来了。".to_string())
+        } else {
+            None
+        };
+        let reason = stage_reason.or_else(|| {
+            level_lock_reason_for(scene.level, tl_global, tl_char, theater_level_available)
+        });
+        scenes.push(json!({
+            "id": format!("user:{}", scene.id),
+            "title": scene.title,
+            "subtitle": scene.subtitle,
+            "level": scene.level.as_str(),
+            "locked": reason.is_some(),
+            "lock_reason": reason,
+            "is_card_opening": false,
+            "min_stage": scene.min_stage,
+            "category": "user",
+            "source": "user",
+            "prompt": scene.scene_prompt,
+        }));
+    }
     // 插件幕（地基批）：该角色启用的插件幕排在预设幕之后，
     // 阶段/分级锁定与预设幕同口径，副标题标明来源插件。
     for plugin in crate::plugins::plugins_for_character(&conn, id) {
@@ -5103,6 +5454,8 @@ async fn theater_scenes_list(
                 "is_card_opening": false,
                 "min_stage": scene.min_stage,
                 "category": "plugin",
+                "source": "plugin",
+                "prompt": scene.scene_prompt,
             }));
         }
     }
@@ -5185,7 +5538,12 @@ async fn theater_turn(
         }
         let ctx = collect_context(&conn, c.id, &query, &hit_text, &allowed, &user_name, &c.name)?;
 
-        let mut system = base_system(c, local_time, &user_name, false);
+        let mut system = base_system_stable(c, &user_name, false);
+        system.push_str(THEATER_STYLE_GUIDE);
+        system.push_str(&plugin_pack_context(&conn, c.id, &allowed, true, &user_name, &c.name));
+        system.push_str(&with_pronoun(
+            "你就是她本人，沉浸在这一幕里，不要跳出角色，不要提自己是 AI 或模型。\n【长度与节奏】每轮 reply 写 300-600 字、4-8 个短段落：先一两句环境或动作旁白定场，再台词与动作交替推进，段落之间用空行分隔；不要一句话就停，也不要大段独白灌水，结尾留一个能让对方接的钩子（动作、问题或未说完的话）。\n【排版】旁白段以（开头、）结尾写动作神态与环境；台词段用「」包裹她说的话；旁白与台词分段交替，不要混在同一段。\n", &c.gender));
+        system.push_str(&base_system_dynamic(c, local_time, false));
         if !persona_name.trim().is_empty() {
             system.push_str(&format!("【本场身份】这一幕里对方是「{}」{}。只在这一幕里按这个身份演，日常关系不受影响。\n",
                 persona_name.trim(),
@@ -5213,10 +5571,6 @@ async fn theater_turn(
                 system.push_str("这一幕是剧场级的：按这一幕的场景与双方关系自然推进。\n");
             }
         }
-        system.push_str(THEATER_STYLE_GUIDE);
-        system.push_str(&plugin_pack_context(&conn, c.id, &allowed, true, &user_name, &c.name));
-        system.push_str(&with_pronoun(
-            "你就是她本人，沉浸在这一幕里，不要跳出角色，不要提自己是 AI 或模型。\n【长度与节奏】每轮 reply 写 300-600 字、4-8 个短段落：先一两句环境或动作旁白定场，再台词与动作交替推进，段落之间用空行分隔；不要一句话就停，也不要大段独白灌水，结尾留一个能让对方接的钩子（动作、问题或未说完的话）。\n【排版】旁白段以（开头、）结尾写动作神态与环境；台词段用「」包裹她说的话；旁白与台词分段交替，不要混在同一段。\n", &c.gender));
         append_context(&mut system, &ctx);
         if !status_pairs.is_empty() {
             system.push_str(&with_pronoun("【状态字段】她当前的状态如下，演的时候心里有数、自然体现在台词里：\n", &c.gender));
@@ -5329,8 +5683,17 @@ async fn theater_start(
             }
             _ => None,
         };
+        let user_scene = match &scene_id {
+            Some(sid) if sid.starts_with("user:") => {
+                let user_id: i64 = sid[5..].parse()
+                    .map_err(|_| bad_request("这一幕的标识不对，换一幕试试。"))?;
+                Some(load_user_scenes(&conn).into_iter().find(|sc| sc.id == user_id)
+                    .ok_or_else(|| bad_request("这一幕已经删掉了，换一幕试试。"))?)
+            }
+            _ => None,
+        };
         let preset = match &scene_id {
-            Some(sid) if sid != "card_opening" && plugin_scene.is_none() => Some(
+            Some(sid) if sid != "card_opening" && plugin_scene.is_none() && user_scene.is_none() => Some(
                 find_scene(sid).ok_or_else(|| bad_request("没有这一幕，换一幕试试。"))?,
             ),
             _ => None,
@@ -5349,6 +5712,7 @@ async fn theater_start(
             .filter(|t| !t.trim().is_empty())
             .map(|t| t.trim().to_string())
             .or_else(|| preset.as_ref().map(|p| p.title.to_string()))
+            .or_else(|| user_scene.as_ref().map(|p| p.title.clone()))
             .or_else(|| plugin_scene.as_ref().map(|p| p.title.clone()))
             .unwrap_or_else(|| {
                 if is_card_opening {
@@ -5361,6 +5725,7 @@ async fn theater_start(
             .filter(|p| !p.trim().is_empty())
             .map(|p| p.trim().to_string())
             .or_else(|| preset.as_ref().map(|p| with_pronoun(p.scene_prompt, &c.gender)))
+            .or_else(|| user_scene.as_ref().map(|p| with_pronoun(&p.scene_prompt, &c.gender)))
             .or_else(|| plugin_scene.as_ref().map(|p| with_pronoun(&p.scene_prompt, &c.gender)))
             .unwrap_or_else(|| {
                 if is_card_opening {
@@ -5388,6 +5753,7 @@ async fn theater_start(
             _ => preset
                 .as_ref()
                 .map(|p| p.level)
+                .or_else(|| user_scene.as_ref().map(|p| p.level))
                 .or_else(|| plugin_scene.as_ref().map(|p| p.level))
                 .unwrap_or(Level::L0),
         };
@@ -5431,6 +5797,15 @@ async fn theater_start(
             }
         }
         if let Some(p) = &plugin_scene {
+            if effective_stage(&c) < p.min_stage {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "stage_locked",
+                    "再亲近一点，这一幕自然就来了。",
+                ));
+            }
+        }
+        if let Some(p) = &user_scene {
             if effective_stage(&c) < p.min_stage {
                 return Err(err(
                     StatusCode::FORBIDDEN,
@@ -5620,7 +5995,14 @@ async fn theater_chat(
         ],
     )
     .map_err(db_err)?;
-    let _ = refresh_theater_summary(&conn, id, session_id);
+    drop(conn);
+    // 摘要后台异步生成，不挡本轮回复；失败自动回退本地抽取。
+    {
+        let bg_state = state.clone();
+        tokio::spawn(async move {
+            refresh_theater_summary_model(&bg_state, id, session_id).await;
+        });
+    }
     Ok(ok_json(json!({
         "session_id": session_id,
         "level": session.level.as_str(),
@@ -5824,7 +6206,7 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
         let conn = state.conn()?;
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
         let user_name = user_name_of(&conn);
-        let profiles = model_attempt_profiles(&conn);
+        let profiles = background_attempt_profiles(&conn);
         if profiles.is_empty() {
             return Err(no_api_key_err());
         }
@@ -6373,7 +6755,7 @@ async fn ensure_life_events_mode(
             let _ = conn.execute(
                 "UPDATE character_prefs SET life_event_attempt_date=?1 WHERE character_id=?2",
                 params![attempt_key, id]);
-            let profiles = model_attempt_profiles(&conn);
+            let profiles = background_attempt_profiles(&conn);
             let user_city = get_setting(&conn, "user_city");
             let weather = weather_context(&conn, &c, &user_city);
             (c, profiles, weather, existing)
@@ -6772,7 +7154,7 @@ async fn proactive_message(
             }
             ProactiveDecision::Due => {}
         }
-        if model_attempt_profiles(&conn).is_empty() {
+        if background_attempt_profiles(&conn).is_empty() {
             return Ok(ok_json(json!({"sent": false, "reason": "no_api_key"})));
         }
         let l1_allowed = daily_cap_level(&conn, &c) == Level::L1;
@@ -6782,7 +7164,7 @@ async fn proactive_message(
     // 同步块二：组装 prompt（人设+关系三维+称呼+时间+日常分级过滤的记忆/世界书）。
     let (messages, profiles, life_used_ids) = {
         let conn = state.conn()?;
-        let profiles = model_attempt_profiles(&conn);
+        let profiles = background_attempt_profiles(&conn);
         let (tl_global, tl_char) = theater_level_flags(&conn, id);
         let age = c.age;
         let allowed = |l: Level| daily_level_allowed(l);
@@ -7080,7 +7462,7 @@ async fn generate_diary_inner(
             DiaryDecision::Generate => {}
         }
 
-        let profiles = model_attempt_profiles(&conn);
+        let profiles = background_attempt_profiles(&conn);
         if profiles.is_empty() {
             return Err(no_api_key_err());
         }
@@ -7988,6 +8370,7 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
                 "model": p.model,
                 "is_primary": p.is_primary,
                 "is_fallback": p.is_fallback,
+                "is_background": p.is_background,
                 "created_at": p.created_at,
                 "updated_at": p.updated_at,
             })
@@ -8042,6 +8425,7 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
         },
         "model_profiles": model_profiles,
         "theater_personas": theater_personas,
+        "theater_user_scenes": export_user_scenes(&conn),
         "plugins": plugins_export,
     })))
 }
@@ -8260,7 +8644,7 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
             &ctx,
             &["name", "base_url", "model", "created_at", "updated_at"],
             &["id"],
-            &["is_primary", "is_fallback"],
+            &["is_primary", "is_fallback", "is_background"],
         )?;
     }
     if profiles.len() > MAX_MODEL_PROFILES {
@@ -8297,6 +8681,43 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
             &["id"],
             &[],
         )?;
+    }
+    // theater_user_scenes：出现就必须是对象数组（旧备份无此字段容错）。
+    let user_scenes: &[Value] = match backup.get("theater_user_scenes") {
+        None | Some(Value::Null) => &[],
+        Some(Value::Array(arr)) => arr,
+        Some(_) => {
+            return Err(bad_request(
+                "备份里的 theater_user_scenes 类型不对，文件可能损坏，已取消导入（原有数据未改动）。",
+            ))
+        }
+    };
+    if user_scenes.len() > 500 {
+        return Err(bad_request(
+            "备份里自建幕太多（超过 500 幕），已取消导入（原有数据未改动）。",
+        ));
+    }
+    for (i, scene) in user_scenes.iter().enumerate() {
+        let ctx = format!("备份第 {} 幕自建幕", i + 1);
+        if !scene.is_object() {
+            return Err(bad_request(&format!(
+                "{ctx} 数据不完整，文件可能损坏，已取消导入（原有数据未改动）。"
+            )));
+        }
+        validate_scalar_fields(
+            scene,
+            &ctx,
+            &["override_key", "title", "subtitle", "scene_prompt"],
+            &["min_stage"],
+            &[],
+        )?;
+        if let Some(v) = scene.get("level") {
+            if !v.is_null() && v.as_str().and_then(Level::parse).is_none() {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 level 取值不对，文件可能损坏，已取消导入（原有数据未改动）。"
+                )));
+            }
+        }
     }
     if characters.is_empty()
         && profiles.is_empty()
@@ -9574,6 +9995,39 @@ fn import_backup_value_inner(
             }
         }
     }
+    // 自建幕导入：merge 按 override_key/标题+设定去重，replace 整表替换；
+    // override 的原幕同步进 hidden 清单，导入不复活已编辑掉的原幕。
+    if let Some(scenes) = backup.get("theater_user_scenes").and_then(|v| v.as_array()) {
+        if mode == "replace" {
+            tx.execute("DELETE FROM theater_user_scenes", []).map_err(db_err)?;
+        }
+        for item in scenes {
+            let title = truncate_chars(v_str(item, "title").trim(), 60);
+            let prompt = truncate_chars(v_str(item, "scene_prompt").trim(), 4000);
+            if title.is_empty() || prompt.is_empty() {
+                continue;
+            }
+            let override_key = truncate_chars(v_str(item, "override_key").trim(), 200);
+            let exists = load_user_scenes(&tx).iter().any(|sc| {
+                (!override_key.is_empty() && sc.override_key == override_key)
+                    || (override_key.is_empty() && sc.override_key.is_empty()
+                        && sc.title == title && sc.scene_prompt == prompt)
+            });
+            if !exists {
+                save_user_scene(
+                    &tx, None, &override_key, &title,
+                    &truncate_chars(v_str(item, "subtitle").trim(), 120),
+                    &prompt, v_level(item),
+                )?;
+            } else if !override_key.is_empty() {
+                let mut hidden = hidden_preset_ids(&tx);
+                if !hidden.iter().any(|h| h == &override_key) {
+                    hidden.push(override_key.clone());
+                    set_hidden_preset_ids(&tx, &hidden)?;
+                }
+            }
+        }
+    }
     // model_profiles 导入：整表替换，备份不含密钥、混入的密钥字段绝不读；
     // 与本机同名同址同模型的配置保留本机原有密钥（同机导回不丢钥匙，
     // 沿用旧契约「导入不覆盖本机密钥」），其余密钥为空需用户重填。
@@ -9621,8 +10075,8 @@ fn import_backup_value_inner(
                     .map(|idx| local_keys.remove(idx).3)
                     .unwrap_or_default();
                 tx.execute(
-                    "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,created_at,updated_at) \
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,created_at,updated_at) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                     params![
                         name,
                         base_url,
@@ -9630,6 +10084,7 @@ fn import_backup_value_inner(
                         model,
                         opt_bool(item, "is_primary").unwrap_or(false) as i64,
                         opt_bool(item, "is_fallback").unwrap_or(false) as i64,
+                        opt_bool(item, "is_background").unwrap_or(false) as i64,
                         created,
                         updated
                     ],
@@ -10018,6 +10473,78 @@ mod tests {
         assert_eq!(visible.len(), theater_scenes().len() - 1);
         // 空清单 = 全部可见
         assert_eq!(visible_theater_scenes(&[]).len(), theater_scenes().len());
+    }
+
+    #[test]
+    fn user_scenes_crud_override_and_backup_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("tazai-user-scenes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let mut conn = open_conn(&db).unwrap();
+        let id = save_user_scene(&conn, None, "", "天台晚风", "一起看晚霞", "在天台吹晚风。", Level::L0).unwrap();
+        assert!(id > 0);
+        assert_eq!(load_user_scenes(&conn).len(), 1);
+        // 编辑预设幕：存用户版本并隐藏原预设；再编辑更新同一行
+        let oid = save_user_scene(&conn, None, "rainy_cafe", "雨天书店", "躲雨看书", "在书店躲雨。", Level::L1).unwrap();
+        assert!(hidden_preset_ids(&conn).iter().any(|h| h == "rainy_cafe"));
+        let oid2 = save_user_scene(&conn, None, "rainy_cafe", "雨天书店二", "躲雨看书", "在书店躲雨。", Level::L1).unwrap();
+        assert_eq!(oid, oid2);
+        assert_eq!(load_user_scenes(&conn).len(), 2);
+        // 备份往返 merge 去重
+        let exported = export_user_scenes(&conn);
+        assert_eq!(exported.len(), 2);
+        let backup = json!({"app":"tazai","backup_version":1,
+            "characters":[{"name":"甲"}], "theater_user_scenes": exported});
+        import_backup_value(&mut conn, &backup, "merge", &db).unwrap();
+        assert_eq!(load_user_scenes(&conn).len(), 2);
+        // 删除自建幕；删编辑版后原预设仍隐藏（不可恢复）
+        assert!(delete_user_scene(&conn, id).unwrap());
+        assert!(delete_user_scene(&conn, oid).unwrap());
+        assert!(load_user_scenes(&conn).is_empty());
+        assert!(hidden_preset_ids(&conn).iter().any(|h| h == "rainy_cafe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_model_attempts_fallback_to_chat() {
+        let dir = std::env::temp_dir().join(format!("tazai-bg-model-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute("DELETE FROM model_profiles", []).unwrap();
+        conn.execute("INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,created_at,updated_at) VALUES('聊天','https://a.example','k1','m1',1,0,0,'t','t')", []).unwrap();
+        // 未设后台：后台任务回退聊天模型
+        let attempts = background_attempt_profiles(&conn);
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].name, "聊天");
+        conn.execute("INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,created_at,updated_at) VALUES('后台','https://b.example','k2','m2',0,0,1,'t','t')", []).unwrap();
+        // 设了后台：后台优先、聊天兜底；聊天任务不受影响
+        let attempts = background_attempt_profiles(&conn);
+        assert_eq!(attempts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["后台", "聊天"]);
+        assert_eq!(model_attempt_profiles(&conn)[0].name, "聊天");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompt_cache_stable_prefix_before_dynamic() {
+        let dir = std::env::temp_dir().join(format!("tazai-cache-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute("INSERT INTO characters(name,description,card_system_prompt,use_card_system_prompt,created_at) VALUES('阿渔','性格开朗','卡指令固定文本',1,'t')", []).unwrap();
+        let cid = conn.last_insert_rowid();
+        let c = load_character(&conn, cid).unwrap().unwrap();
+        let system = base_system(&c, Some("2026-12-29T20:00:00+08:00"), "小明", true);
+        let card_at = system.find("卡指令固定文本").unwrap();
+        let time_at = system.find("2026").unwrap_or(usize::MAX);
+        assert!(card_at < time_at, "固定卡指令应在动态时间之前: {system}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

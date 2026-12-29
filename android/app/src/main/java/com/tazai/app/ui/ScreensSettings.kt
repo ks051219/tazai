@@ -308,7 +308,8 @@ private fun ModelRolePill(text: String, primary: Boolean) {
 
 /**
  * 模型设置：多套配置列表。日常用主用，主用连不上自动切备用；
- * 可新增/编辑/删除、设主用/设备用、测试连接。密钥只显示已填与掩码。
+ * 记忆/日记/摘要等后台活可用便宜快的后台模型，没设或失败回退聊天模型。
+ * 可新增/编辑/删除、设主用/备用/后台、测试连接。密钥只显示已填与掩码。
  */
 @Composable
 fun ModelSettingsScreen(
@@ -393,6 +394,44 @@ fun ModelSettingsScreen(
         }
     }
 
+    fun setBackground(profile: ModelProfile) {
+        if (busyAction != null) return
+        busyAction = "background-${profile.id}"
+        scope.launch {
+            val result = runCatching {
+                Api.updateModelProfile(
+                    profile.id,
+                    JSONObject()
+                        .put("name", profile.name)
+                        .put("base_url", profile.baseUrl)
+                        .put("model", profile.model)
+                        .put("is_primary", profile.isPrimary)
+                        .put("is_fallback", profile.isFallback)
+                        .put("is_background", !profile.isBackground),
+                )
+            }
+            if (result.isSuccess) {
+                if (refreshProfiles()) {
+                    showMessage(
+                        if (profile.isBackground) {
+                            "已取消后台模型，后台活改用聊天模型。"
+                        } else {
+                            "已把「${profile.name.ifBlank { "未命名配置" }}」设为后台模型，" +
+                                "记忆、日记和摘要这些活会用它，失败自动回退聊天模型。"
+                        }
+                    )
+                } else {
+                    showMessage("已经设好了，但列表没刷新出来，点重试看看。")
+                }
+            } else {
+                showMessage(modelChineseError(
+                    result.exceptionOrNull() ?: Exception(), "设置失败，再试一次。",
+                ))
+            }
+            busyAction = null
+        }
+    }
+
     fun testConnection(profile: ModelProfile) {
         if (busyAction != null) return
         busyAction = "test-${profile.id}"
@@ -444,9 +483,11 @@ fun ModelSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("模型与密钥", "主用不通时自动换备用，密钥只存本机", onBack)
+            ScreenHeader("模型与密钥", "聊天与后台可分开，密钥只存本机", onBack)
             Text(
                 "日常聊天先用主用那套，连不上会自动切到备用。" +
+                    "记忆、日记、三维变化、长篇摘要和主动消息素材这些后台活，" +
+                    "可以另设一套便宜快的后台模型；不设就用聊天模型，设了但失败也会自动回退。" +
                     "以前填的已停用模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
@@ -500,6 +541,10 @@ fun ModelSettingsScreen(
                     }
                     if (profile.isFallback) {
                         ModelRolePill("备用", primary = false)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    if (profile.isBackground) {
+                        ModelRolePill("后台", primary = false)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -570,6 +615,17 @@ fun ModelSettingsScreen(
                         modifier = Modifier.weight(1f),
                     ) { Text(if (profile.isFallback) "已是备用" else "设为备用") }
                 }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { setBackground(profile) },
+                    enabled = busyAction == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (profile.isBackground) "已是后台模型（点此取消，改用聊天模型）"
+                        else "设为后台模型（记忆/日记/摘要用）"
+                    )
+                }
             }
         }
         item { Spacer(Modifier.height(32.dp)) }
@@ -584,6 +640,9 @@ fun ModelSettingsScreen(
                     append("它现在是主用，删掉后如果没有主用了，记得把另一套设为主用。")
                 } else if (profile.isFallback) {
                     append("它现在是备用，删掉后主用连不上时就没有自动切换了。")
+                }
+                if (profile.isBackground) {
+                    append("它还是后台模型，删掉后后台活改用聊天模型。")
                 }
             },
             confirmLabel = "删除",
@@ -651,6 +710,7 @@ private fun ModelProfileForm(
         if (initial != null) {
             fields.put("is_primary", initial.isPrimary)
             fields.put("is_fallback", initial.isFallback)
+            fields.put("is_background", initial.isBackground)
         }
         // 密钥留空不传：编辑时表示不改已保存的，新增时表示先不填。
         if (apiKey.isNotBlank()) fields.put("api_key", apiKey.trim())

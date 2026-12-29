@@ -430,6 +430,7 @@ data class ModelProfile(
     val apiKeySet: Boolean,
     val isPrimary: Boolean,
     val isFallback: Boolean,
+    val isBackground: Boolean = false,
 )
 
 /** 测试连接结果，message 已经是可直接显示的中文。 */
@@ -537,6 +538,10 @@ data class TheaterScene(
     /** 0.0.18 解锁门槛与类别：preset 原有预设 / date 约会 / unlocked 新场景。 */
     val minStage: Int = 0,
     val category: String = "preset",
+    /** 来源：preset 预设 / user 自建 / plugin 插件 / card 卡片开场。 */
+    val source: String = "preset",
+    /** 场景设定（编辑幕时回填）。 */
+    val prompt: String = "",
 )
 
 data class TheaterPersona(val id: Long, val name: String, val description: String = "")
@@ -1056,6 +1061,7 @@ fun parseModelProfile(o: JSONObject): ModelProfile {
         apiKeySet = o.optFlexibleBoolean("api_key_set", masked.isNotBlank()),
         isPrimary = o.optFlexibleBoolean("is_primary", false),
         isFallback = o.optFlexibleBoolean("is_fallback", false),
+        isBackground = o.optFlexibleBoolean("is_background", false),
     )
 }
 
@@ -1449,6 +1455,10 @@ fun parseTheaterScene(o: JSONObject): TheaterScene {
         ) || id == "card_opening",
         minStage = o.optInt("min_stage").coerceIn(0, 4),
         category = o.optSafeText("category").trim().ifBlank { "preset" },
+        source = o.optSafeText("source").trim().ifBlank {
+            o.optSafeText("category").trim().ifBlank { "preset" }
+        },
+        prompt = o.optSafeText("prompt"),
     )
 }
 
@@ -1608,7 +1618,7 @@ data class PluginCharacterState(
     val enabled: Boolean,
 )
 
-data class PluginTemplateInfo(val id: String, val name: String, val detail: String)
+data class PluginTemplateInfo(val id: String, val name: String, val detail: String, val description: String = "")
 
 data class InstalledPluginInfo(
     val id: String,
@@ -1700,7 +1710,7 @@ private fun parsePluginTemplates(o: JSONObject, key: String): List<PluginTemplat
         } else {
             item.optSafeText("summary").trim()
         }
-        PluginTemplateInfo(id, item.optSafeText("name").trim(), detail)
+        PluginTemplateInfo(id, item.optSafeText("name").trim(), detail, item.optSafeText("description").trim())
     }
 }
 
