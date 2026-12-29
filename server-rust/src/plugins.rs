@@ -8,7 +8,12 @@
 //!   "id": "com.example.pack", "name": "示例包", "version": "1.0.0",
 //!   "author": "作者", "description": "说明",
 //!   "contents": {
-//!     "scenes": [{"id","title","subtitle","level","min_stage","scene_prompt"}],
+//!     "scenes": [{"id","title","subtitle","level","min_stage","scene_prompt",
+//!                  // 连载规则层（0.1.9，选填）：chapter 章节序（0=非连载）、
+//!                  // goal 本幕目标、end_condition 结束条件、
+//!                  // flags 选择旗标 [{id,label}]、ending 结局名、
+//!                  // image 场景图附件路径（如 assets/cover.png，zip 包内）
+//!                  "chapter","goal","end_condition","flags","ending","image"}],
 //!     "world_entries": [{"id","keywords","secondary_keywords","content",
 //!                        "level","is_constant","probability","depth"}],
 //!     "prompt_packs": [{"id","name","kind":"instruction|style","level","content"}],
@@ -165,6 +170,15 @@ pub struct PluginScene {
     pub level: Level,
     pub min_stage: i64,
     pub scene_prompt: String,
+    /// 连载章节序（0.1.9）：0=非连载普通幕，>=1 按序解锁。
+    pub chapter: i64,
+    pub goal: String,
+    pub end_condition: String,
+    /// 选择旗标 (id, label)：模型标记命中后记录并注入后续幕。
+    pub flags: Vec<(String, String)>,
+    pub ending: String,
+    /// 场景图附件路径（zip 包内相对路径，空=无图）。
+    pub image: String,
 }
 
 #[derive(Debug, Clone)]
@@ -329,6 +343,34 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
             return Err("剧场幕必须有 title 和 scene_prompt。".to_string());
         }
         let level = parse_level(item, &format!("{title} {prompt}"))?;
+        // 连载字段（0.1.9）：旧包没有这些字段时全为默认值，行为不变。
+        let chapter = item.get("chapter").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 999);
+        let mut flags: Vec<Value> = Vec::new();
+        if let Some(arr) = item.get("flags").and_then(|v| v.as_array()) {
+            for f in arr.iter().take(20) {
+                let (fid, label) = match f {
+                    Value::String(t) => (t.trim().to_string(), t.trim().to_string()),
+                    Value::Object(_) => (s(f, "id"), s(f, "label")),
+                    _ => continue,
+                };
+                if valid_slug(&fid) && !flags.iter().any(|x| x["id"].as_str() == Some(fid.as_str())) {
+                    flags.push(json!({"id": fid,
+                        "label": truncate_chars(if label.is_empty() { &fid } else { &label }, 80)}));
+                }
+            }
+        }
+        let image_raw = s(item, "image");
+        let image = if image_raw.is_empty() {
+            String::new()
+        } else {
+            match validate_attachment_path(&image_raw) {
+                Ok(path) => path,
+                Err(_) => {
+                    warnings.push(format!("幕「{title}」的场景图路径不合法，已忽略图片。"));
+                    String::new()
+                }
+            }
+        };
         scenes.push(json!({
             "id": item_id(item, "scene", i, &mut seen)?,
             "title": title,
@@ -336,6 +378,12 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
             "level": level.as_str(),
             "min_stage": item.get("min_stage").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 4),
             "scene_prompt": prompt,
+            "chapter": chapter,
+            "goal": truncate_chars(&s(item, "goal"), 500),
+            "end_condition": truncate_chars(&s(item, "end_condition"), 500),
+            "flags": flags,
+            "ending": truncate_chars(&s(item, "ending"), 200),
+            "image": image,
         }));
     }
     // 世界书条目
@@ -726,6 +774,10 @@ pub fn install_plugin_preserving_edits(
 pub fn uninstall_plugin(conn: &Connection, id: &str) -> Result<bool, String> {
     conn.execute("DELETE FROM plugin_character_enabled WHERE plugin_id=?1", [id])
         .map_err(|e| e.to_string())?;
+    // zip 附件与连载进度也是包带进来的数据，卸载一并删（表可能在
+    // 极旧库里不存在，忽略错误不挡卸载）。
+    let _ = conn.execute("DELETE FROM plugin_attachments WHERE plugin_id=?1", [id]);
+    let _ = conn.execute("DELETE FROM serial_progress WHERE plugin_id=?1", [id]);
     let n = conn
         .execute("DELETE FROM plugins WHERE id=?1", [id])
         .map_err(|e| e.to_string())?;
@@ -791,6 +843,20 @@ pub fn scenes_of(p: &InstalledPlugin) -> Vec<PluginScene> {
                 .unwrap_or(0)
                 .clamp(0, 4),
             scene_prompt: s(item, "scene_prompt"),
+            chapter: item.get("chapter").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 999),
+            goal: s(item, "goal"),
+            end_condition: s(item, "end_condition"),
+            flags: item.get("flags").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|f| {
+                    let fid = s(f, "id");
+                    if fid.is_empty() { None } else {
+                        let label = s(f, "label");
+                        Some((fid.clone(), if label.is_empty() { fid } else { label }))
+                    }
+                }).collect())
+                .unwrap_or_default(),
+            ending: s(item, "ending"),
+            image: s(item, "image"),
         })
         .collect()
 }
@@ -910,9 +976,352 @@ pub fn export_plugins(conn: &Connection) -> (Vec<Value>, usize) {
             "package": p.manifest,
             "enabled_instructions": p.enabled_instructions,
             "character_enabled": character_enabled,
+            // zip 附件随备份（0.1.9）：base64 图片，导入端校验后恢复。
+            "attachments": export_attachments(conn, &p.id),
         }));
     }
     (out, skipped)
+}
+
+
+// ---------- zip 附件（0.1.9） ----------
+// 安卓端解 zip（java.util.zip），后端只收 plugin.json + 附件清单并
+// 再次把关：文件数/总大小/单文件上限、路径穿越拒绝、只收图片且
+// 魔数与扩展名对得上。附件字节存 plugin_attachments 表，随备份走。
+
+pub const MAX_ATTACHMENTS: usize = 200;
+pub const MAX_ATTACHMENT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_ATTACHMENT_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct PluginAttachment {
+    pub path: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+/// 校验附件相对路径：拒绝绝对路径、.. 穿越、空段，只收图片扩展名。
+/// 返回规范化路径（正斜杠）。
+pub fn validate_attachment_path(raw: &str) -> Result<String, String> {
+    let path = raw.trim().replace('\\', "/");
+    if path.is_empty() || path.starts_with('/') || path.contains(':') {
+        return Err(format!("附件路径「{raw}」不合法。"));
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => return Err(format!("附件路径「{raw}」不合法（不能往上跳目录）。")),
+            p => parts.push(p),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("附件路径「{raw}」不合法。"));
+    }
+    let joined = parts.join("/");
+    if joined.chars().count() > 200 {
+        return Err("附件路径太长了。".to_string());
+    }
+    let ext = joined.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        return Err(format!("附件「{joined}」不是图片（只收 png/jpg/webp/gif）。"));
+    }
+    Ok(joined)
+}
+
+fn attachment_mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "image/png",
+    }
+}
+
+fn image_magic_ok(mime: &str, data: &[u8]) -> bool {
+    match mime {
+        "image/png" => data.starts_with(&[0x89, b'P', b'N', b'G']),
+        "image/jpeg" => data.starts_with(&[0xFF, 0xD8]),
+        "image/webp" => data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP",
+        "image/gif" => data.starts_with(b"GIF8"),
+        _ => false,
+    }
+}
+
+/// 校验附件清单 [{path, data_base64}]：数量/总大小/单文件/路径/魔数
+/// 任一不过整包拒绝（防压缩炸弹在安卓端先拦一层，这里再拦一层）。
+pub fn validate_attachments(items: &Value) -> Result<Vec<PluginAttachment>, String> {
+    let arr = match items {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(a) => a,
+        _ => return Err("attachments 必须是数组。".to_string()),
+    };
+    if arr.len() > MAX_ATTACHMENTS {
+        return Err(format!("附件太多（上限 {MAX_ATTACHMENTS} 个），整包拒绝。"));
+    }
+    let mut out: Vec<PluginAttachment> = Vec::new();
+    let mut total = 0usize;
+    for item in arr {
+        let path = validate_attachment_path(&s(item, "path"))?;
+        if out.iter().any(|a: &PluginAttachment| a.path == path) {
+            return Err(format!("附件「{path}」重复了。"));
+        }
+        let b64 = item.get("data_base64").and_then(|v| v.as_str()).unwrap_or_default();
+        let data = crate::api::base64_decode(b64)
+            .ok_or_else(|| format!("附件「{path}」读不出来（数据损坏）。"))?;
+        if data.len() > MAX_ATTACHMENT_FILE_BYTES {
+            return Err(format!("附件「{path}」太大了（单文件上限 8MB），整包拒绝。"));
+        }
+        total += data.len();
+        if total > MAX_ATTACHMENT_TOTAL_BYTES {
+            return Err("附件总大小超过 32MB，整包拒绝。".to_string());
+        }
+        let mime = attachment_mime(&path).to_string();
+        if !image_magic_ok(&mime, &data) {
+            return Err(format!("附件「{path}」不是有效的图片文件。"));
+        }
+        out.push(PluginAttachment { path, mime, data });
+    }
+    Ok(out)
+}
+
+/// 附件清单人话计数（预览确认页显示附件数与总大小）。
+pub fn attachments_summary(atts: &[PluginAttachment]) -> Value {
+    json!({
+        "count": atts.len(),
+        "total_bytes": atts.iter().map(|a| a.data.len()).sum::<usize>(),
+        "paths": atts.iter().map(|a| a.path.clone()).collect::<Vec<_>>(),
+    })
+}
+
+/// 存附件（整包替换该插件的附件）。调用方负责事务。
+pub fn store_attachments(
+    conn: &Connection,
+    plugin_id: &str,
+    atts: &[PluginAttachment],
+) -> Result<(), String> {
+    conn.execute("DELETE FROM plugin_attachments WHERE plugin_id=?1", [plugin_id])
+        .map_err(|e| e.to_string())?;
+    for a in atts {
+        conn.execute(
+            "INSERT INTO plugin_attachments(plugin_id,path,mime,size,data) VALUES(?1,?2,?3,?4,?5)",
+            params![plugin_id, a.path, a.mime, a.data.len() as i64, a.data],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn attachment_count(conn: &Connection, plugin_id: &str) -> usize {
+    conn.query_row(
+        "SELECT COUNT(*) FROM plugin_attachments WHERE plugin_id=?1",
+        [plugin_id], |r| r.get::<_, i64>(0),
+    ).map(|n| n.max(0) as usize).unwrap_or(0)
+}
+
+pub fn get_attachment(
+    conn: &Connection,
+    plugin_id: &str,
+    path: &str,
+) -> Option<(String, Vec<u8>)> {
+    let path = validate_attachment_path(path).ok()?;
+    conn.query_row(
+        "SELECT mime,data FROM plugin_attachments WHERE plugin_id=?1 AND path=?2",
+        params![plugin_id, path],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+    ).ok()
+}
+
+fn export_attachments(conn: &Connection, plugin_id: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT path,mime,data FROM plugin_attachments WHERE plugin_id=?1 ORDER BY path ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map([plugin_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))
+        }) {
+            for row in rows.flatten() {
+                out.push(json!({
+                    "path": row.0, "mime": row.1,
+                    "data_base64": crate::api::base64_encode(&row.2),
+                }));
+            }
+        }
+    }
+    out
+}
+
+// ---------- 连载进度（0.1.9） ----------
+
+/// 章节锁定判定：chapter>=2 且同包更早章节有未完成的，锁定并说明
+/// 先演哪一章。普通幕（chapter=0）与第一章永不因连载锁定。
+pub fn serial_lock_reason(
+    scenes: &[PluginScene],
+    completed_scene_ids: &[String],
+    scene: &PluginScene,
+) -> Option<String> {
+    if scene.chapter <= 1 {
+        return None;
+    }
+    let prev = scenes.iter()
+        .filter(|sc| sc.chapter >= 1 && sc.chapter < scene.chapter)
+        .max_by_key(|sc| sc.chapter)?;
+    if completed_scene_ids.iter().any(|id| id == &prev.scene_id) {
+        None
+    } else {
+        Some(format!("这是第 {} 章，先演完上一章《{}》再来。", scene.chapter, prev.title))
+    }
+}
+
+/// 某角色在某插件已完成的幕 id 列表。
+pub fn completed_scene_ids(conn: &Connection, character_id: i64, plugin_id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT scene_id FROM serial_progress \
+         WHERE character_id=?1 AND plugin_id=?2 AND completed<>0 ORDER BY chapter ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![character_id, plugin_id], |r| r.get::<_, String>(0)) {
+            out = rows.flatten().collect();
+        }
+    }
+    out
+}
+
+/// 记录一幕完成（结算）：进度、关键选择、结局、旗标一并落库；
+/// 重演完成覆盖为最新一次。手动落幕不走这里，不算完成不解锁。
+#[allow(clippy::too_many_arguments)]
+pub fn record_serial_completion(
+    conn: &Connection,
+    character_id: i64,
+    scene: &PluginScene,
+    key_choice: &str,
+    ending: &str,
+    flags: &[(String, String)],
+) -> Result<(), String> {
+    let flags_json = serde_json::to_string(
+        &flags.iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>(),
+    ).unwrap_or_else(|_| "[]".into());
+    conn.execute(
+        "INSERT INTO serial_progress(character_id,plugin_id,scene_id,chapter,title,completed,\
+         key_choice,ending,flags_json,completed_at) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8,?9) \
+         ON CONFLICT(character_id,plugin_id,scene_id) DO UPDATE SET chapter=?4,title=?5,\
+         completed=1,key_choice=?6,ending=?7,flags_json=?8,completed_at=?9",
+        params![character_id, scene.plugin_id, scene.scene_id, scene.chapter, scene.title,
+            truncate_chars(key_choice.trim(), 80), truncate_chars(ending.trim(), 200),
+            flags_json, now_iso()],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 某角色在某插件已记录的全部选择旗标 (id,label)，注入后续幕。
+pub fn serial_flags_for(
+    conn: &Connection,
+    character_id: i64,
+    plugin_id: &str,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT flags_json FROM serial_progress \
+         WHERE character_id=?1 AND plugin_id=?2 AND completed<>0 ORDER BY chapter ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![character_id, plugin_id], |r| r.get::<_, String>(0)) {
+            for raw in rows.flatten() {
+                if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&raw) {
+                    for f in arr {
+                        let fid = s(&f, "id");
+                        let label = s(&f, "label");
+                        if !fid.is_empty() && !out.iter().any(|(id, _)| id == &fid) {
+                            out.push((fid.clone(), if label.is_empty() { fid } else { label }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 选幕页进度总览：按插件分组的已完成章节/关键选择/结局/旗标。
+pub fn serial_progress_json(conn: &Connection, character_id: i64) -> Vec<Value> {
+    let mut groups: Vec<Value> = Vec::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT plugin_id,scene_id,chapter,title,key_choice,ending,flags_json,completed_at \
+         FROM serial_progress WHERE character_id=?1 AND completed<>0 \
+         ORDER BY plugin_id ASC, chapter ASC",
+    ) else { return groups };
+    let Ok(rows) = stmt.query_map([character_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?, r.get::<_, String>(7)?))
+    }) else { return groups };
+    for row in rows.flatten() {
+        let (plugin_id, scene_id, chapter, title, key_choice, ending, flags_json, completed_at) = row;
+        let flags: Value = serde_json::from_str(&flags_json).unwrap_or_else(|_| json!([]));
+        let entry = json!({
+            "scene_id": scene_id, "chapter": chapter, "title": title,
+            "key_choice": key_choice, "ending": ending, "flags": flags,
+            "completed_at": completed_at,
+        });
+        match groups.iter_mut().find(|g| g["plugin_id"].as_str() == Some(plugin_id.as_str())) {
+            Some(g) => {
+                if let Some(arr) = g["completed"].as_array_mut() { arr.push(entry); }
+            }
+            None => {
+                let plugin_name = get_plugin(conn, &plugin_id)
+                    .map(|p| p.name).unwrap_or_else(|| plugin_id.clone());
+                groups.push(json!({
+                    "plugin_id": plugin_id, "plugin_name": plugin_name,
+                    "completed": [entry], "flags": [], "endings": [],
+                }));
+            }
+        }
+    }
+    // 汇总旗标与结局，选幕页直接展示收集进度。
+    for group in groups.iter_mut() {
+        let mut flags: Vec<Value> = Vec::new();
+        let mut endings: Vec<Value> = Vec::new();
+        if let Some(completed) = group["completed"].as_array() {
+            for entry in completed {
+                if let Some(arr) = entry["flags"].as_array() {
+                    for flag in arr {
+                        if !flags.iter().any(|f| f["id"] == flag["id"]) {
+                            flags.push(flag.clone());
+                        }
+                    }
+                }
+                let ending = entry["ending"].as_str().unwrap_or_default();
+                if !ending.is_empty() {
+                    endings.push(json!(ending));
+                }
+            }
+        }
+        group["flags"] = json!(flags);
+        group["endings"] = json!(endings);
+    }
+    groups
+}
+
+/// 备份导出：某角色全部连载进度（旧备份无此字段，导入端容错）。
+pub fn export_serial_progress(conn: &Connection, character_id: i64) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT plugin_id,scene_id,chapter,title,key_choice,ending,flags_json,completed_at \
+         FROM serial_progress WHERE character_id=?1 AND completed<>0 ORDER BY plugin_id,chapter",
+    ) {
+        if let Ok(rows) = stmt.query_map([character_id], |r| {
+            Ok(json!({
+                "plugin_id": r.get::<_, String>(0)?, "scene_id": r.get::<_, String>(1)?,
+                "chapter": r.get::<_, i64>(2)?, "title": r.get::<_, String>(3)?,
+                "key_choice": r.get::<_, String>(4)?, "ending": r.get::<_, String>(5)?,
+                "flags": serde_json::from_str::<Value>(&r.get::<_, String>(6)?)
+                    .unwrap_or_else(|_| json!([])),
+                "completed_at": r.get::<_, String>(7)?,
+            }))
+        }) {
+            out = rows.flatten().collect();
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1003,7 +1412,15 @@ mod tests {
              installed_at TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT '');\
              CREATE TABLE plugin_character_enabled(plugin_id TEXT NOT NULL,\
              character_id INTEGER NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,\
-             PRIMARY KEY(plugin_id,character_id));",
+             PRIMARY KEY(plugin_id,character_id));\
+             CREATE TABLE plugin_attachments(plugin_id TEXT NOT NULL,path TEXT NOT NULL,\
+             mime TEXT NOT NULL DEFAULT '',size INTEGER NOT NULL DEFAULT 0,data BLOB NOT NULL,\
+             PRIMARY KEY(plugin_id,path));\
+             CREATE TABLE serial_progress(character_id INTEGER NOT NULL,plugin_id TEXT NOT NULL,\
+             scene_id TEXT NOT NULL,chapter INTEGER NOT NULL DEFAULT 0,title TEXT NOT NULL DEFAULT '',\
+             completed INTEGER NOT NULL DEFAULT 0,key_choice TEXT NOT NULL DEFAULT '',\
+             ending TEXT NOT NULL DEFAULT '',flags_json TEXT NOT NULL DEFAULT '[]',\
+             completed_at TEXT NOT NULL DEFAULT '',PRIMARY KEY(character_id,plugin_id,scene_id));",
         )
         .unwrap();
         conn
@@ -1052,6 +1469,79 @@ mod tests {
     }
 
     #[test]
+    fn serial_scene_fields_and_lock_019() {
+        let mut pkg = sample_package();
+        pkg["contents"]["scenes"] = json!([
+            {"id": "ch1", "title": "一", "scene_prompt": "开场", "chapter": 1,
+             "goal": "决定去不去", "end_condition": "做出决定",
+             "flags": [{"id": "go", "label": "决定去"}]},
+            {"id": "ch2", "title": "二", "scene_prompt": "承接", "chapter": 2,
+             "goal": "挖出铁盒", "end_condition": "拿到钥匙", "ending": "雨停之后"},
+            {"id": "free", "title": "自由幕", "scene_prompt": "随便演"}
+        ]);
+        let (manifest, _) = validate_package(&pkg).unwrap();
+        let conn = test_conn();
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        let p = get_plugin(&conn, "com.example.pack").unwrap();
+        let scenes = scenes_of(&p);
+        assert_eq!(scenes[0].chapter, 1);
+        assert_eq!(scenes[0].flags, vec![("go".to_string(), "决定去".to_string())]);
+        assert_eq!(scenes[2].chapter, 0);
+        // 未完成第一章锁第二章；完成後解锁；普通幕不锁
+        assert!(serial_lock_reason(&scenes, &[], &scenes[1]).is_some());
+        assert!(serial_lock_reason(&scenes, &["ch1".into()], &scenes[1]).is_none());
+        assert!(serial_lock_reason(&scenes, &[], &scenes[0]).is_none());
+        assert!(serial_lock_reason(&scenes, &[], &scenes[2]).is_none());
+        // 记录完成 + 旗标注入 + 进度总览
+        record_serial_completion(&conn, 7, &scenes[0], "决定明早去", "",
+            &[("go".into(), "决定去".into())]).unwrap();
+        assert_eq!(completed_scene_ids(&conn, 7, "com.example.pack"), vec!["ch1".to_string()]);
+        assert_eq!(serial_flags_for(&conn, 7, "com.example.pack").len(), 1);
+        let progress = serial_progress_json(&conn, 7);
+        assert_eq!(progress[0]["completed"][0]["key_choice"], "决定明早去");
+        assert_eq!(export_serial_progress(&conn, 7).len(), 1);
+        // 卸载连进度一起删
+        uninstall_plugin(&conn, "com.example.pack").unwrap();
+        assert!(completed_scene_ids(&conn, 7, "com.example.pack").is_empty());
+    }
+
+    #[test]
+    fn attachments_validation_019() {
+        // 1x1 PNG 魔数头 + 填充
+        let png: Vec<u8> = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3].to_vec();
+        let b64 = crate::api::base64_encode(&png);
+        let ok = validate_attachments(&json!([
+            {"path": "assets/cover.png", "data_base64": b64}
+        ])).unwrap();
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].mime, "image/png");
+        // 路径穿越 / 绝对路径 / 非图片 / 魔数不对 全拒
+        for bad in ["../evil.png", "assets/../../evil.png", "/abs.png", "assets/x.txt", "a\\..\\b.png"] {
+            assert!(validate_attachment_path(bad).is_err(), "{bad}");
+        }
+        assert!(validate_attachments(&json!([
+            {"path": "assets/fake.png", "data_base64": crate::api::base64_encode(b"not a png")}
+        ])).is_err());
+        // 数量上限
+        let many: Vec<Value> = (0..201).map(|i| json!({
+            "path": format!("a/{i}.png"), "data_base64": b64
+        })).collect();
+        assert!(validate_attachments(&Value::Array(many)).is_err());
+        // 存取 + 导出 + 卸载删除
+        let conn = test_conn();
+        let (manifest, _) = validate_package(&sample_package()).unwrap();
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        store_attachments(&conn, "com.example.pack", &ok).unwrap();
+        assert_eq!(attachment_count(&conn, "com.example.pack"), 1);
+        assert!(get_attachment(&conn, "com.example.pack", "assets/cover.png").is_some());
+        assert!(get_attachment(&conn, "com.example.pack", "../cover.png").is_none());
+        let (exported, _) = export_plugins(&conn);
+        assert_eq!(exported[0]["attachments"][0]["path"], "assets/cover.png");
+        uninstall_plugin(&conn, "com.example.pack").unwrap();
+        assert_eq!(attachment_count(&conn, "com.example.pack"), 0);
+    }
+
+    #[test]
     fn scene_full_id_roundtrip() {
         let full = scene_full_id("com.example.pack", "cafe");
         assert_eq!(full, "plugin:com.example.pack:cafe");
@@ -1060,5 +1550,33 @@ mod tests {
             Some(("com.example.pack".to_string(), "cafe".to_string()))
         );
         assert!(parse_scene_full_id("rainy_cafe").is_none());
+    }
+
+    #[test]
+    fn rainy_letters_sample_v110_validates() {
+        // 《雨季来信》v1.1.0 样本随仓库发布，必须能被现行校验通过，
+        // 五幕章节/目标/结束条件/旗标齐全，末幕有结局名。
+        let raw = include_str!("../../docs/plugins/雨季来信-示例剧情包-v1.1.0.json");
+        let package: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(package["version"], "1.1.0");
+        let (manifest, _warnings) = validate_package(&package).unwrap();
+        let conn = test_conn();
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        let plugin = get_plugin(&conn, "com.tazai.story.rainy-letters").unwrap();
+        let scenes = scenes_of(&plugin);
+        assert_eq!(scenes.len(), 5);
+        for (i, scene) in scenes.iter().enumerate() {
+            assert_eq!(scene.chapter, (i + 1) as i64, "{}", scene.scene_id);
+            assert!(!scene.goal.trim().is_empty(), "{}", scene.scene_id);
+            assert!(!scene.end_condition.trim().is_empty(), "{}", scene.scene_id);
+            assert!(!scene.flags.is_empty(), "{}", scene.scene_id);
+            assert!(scene.scene_prompt.contains("【目标】"), "{}", scene.scene_id);
+            assert!(scene.scene_prompt.contains("【阻碍】"), "{}", scene.scene_id);
+            assert!(scene.scene_prompt.contains("【转折】"), "{}", scene.scene_id);
+        }
+        assert!(!scenes[4].ending.trim().is_empty());
+        // 未完成第一章时第二章锁定
+        let reason = serial_lock_reason(&scenes, &[], &scenes[1]);
+        assert!(reason.is_some());
     }
 }

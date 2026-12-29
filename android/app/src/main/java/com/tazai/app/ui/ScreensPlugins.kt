@@ -36,6 +36,7 @@ import com.tazai.app.data.InstalledPluginInfo
 import com.tazai.app.data.PluginInstruction
 import com.tazai.app.data.PluginPreview
 import com.tazai.app.data.friendlyError
+import com.tazai.app.data.PluginZip
 import com.tazai.app.data.pluginCountsText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,6 +62,8 @@ fun PluginsScreen(
     var loadError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var pendingPackage by remember { mutableStateOf<JSONObject?>(null) }
+    var pendingAttachments by remember { mutableStateOf<org.json.JSONArray?>(null) }
+    var pendingIgnored by remember { mutableStateOf(0) }
     var preview by remember { mutableStateOf<PluginPreview?>(null) }
     var uninstallTarget by remember { mutableStateOf<InstalledPluginInfo?>(null) }
     var expandedId by remember { mutableStateOf<String?>(null) }
@@ -82,27 +85,68 @@ fun PluginsScreen(
 
     LaunchedEffect(Unit) { reload() }
 
-    val importPicker = rememberSafeFilePicker(showMessage) { uri ->
+    val importPicker = rememberSafeFilePicker(showMessage, PLUGIN_PICKER_MIME_TYPES) { uri ->
         if (busy) return@rememberSafeFilePicker
         busy = true
         scope.launch {
             runCatching {
-                val text = readUriTextBounded(
-                    context, uri,
-                    maxBytes = MAX_PLUGIN_BYTES,
-                    tooLargeMessage = "这个插件包太大了（超过 16MB），请确认选对了文件。",
-                )
-                val parsed = withContext(Dispatchers.IO) {
-                    runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
-                        .getOrElse {
-                            throw IllegalArgumentException(
-                                "这个文件读不出来，请确认是《TA在》插件包 JSON。"
-                            )
+                // 先按字节读入（上限 40MB）：zip 容器走解包，JSON 走原路。
+                val bytes = withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalArgumentException("这个文件打不开，请确认选对了文件。")
+                    stream.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > 40L * 1024 * 1024) {
+                                throw IllegalArgumentException(
+                                    "这个插件包太大了（超过 40MB），请确认选对了文件。"
+                                )
+                            }
+                            out.write(buf, 0, n)
                         }
+                        out.toByteArray()
+                    }
                 }
-                parsed to Api.pluginPreview(parsed)
-            }.onSuccess { (pkg, pv) ->
-                pendingPackage = pkg
+                if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size)))) {
+                    val zip = withContext(Dispatchers.IO) {
+                        PluginZip.read(java.io.ByteArrayInputStream(bytes))
+                    }
+                    val parsed = withContext(Dispatchers.IO) {
+                        runCatching { JSONObject(zip.pluginJson.trim().trimStart('\uFEFF')) }
+                            .getOrElse {
+                                throw IllegalArgumentException(
+                                    "这个 zip 里的 plugin.json 读不出来，请确认是《TA在》插件包。"
+                                )
+                            }
+                    }
+                    Triple(parsed, zip.attachmentsJson(), zip.ignoredCount) to
+                        Api.pluginPreview(parsed, zip.attachmentsJson())
+                } else {
+                    if (bytes.size > MAX_PLUGIN_BYTES) {
+                        throw IllegalArgumentException(
+                            "这个插件包太大了（超过 16MB），请确认选对了文件。"
+                        )
+                    }
+                    val text = bytes.toString(Charsets.UTF_8)
+                    val parsed = withContext(Dispatchers.IO) {
+                        runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
+                            .getOrElse {
+                                throw IllegalArgumentException(
+                                    "这个文件读不出来，请确认是《TA在》插件包 JSON 或 zip。"
+                                )
+                            }
+                    }
+                    Triple(parsed, null as org.json.JSONArray?, 0) to Api.pluginPreview(parsed)
+                }
+            }.onSuccess { (triple, pv) ->
+                pendingPackage = triple.first
+                pendingAttachments = triple.second
+                pendingIgnored = triple.third
                 preview = pv
             }.onFailure {
                 showMessage(friendlyError(it, "插件包读不出来。"))
@@ -138,9 +182,9 @@ fun PluginsScreen(
                 Text("插件是什么", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "插件是一个数据包文件，里面可以装剧场幕、世界书、词包、性格模板和状态字段模板，" +
+                    "插件是一个数据包文件（JSON，或带场景图的 zip），里面可以装剧场幕、世界书、词包、性格模板和状态字段模板，" +
                         "不带任何可执行代码。导入前会先给你看包里有什么；词包这类指令内容默认不生效，" +
-                        "你勾选了才开。卸载会删掉这个包带进来的全部内容，你自己建的和角色卡的内容不受影响。",
+                        "你勾选了才开。卸载会删掉这个包带进来的全部内容（含场景图和连载进度），你自己建的和角色卡的内容不受影响。",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(14.dp))
@@ -225,14 +269,17 @@ fun PluginsScreen(
         PluginImportConfirmDialog(
             preview = pv,
             busy = busy,
+            ignoredCount = pendingIgnored,
             onDismiss = {
                 preview = null
                 pendingPackage = null
+                pendingAttachments = null
+                pendingIgnored = 0
             },
             onConfirm = { enableIds ->
                 busy = true
                 scope.launch {
-                    runCatching { Api.pluginInstall(pkg, enableIds) }
+                    runCatching { Api.pluginInstall(pkg, enableIds, pendingAttachments) }
                         .onSuccess {
                             showMessage(
                                 if (pv.alreadyInstalled) "插件已更新到 ${pv.version}。"
@@ -240,6 +287,8 @@ fun PluginsScreen(
                             )
                             preview = null
                             pendingPackage = null
+                            pendingAttachments = null
+                            pendingIgnored = 0
                             expandedId = pv.id
                             reload()
                         }
@@ -253,7 +302,7 @@ fun PluginsScreen(
     uninstallTarget?.let { target ->
         ConfirmDialog(
             title = "卸载「${target.name}」？",
-            text = "这个包带进来的幕、世界书、词包和模板会被全部删除。" +
+            text = "这个包带进来的幕、世界书、词包、模板、场景图附件和连载进度会被全部删除。" +
                 "已经应用到角色身上的状态字段会保留（剧场级字段没装时不再显示）。" +
                 "聊天和剧场记录不会删，你自己建的内容和角色卡内容不受影响。",
             confirmLabel = "卸载并删除",
@@ -304,7 +353,11 @@ private fun PluginCard(
                     pluginCountsText(
                         plugin.sceneCount, plugin.worldCount, plugin.packCount,
                         plugin.personalityCount, plugin.statusTemplateCount,
-                    ),
+                    ) + if (plugin.attachmentCount > 0) {
+                        " · 场景图 ${plugin.attachmentCount} 张"
+                    } else {
+                        ""
+                    },
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
@@ -452,6 +505,7 @@ private fun instructionHint(instruction: PluginInstruction): String {
 private fun PluginImportConfirmDialog(
     preview: PluginPreview,
     busy: Boolean,
+    ignoredCount: Int = 0,
     onDismiss: () -> Unit,
     onConfirm: (List<String>) -> Unit,
 ) {
@@ -479,6 +533,21 @@ private fun PluginImportConfirmDialog(
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                if (preview.attachmentCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "附件场景图 ${preview.attachmentCount} 张" +
+                            "（共 ${preview.attachmentTotalBytes / 1024} KB），会存到本机。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (ignoredCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "zip 里有 $ignoredCount 个不是图片的文件，已忽略不导入。",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
                 preview.warnings.forEach { warning ->
                     Spacer(Modifier.height(6.dp))
                     Text("⚠ $warning", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)

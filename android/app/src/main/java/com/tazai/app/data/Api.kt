@@ -63,6 +63,13 @@ fun friendlyError(e: Throwable, fallback: String): String {
             "theater_level_locked" -> return chineseErrorText(
                 e.message, "这一幕的分寸当前不可用。",
             )
+            "serial_locked" -> return chineseErrorText(
+                e.message, "先把前面的章节演完，这一章才会解锁。",
+            )
+            // 模型失败原因已在后端分好类并给中文说明，原样展示。
+            "model_rate_limited", "model_service_error", "model_network",
+            "model_auth", "model_bad_request", "model_empty", "model_error" ->
+                return chineseErrorText(e.message, fallback)
         }
     }
     if (e is ApiException && (e.code == "db_error" || e.code.startsWith("http_"))) {
@@ -129,6 +136,14 @@ fun openingUpdateFields(openings: List<String>): JSONObject {
 
 /** 本地 Rust 服务客户端；端口由 LocalServer 按包名选择并在占用时自动顺延。 */
 object Api {
+    /**
+     * 读超时与后端对齐（0.1.9）：后端单次模型调用 90 秒，自动重试一次
+     * + 备用配置重试 + 选项补生成叠加，前端等 420 秒才不会先放弃；
+     * 放弃了后端还在跑，重发又撞幂等键。后台类（主动/日记）300 秒。
+     */
+    const val MODEL_TIMEOUT_MS = 420_000
+    const val BACKGROUND_TIMEOUT_MS = 300_000
+
     private val base: String get() = "http://127.0.0.1:${LocalServer.port}"
 
     /** 本地时间字符串，后端靠它感知时段（"yyyy-MM-dd HH:mm"）。 */
@@ -326,12 +341,15 @@ object Api {
     }
 
     /** 聊天可能等模型，放宽超时。带本地时间，后端据此感知时段。 */
-    suspend fun chat(id: Long, text: String, quoteMessageId: Long? = null): ChatSendResult {
+    suspend fun chat(
+        id: Long, text: String, quoteMessageId: Long? = null, clientMsgId: String = "",
+    ): ChatSendResult {
         val body = JSONObject().put("text", text).put("local_time", localTimeNow())
         if (quoteMessageId != null && quoteMessageId > 0) {
             body.put("quote_message_id", quoteMessageId)
         }
-        val o = JSONObject(request("POST", "/characters/$id/chat", body, timeoutMs = 120_000))
+        if (clientMsgId.isNotBlank()) body.put("client_msg_id", clientMsgId)
+        val o = JSONObject(request("POST", "/characters/$id/chat", body, timeoutMs = MODEL_TIMEOUT_MS))
         return ChatSendResult(
             reply = o.optString("reply"),
             userMessageId = o.optLong("user_message_id"),
@@ -355,7 +373,7 @@ object Api {
         return JSONObject(
             request(
                 "POST", "/characters/$id/messages/$messageId/regenerate",
-                body, timeoutMs = 120_000,
+                body, timeoutMs = MODEL_TIMEOUT_MS,
             )
         ).optString("reply")
     }
@@ -371,7 +389,7 @@ object Api {
      */
     suspend fun diariesAutoCheck(): Int {
         val body = JSONObject().put("local_time", localTimeNow())
-        return JSONObject(request("POST", "/diaries/auto-check", body, timeoutMs = 180_000))
+        return JSONObject(request("POST", "/diaries/auto-check", body, timeoutMs = BACKGROUND_TIMEOUT_MS))
             .optInt("created", 0)
     }
 
@@ -450,6 +468,8 @@ object Api {
                         parseTheaterGreeting(g, i)
                     },
                 theaterLevelAvailable = obj.optFlexibleBoolean("theater_level_available", false),
+                choicesEnabled = obj.optFlexibleBoolean("choices_enabled", true),
+                serialProgress = parseSerialProgress(obj),
                 activeSession = activeObj?.let {
                     TheaterActiveSession(
                         it.optLong("session_id"), it.optSafeText("title"),
@@ -500,6 +520,7 @@ object Api {
         personaName: String? = null,
         personaDesc: String? = null,
         greetingIndex: Int = 0,
+        choicesEnabled: Boolean? = null,
     ): TheaterStart {
         val body = JSONObject().put("local_time", localTimeNow())
         if (sceneId != null) body.put("scene_id", sceneId)
@@ -510,18 +531,24 @@ object Api {
         if (!personaName.isNullOrBlank()) body.put("persona_name", personaName.trim())
         if (!personaDesc.isNullOrBlank()) body.put("persona_desc", personaDesc.trim())
         if (greetingIndex > 0) body.put("greeting_index", greetingIndex)
+        if (choicesEnabled != null) body.put("choices_enabled", choicesEnabled)
         return parseTheaterStart(
-            JSONObject(request("POST", "/characters/$id/theater/start", body, timeoutMs = 120_000))
+            JSONObject(request("POST", "/characters/$id/theater/start", body, timeoutMs = MODEL_TIMEOUT_MS))
         )
     }
 
-    suspend fun theaterChat(id: Long, sessionId: Long, text: String): TheaterReply {
+    suspend fun theaterChat(
+        id: Long, sessionId: Long, text: String,
+        clientMsgId: String = "", choicesEnabled: Boolean? = null,
+    ): TheaterReply {
         val body = JSONObject()
             .put("session_id", sessionId)
             .put("text", text)
             .put("local_time", localTimeNow())
+        if (clientMsgId.isNotBlank()) body.put("client_msg_id", clientMsgId)
+        if (choicesEnabled != null) body.put("choices_enabled", choicesEnabled)
         return parseTheaterReply(
-            JSONObject(request("POST", "/characters/$id/theater/chat", body, timeoutMs = 120_000))
+            JSONObject(request("POST", "/characters/$id/theater/chat", body, timeoutMs = MODEL_TIMEOUT_MS))
         )
     }
 
@@ -537,7 +564,7 @@ object Api {
         val body = JSONObject().put("session_id", sessionId)
             .put("carry_to_daily", carryToDaily)
         return JSONObject(
-            request("POST", "/characters/$id/theater/end", body, timeoutMs = 120_000)
+            request("POST", "/characters/$id/theater/end", body, timeoutMs = 60_000)
         ).optString("afterglow")
     }
 
@@ -583,7 +610,7 @@ object Api {
     suspend fun importBackup(backup: JSONObject, mode: String): BackupImportResult {
         val body = JSONObject().put("backup", backup).put("mode", mode)
         return parseBackupImportResult(
-            JSONObject(request("POST", "/backup/import", body, timeoutMs = 120_000))
+            JSONObject(request("POST", "/backup/import", body, timeoutMs = BACKGROUND_TIMEOUT_MS))
         )
     }
 
@@ -916,7 +943,7 @@ object Api {
     suspend fun proactive(id: Long, force: Boolean): ProactiveResult {
         val body = JSONObject().put("local_time", localTimeNow()).put("force", force)
         return parseProactive(
-            JSONObject(request("POST", "/characters/$id/proactive", body, timeoutMs = 120_000))
+            JSONObject(request("POST", "/characters/$id/proactive", body, timeoutMs = BACKGROUND_TIMEOUT_MS))
         )
     }
 
@@ -930,7 +957,7 @@ object Api {
         val body = JSONObject().put("local_time", localTimeNow()).put("force", force)
         return parseDiaryGenerate(
             JSONObject(
-                request("POST", "/characters/$id/diaries/generate", body, timeoutMs = 120_000)
+                request("POST", "/characters/$id/diaries/generate", body, timeoutMs = BACKGROUND_TIMEOUT_MS)
             )
         )
     }
@@ -940,17 +967,37 @@ object Api {
     suspend fun plugins(): List<InstalledPluginInfo> =
         parsePluginList(JSONObject(request("GET", "/plugins")))
 
-    suspend fun pluginPreview(pkg: JSONObject): PluginPreview =
-        parsePluginPreview(
-            JSONObject(request("POST", "/plugins/preview", JSONObject().put("package", pkg)))
+    suspend fun pluginPreview(pkg: JSONObject, attachments: JSONArray? = null): PluginPreview {
+        val body = JSONObject().put("package", pkg)
+        if (attachments != null) body.put("attachments", attachments)
+        return parsePluginPreview(
+            JSONObject(request("POST", "/plugins/preview", body, timeoutMs = 60_000))
         )
+    }
 
-    suspend fun pluginInstall(pkg: JSONObject, enableInstructions: List<String>) {
+    suspend fun pluginInstall(
+        pkg: JSONObject, enableInstructions: List<String>, attachments: JSONArray? = null,
+    ) {
         val body = JSONObject()
             .put("package", pkg)
             .put("enable_instructions", org.json.JSONArray(enableInstructions))
-        request("POST", "/plugins/install", body, timeoutMs = 60_000)
+        // zip 导入带 attachments 整包替换附件；JSON 导入不带，保留已有附件。
+        if (attachments != null) body.put("attachments", attachments)
+        request("POST", "/plugins/install", body, timeoutMs = 120_000)
         invalidateTheaterCache()
+    }
+
+    /** 场景图附件字节（选幕/演出显示）；失败返回 null，界面不显示图即可。 */
+    suspend fun pluginAttachment(pluginId: String, path: String): ByteArray? {
+        if (pluginId.isBlank() || path.isBlank()) return null
+        val encodedId = java.net.URLEncoder.encode(pluginId, "UTF-8")
+        val encodedPath = java.net.URLEncoder.encode(path, "UTF-8")
+        val o = JSONObject(
+            request("GET", "/plugins/$encodedId/attachment?path=$encodedPath", timeoutMs = 30_000)
+        )
+        val b64 = o.optString("data_base64")
+        if (b64.isBlank()) return null
+        return android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
     }
 
     suspend fun pluginUninstall(id: String) {

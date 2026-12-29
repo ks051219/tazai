@@ -43,6 +43,7 @@ import com.tazai.app.data.LOCKED_GREETING_PREVIEW
 import com.tazai.app.data.TheaterActiveSession
 import com.tazai.app.data.TheaterGreeting
 import com.tazai.app.data.TheaterPersona
+import com.tazai.app.data.SerialProgress
 import com.tazai.app.data.TheaterScene
 import com.tazai.app.data.levelLabel
 
@@ -59,6 +60,7 @@ fun TheaterPickerScreen(
     personas: List<TheaterPersona>,
     activeSession: TheaterActiveSession?,
     theaterLevelAvailable: Boolean,
+    serialProgress: List<SerialProgress> = emptyList(),
     loadingScenes: Boolean,
     starting: Boolean,
     greetingIndex: Int,
@@ -188,6 +190,10 @@ fun TheaterPickerScreen(
                 )
             }
 
+            if (serialProgress.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                SerialProgressSection(serialProgress)
+            }
             Spacer(Modifier.height(16.dp))
             Text("这场你是谁", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
             Spacer(Modifier.height(8.dp))
@@ -414,14 +420,25 @@ private fun ScenePager(
                 .clip(RoundedCornerShape(18.dp)).background(Palette.Card)
                 .padding(18.dp),
         ) {
+            // 场景图（zip 附件）：选幕卡先看一眼这一幕的样子。
+            PluginSceneImage(
+                pluginId = scene.pluginId,
+                imagePath = scene.imagePath,
+                modifier = Modifier.fillMaxWidth().height(110.dp)
+                    .clip(RoundedCornerShape(12.dp)),
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     scene.title, style = MaterialTheme.typography.titleMedium,
                     color = Palette.Ink, modifier = Modifier.weight(1f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                Text(levelLabel(scene.level), color = Palette.Accent,
-                    style = MaterialTheme.typography.bodySmall)
+                Text(
+                    levelLabel(scene.level) +
+                        if (scene.chapter > 0) " · 第${scene.chapter}章" else "" +
+                        if (scene.completed) " · 已完成" else "",
+                    color = Palette.Accent,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -429,6 +446,14 @@ private fun ScenePager(
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 maxLines = 3, overflow = TextOverflow.Ellipsis,
             )
+            if (scene.goal.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "目标：${scene.goal}",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (scene.locked && scene.lockReason.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(scene.lockReason, style = MaterialTheme.typography.bodySmall, color = Palette.Danger)

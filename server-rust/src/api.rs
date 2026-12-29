@@ -23,21 +23,91 @@ use crate::domain::*;
 pub struct AppState {
     pub db_path: PathBuf,
     pub http: reqwest::Client,
+    /// 最近一次前台聊天/演出活动（毫秒）：后台任务据此让路（0.1.9）。
+    pub last_foreground_ms: Arc<std::sync::atomic::AtomicI64>,
+    /// 后台模型失败退避截止（毫秒）与连续失败次数。
+    pub bg_backoff_until_ms: Arc<std::sync::atomic::AtomicI64>,
+    pub bg_fail_streak: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl AppState {
     pub fn new(db_path: PathBuf) -> Self {
+        // 单次模型调用 90 秒；自动重试/备用/补生成叠加后前端读超时
+        // 放宽到 420 秒对齐覆盖（见 Api.kt MODEL_TIMEOUT_MS）。
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(90))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        AppState { db_path, http }
+        AppState {
+            db_path,
+            http,
+            last_foreground_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            bg_backoff_until_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            bg_fail_streak: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+        }
+    }
+    fn mark_foreground(&self) {
+        self.last_foreground_ms.store(
+            now_ms(), std::sync::atomic::Ordering::Relaxed);
     }
     fn conn(&self) -> Result<Connection, Response> {
         open_conn(&self.db_path).map_err(|e| {
             app_log(&self.db_path, "ERROR", "db.open", &format!("打开数据库失败：{e}"));
             err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e)
         })
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// 后台任务让路（0.1.9）：聊天/演出进行中（20 秒内有前台活动）或
+/// 处于失败退避期时，先等一等再跑，不和前台抢模型与带宽。
+/// 最多等 90 秒，超时照常跑（后台活不能无限期饿死）。
+async fn background_gate(state: &AppState, label: &str) {
+    let start = now_ms();
+    loop {
+        let now = now_ms();
+        let fg_wait = state.last_foreground_ms.load(std::sync::atomic::Ordering::Relaxed)
+            + 20_000 - now;
+        let bg_wait = state.bg_backoff_until_ms.load(std::sync::atomic::Ordering::Relaxed) - now;
+        let wait = fg_wait.max(bg_wait);
+        if wait <= 0 || now - start >= 90_000 {
+            break;
+        }
+        app_log(&state.db_path, "INFO", "background.gate",
+            &format!("{label} 让路等待 {} 秒（聊天进行中或失败退避）", (wait + 999) / 1000));
+        tokio::time::sleep(Duration::from_millis(wait.min(10_000) as u64)).await;
+    }
+}
+
+/// 后台模型调用（0.1.9）：先让路，失败按连续次数退避
+/// （30→60→120→240→300 秒），成功清零。回退顺序仍由
+/// background_attempt_profiles + call_model_with_fallback 决定。
+async fn call_model_background(
+    state: &AppState,
+    label: &str,
+    attempts: &[ModelProfile],
+    messages: Vec<Value>,
+) -> Result<String, ModelFailure> {
+    background_gate(state, label).await;
+    match call_model_with_fallback(state, attempts, messages).await {
+        Ok(reply) => {
+            state.bg_fail_streak.store(0, std::sync::atomic::Ordering::Relaxed);
+            Ok(reply)
+        }
+        Err(e) => {
+            let streak = state.bg_fail_streak
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let backoff = background_backoff_secs(streak as u64);
+            state.bg_backoff_until_ms.store(
+                now_ms() + (backoff as i64) * 1000,
+                std::sync::atomic::Ordering::Relaxed);
+            app_log(&state.db_path, "WARN", "background.backoff",
+                &format!("{label} 失败（{}），连续 {streak} 次，退避 {backoff} 秒", e.0));
+            Err(e)
+        }
     }
 }
 
@@ -175,6 +245,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::delete(plugin_uninstall),
         )
         .route("/plugins/:id/export", get(plugin_export))
+        .route("/plugins/:id/attachment", get(plugin_attachment))
         .route("/plugins/:id/instructions", put(plugin_set_instructions))
         .route(
             "/plugins/:id/characters/:cid",
@@ -1488,6 +1559,7 @@ async fn delete_character(
     AxumPath(id): AxumPath<i64>,
 ) -> ApiResult {
     let conn = state.conn()?;
+    let _ = conn.execute("DELETE FROM serial_progress WHERE character_id=?1", [id]);
     let n = conn
         .execute("DELETE FROM characters WHERE id=?1", [id])
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
@@ -2416,10 +2488,26 @@ fn no_api_key_err() -> Response {
     )
 }
 
-/// 调上游模型。失败统一分类（0.0.6 兜底契约，中文可重试信息）：
-/// 超时 -> model_timeout(504)；连不上/非 2xx/响应解析失败 -> model_error(502)；
-/// 成功但空回复 -> model_empty(502)。调用方据此不落空助手消息。
+/// 调上游模型。失败按原因分类（0.1.9，中文可重试信息）：限流/服务
+/// 故障/连不上/密钥/请求/超时/空回复。调用方据此不落空助手消息。
 async fn call_model(
+    state: &AppState,
+    profile: &ModelProfile,
+    messages: Vec<Value>,
+) -> Result<String, ModelFailure> {
+    let started = std::time::Instant::now();
+    let result = call_model_inner(state, profile, messages).await;
+    if let Err((code, _)) = &result {
+        // 模型失败进运行日志（0.1.9）：只记分类/状态/耗时/配置名，
+        // 不记内容与密钥。状态码从分类信息里带出（见 call_model_inner）。
+        app_log(&state.db_path, "WARN", "model.call",
+            &format!("配置「{}」失败 code={} elapsed_ms={}",
+                profile.name, code, started.elapsed().as_millis()));
+    }
+    result
+}
+
+async fn call_model_inner(
     state: &AppState,
     profile: &ModelProfile,
     messages: Vec<Value>,
@@ -2436,9 +2524,9 @@ async fn call_model(
             if e.is_timeout() {
                 model_timeout_failure()
             } else if e.is_builder() {
-                model_error_failure("接口地址不合法，请检查设置里的接口地址")
+                model_bad_address_failure()
             } else {
-                model_error_failure("连不上模型服务，请检查网络和接口地址")
+                model_network_failure("连不上模型服务，请检查网络和接口地址")
             }
         })?;
     let status = resp.status();
@@ -2447,21 +2535,41 @@ async fn call_model(
         if e.is_timeout() {
             model_timeout_failure()
         } else {
-            model_error_failure("读取模型响应失败")
+            model_network_failure("读取模型响应失败")
         }
     })?;
     let payload: Option<Value> = serde_json::from_str(&body_text).ok();
     if !status.is_success() {
-        return Err(classify_model_http_failure(
-            status.as_u16(),
-            payload.as_ref(),
-        ));
+        let failure = classify_model_http_failure(status.as_u16(), payload.as_ref());
+        app_log(&state.db_path, "WARN", "model.http",
+            &format!("配置「{}」上游状态 {} code={}", profile.name, status.as_u16(), failure.0));
+        return Err(failure);
     }
     let payload = payload.ok_or_else(|| model_error_failure("模型返回格式不对"))?;
     classify_model_payload(&payload)
 }
 
-/// 主配置调用，失败（超时/非 2xx/空回复等）自动切备用配置重试一次；
+/// 单配置调用 + 自动重试（0.1.9）：限流/5xx/连不上/空回复隔 1.2 秒
+/// 重试一次；超时与 401/403/400 不重试（等满了/改配置才有用）。
+async fn call_model_retry_once(
+    state: &AppState,
+    profile: &ModelProfile,
+    messages: Vec<Value>,
+) -> Result<String, ModelFailure> {
+    match call_model(state, profile, messages.clone()).await {
+        Ok(reply) => Ok(reply),
+        Err(e) if model_failure_retryable(e.0) => {
+            app_log(&state.db_path, "INFO", "model.retry",
+                &format!("配置「{}」{}，{}ms 后自动重试一次",
+                    profile.name, e.0, model_retry_delay_ms()));
+            tokio::time::sleep(Duration::from_millis(model_retry_delay_ms())).await;
+            call_model(state, profile, messages).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 主配置调用（带自动重试），失败自动切备用配置（同样带重试）；
 /// 仍失败返回友好中文错误（不含任何密钥）。
 async fn call_model_with_fallback(
     state: &AppState,
@@ -2471,14 +2579,14 @@ async fn call_model_with_fallback(
     let Some(primary) = attempts.first() else {
         return Err(model_error_failure("尚未配置模型密钥"));
     };
-    let primary_err = match call_model(state, primary, messages.clone()).await {
+    let primary_err = match call_model_retry_once(state, primary, messages.clone()).await {
         Ok(reply) => return Ok(reply),
         Err(e) => e,
     };
     let Some(fallback) = attempts.get(1) else {
         return Err(primary_err);
     };
-    match call_model(state, fallback, messages).await {
+    match call_model_retry_once(state, fallback, messages).await {
         Ok(reply) => Ok(reply),
         Err((code, message)) => {
             let clean = |m: &str, key: &str| {
@@ -2987,6 +3095,54 @@ fn build_daily_messages(
     Ok((messages, l1_allowed, user_name))
 }
 
+/// 发送幂等键（0.1.9）：前端每次发送生成 UUID，手动重发复用同一键；
+/// 后端查重，重复请求不重复落用户消息、已有回复直接回已有回复。
+fn client_msg_id_of(body: &Value) -> String {
+    let raw = opt_str(body, "client_msg_id").unwrap_or_default();
+    let raw = raw.trim();
+    if raw.chars().count() <= 64
+        && raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        raw.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// 查幂等键对应的用户消息与紧随其后的助手回复。
+/// 返回 (user_message_id, Option<(reply_id, content, choices_json, status_json)>)。
+fn find_idempotent(
+    conn: &Connection,
+    character_id: i64,
+    kind: &str,
+    client_msg_id: &str,
+) -> Option<(i64, Option<(i64, String, String, Option<String>)>)> {
+    if client_msg_id.is_empty() {
+        return None;
+    }
+    let user_id: i64 = conn.query_row(
+        "SELECT id FROM messages WHERE character_id=?1 AND kind=?2 AND role='user' \
+         AND client_msg_id=?3 ORDER BY id ASC LIMIT 1",
+        params![character_id, kind, client_msg_id], |r| r.get(0),
+    ).optional().ok().flatten()?;
+    let reply = conn.query_row(
+        "SELECT id,content,COALESCE(choices_json,''),status_json FROM messages \
+         WHERE character_id=?1 AND kind=?2 AND role='assistant' AND id>?3 \
+         ORDER BY id ASC LIMIT 1",
+        params![character_id, kind, user_id],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?)),
+    ).optional().ok().flatten();
+    Some((user_id, reply))
+}
+
+fn choices_from_json(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+fn choices_to_json(choices: &[String]) -> String {
+    serde_json::to_string(choices).unwrap_or_default()
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
@@ -2999,6 +3155,8 @@ async fn chat(
     let text = text.trim().to_string();
     let local_time = opt_str(&body, "local_time");
     let quote_message_id = opt_i64(&body, "quote_message_id").filter(|v| *v > 0);
+    let client_msg_id = client_msg_id_of(&body);
+    state.mark_foreground();
     // S10：天气刷新放后台，本轮用旧缓存组装，不等网络（缓存过期时
     // 双城市串行试变体最长十几秒，不能卡在发送前）。
     {
@@ -3006,6 +3164,20 @@ async fn chat(
         tokio::spawn(async move { refresh_weather(&bg_state, id).await; });
     }
     // 同步块：查库 + 组装 prompt。块内 Statement/Connection 不跨 await，保证 future 为 Send。
+    // 幂等重发：已有回复直接回，不再调模型、不重复落消息。
+    if let Some((user_id, Some((reply_id, reply, _, _)))) = {
+        let conn = state.conn()?;
+        find_idempotent(&conn, id, "daily", &client_msg_id)
+    } {
+        let conn = state.conn()?;
+        let address_term = load_character(&conn, id)?
+            .map(|c| c.address_term).unwrap_or_else(|| "你".to_string());
+        return Ok(ok_json(json!({
+            "reply": reply, "address_term": address_term,
+            "user_message_id": user_id, "reply_message_id": reply_id,
+            "idempotent_replay": true,
+        })));
+    }
     let (messages, profiles, l1_allowed, user_name, char_name, user_message_id) = {
         let conn = state.conn()?;
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
@@ -3029,14 +3201,20 @@ async fn chat(
             })
             .unwrap_or_default();
 
-        // 先存用户消息原文（日常线，L0；宏只在注入模型时展开，不改原文）
-        conn.execute(
-            "INSERT INTO messages(character_id,kind,role,content,level,quote_content,quote_role,created_at) \
-             VALUES(?1,'daily','user',?2,'L0',?3,?4,?5)",
-            params![id, text, quote_content, quote_role, now_iso()],
-        )
-        .map_err(db_err)?;
-        let user_message_id = conn.last_insert_rowid();
+        // 先存用户消息原文（日常线，L0；宏只在注入模型时展开，不改原文）。
+        // 幂等键已存在（上次失败/重复请求）就不重复落，复用那条。
+        let user_message_id = match find_idempotent(&conn, id, "daily", &client_msg_id) {
+            Some((existing_id, _)) => existing_id,
+            None => {
+                conn.execute(
+                    "INSERT INTO messages(character_id,kind,role,content,level,quote_content,quote_role,client_msg_id,created_at) \
+                     VALUES(?1,'daily','user',?2,'L0',?3,?4,?5,?6)",
+                    params![id, text, quote_content, quote_role, client_msg_id, now_iso()],
+                )
+                .map_err(db_err)?;
+                conn.last_insert_rowid()
+            }
+        };
 
         let profiles = model_attempt_profiles(&conn);
         if profiles.is_empty() {
@@ -3057,8 +3235,20 @@ async fn chat(
         return Err(model_err(model_empty_failure()));
     }
     let reply_level = if l1_allowed { "L1" } else { "L0" };
-    let (address_term, turns, reply_message_id) = {
+    let (address_term, turns, reply_message_id, reply) = {
         let conn = state.conn()?;
+        // 并发重复请求：回复已落就回已有那条，不重复落助手消息。
+        if let Some((_, Some((existing_id, existing_reply, _, _)))) =
+            find_idempotent(&conn, id, "daily", &client_msg_id)
+        {
+            let address_term = load_character(&conn, id)?
+                .map(|c| c.address_term).unwrap_or_else(|| "你".to_string());
+            return Ok(ok_json(json!({
+                "reply": existing_reply, "address_term": address_term,
+                "user_message_id": user_message_id, "reply_message_id": existing_id,
+                "idempotent_replay": true,
+            })));
+        }
         conn.execute(
             "INSERT INTO messages(character_id,kind,role,content,level,created_at) \
              VALUES(?1,'daily','assistant',?2,?3,?4)",
@@ -3066,6 +3256,7 @@ async fn chat(
         )
         .map_err(db_err)?;
         let reply_message_id = conn.last_insert_rowid();
+        let reply = reply.clone();
         // 记忆提取计数：攒满 6 轮后台提取，不阻塞聊天回复。
         let _ = conn.execute(
             "INSERT OR IGNORE INTO relationships(character_id) VALUES(?1)",
@@ -3085,7 +3276,7 @@ async fn chat(
         let address_term = load_character(&conn, id)?
             .map(|c| c.address_term)
             .unwrap_or_else(|| "你".to_string());
-        (address_term, turns, reply_message_id)
+        (address_term, turns, reply_message_id, reply)
     };
     // 0.1.1：明确情绪事件（礼物/惊喜/委屈/吵架…）当轮就提取，
     // 不等攒满 6 轮——说了买礼物，手账心情立刻要有反应。
@@ -3201,6 +3392,7 @@ async fn regenerate_message(
     AxumPath((id, mid)): AxumPath<(i64, i64)>,
     Json(body): Json<Value>,
 ) -> ApiResult {
+    state.mark_foreground();
     let local_time = opt_str(&body, "local_time");
     let (messages, profiles, user_name, char_name) = {
         let conn = state.conn()?;
@@ -4335,11 +4527,20 @@ struct TheaterSession {
     persona_desc: String,
     summary: String,
     summary_upto_id: i64,
+    scene_id: String,
+    plugin_id: String,
+    chapter: i64,
+    goal: String,
+    end_condition: String,
+    flags_json: String,
+    completed: bool,
+    settlement_json: String,
+    image_path: String,
 }
 
 fn load_session(conn: &Connection, session_id: i64) -> Result<Option<TheaterSession>, Response> {
     conn.query_row(
-        "SELECT character_id,title,scene_prompt,level,status,COALESCE(persona_name,''),COALESCE(persona_desc,''),COALESCE(summary,''),COALESCE(summary_upto_id,0) FROM theater_sessions WHERE id=?1",
+        "SELECT character_id,title,scene_prompt,level,status,COALESCE(persona_name,''),COALESCE(persona_desc,''),COALESCE(summary,''),COALESCE(summary_upto_id,0),COALESCE(scene_id,''),COALESCE(plugin_id,''),COALESCE(chapter,0),COALESCE(goal,''),COALESCE(end_condition,''),COALESCE(flags_json,'[]'),COALESCE(completed,0),COALESCE(settlement_json,''),COALESCE(image_path,'') FROM theater_sessions WHERE id=?1",
         [session_id],
         |r| {
             Ok(TheaterSession {
@@ -4352,6 +4553,15 @@ fn load_session(conn: &Connection, session_id: i64) -> Result<Option<TheaterSess
                 persona_desc: r.get(6)?,
                 summary: r.get(7)?,
                 summary_upto_id: r.get(8)?,
+                scene_id: r.get(9)?,
+                plugin_id: r.get(10)?,
+                chapter: r.get(11)?,
+                goal: r.get(12)?,
+                end_condition: r.get(13)?,
+                flags_json: r.get(14)?,
+                completed: r.get::<_, i64>(15)? != 0,
+                settlement_json: r.get(16)?,
+                image_path: r.get(17)?,
             })
         },
     )
@@ -4985,7 +5195,7 @@ async fn refresh_theater_summary_model(state: &AppState, character_id: i64, sess
             format!("已有摘要：{}\n新增剧情：\n{early_text}\n请合并成一段新摘要。", truncate_chars(old_summary.trim(), 1000))
         };
         let messages = assemble_prompt(system, &[("user".to_string(), user)]);
-        if let Ok(raw) = call_model_with_fallback(state, &profiles, messages).await {
+        if let Ok(raw) = call_model_background(state, "theater.summary", &profiles, messages).await {
             let clean = truncate_chars(raw.trim(), 2000);
             if !clean.is_empty() {
                 if let Ok(conn) = state.conn() {
@@ -5097,6 +5307,7 @@ fn plugin_summary_json(conn: &Connection, p: &crate::plugins::InstalledPlugin) -
         "status_field_templates": p.manifest.get("contents")
             .and_then(|c| c.get("status_field_templates")).cloned().unwrap_or_else(|| json!([])),
         "characters": characters,
+        "attachment_count": crate::plugins::attachment_count(conn, &p.id),
         "installed_at": p.installed_at,
         "updated_at": p.updated_at,
     })
@@ -5119,6 +5330,19 @@ fn plugin_package_of(body: &Value) -> Value {
     body.get("package").cloned().unwrap_or_else(|| body.clone())
 }
 
+/// zip 附件（0.1.9）：请求带 attachments 字段才整包替换附件；
+/// JSON 导入不带该字段，保留已有附件不动。校验失败整份拒绝。
+fn plugin_attachments_of(
+    body: &Value,
+) -> Result<Option<Vec<crate::plugins::PluginAttachment>>, Response> {
+    match body.get("attachments") {
+        None => Ok(None),
+        Some(v) => crate::plugins::validate_attachments(v)
+            .map(Some)
+            .map_err(|m| bad_request(&m)),
+    }
+}
+
 /// 导入预览：只校验不写库。指令类（词包）逐条列出，默认不生效。
 async fn plugin_preview(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> ApiResult {
     let package = plugin_package_of(&body);
@@ -5126,6 +5350,12 @@ async fn plugin_preview(State(state): State<Arc<AppState>>, Json(body): Json<Val
         app_log(&state.db_path, "WARN", "plugins.preview", &format!("插件包校验失败：{m}"));
         bad_request(&m)
     })?;
+    let attachments = plugin_attachments_of(&body)?;
+    let summary = attachments.as_ref()
+        .map(|a| crate::plugins::attachments_summary(a))
+        .unwrap_or_else(|| json!({"count": 0, "total_bytes": 0}));
+    let attachment_count = summary["count"].as_u64().unwrap_or(0);
+    let attachment_total_bytes = summary["total_bytes"].as_u64().unwrap_or(0);
     let conn = state.conn()?;
     let existing = crate::plugins::get_plugin(&conn, manifest["id"].as_str().unwrap_or_default());
     Ok(ok_json(json!({
@@ -5137,6 +5367,8 @@ async fn plugin_preview(State(state): State<Arc<AppState>>, Json(body): Json<Val
         "counts": crate::plugins::content_counts(&manifest),
         "instructions": crate::plugins::instruction_items(&manifest),
         "warnings": warnings,
+        "attachment_count": attachment_count,
+        "attachment_total_bytes": attachment_total_bytes,
         "already_installed": existing.is_some(),
         "installed_version": existing.map(|p| p.version),
     })))
@@ -5158,11 +5390,17 @@ async fn plugin_install(
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default();
+    let attachments = plugin_attachments_of(&body)?;
     let mut conn = state.conn()?;
     let tx = conn.transaction()
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
     crate::plugins::install_plugin_preserving_edits(&tx, &manifest, &enable)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    if let Some(attachments) = &attachments {
+        let pid = manifest["id"].as_str().unwrap_or_default();
+        crate::plugins::store_attachments(&tx, pid, attachments)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
     tx.commit()
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
     let id = manifest["id"].as_str().unwrap_or_default().to_string();
@@ -5203,6 +5441,25 @@ async fn plugin_export(
     let p = crate::plugins::get_plugin(&conn, &id)
         .ok_or_else(|| not_found("这个插件没有装。"))?;
     Ok(ok_json(p.manifest))
+}
+
+/// 场景图附件读取（0.1.9）：GET /plugins/:id/attachment?path=assets/cover.png
+/// 返回 {mime, data_base64}，前端解码显示。路径先过穿越校验。
+async fn plugin_attachment(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let raw_path = q.get("path").cloned().unwrap_or_default();
+    let path = crate::plugins::validate_attachment_path(&raw_path)
+        .map_err(|m| bad_request(&m))?;
+    let conn = state.conn()?;
+    let (mime, data) = crate::plugins::get_attachment(&conn, &id, &path)
+        .ok_or_else(|| not_found("这张场景图不存在。"))?;
+    Ok(ok_json(json!({
+        "mime": mime,
+        "data_base64": base64_encode(&data),
+    })))
 }
 
 /// 管理页改词包勾选（安装后也能开/关指令类内容）。
@@ -5419,7 +5676,9 @@ async fn theater_scenes_list(
     // 插件幕（地基批）：该角色启用的插件幕排在预设幕之后，
     // 阶段/分级锁定与预设幕同口径，副标题标明来源插件。
     for plugin in crate::plugins::plugins_for_character(&conn, id) {
-        for scene in crate::plugins::scenes_of(&plugin) {
+        let plugin_scenes = crate::plugins::scenes_of(&plugin);
+        let completed_ids = crate::plugins::completed_scene_ids(&conn, id, &plugin.id);
+        for scene in &plugin_scenes {
             // 没装剧场级插件时任何插件的 L2 幕都隐藏；用户已删的插件
             // 两幕（hidden 清单）不因拆分复活。
             if !theater_level_available && scene.level == Level::L2 {
@@ -5437,7 +5696,10 @@ async fn theater_scenes_list(
             } else {
                 None
             };
-            let reason = stage_reason.or_else(|| {
+            // 连载顺序解锁（0.1.9）：未完成前一章锁定后章。
+            let serial_reason = crate::plugins::serial_lock_reason(
+                &plugin_scenes, &completed_ids, scene);
+            let reason = serial_reason.or(stage_reason).or_else(|| {
                 level_lock_reason_for(scene.level, tl_global, tl_char, theater_level_available)
             });
             scenes.push(json!({
@@ -5456,6 +5718,11 @@ async fn theater_scenes_list(
                 "category": "plugin",
                 "source": "plugin",
                 "prompt": scene.scene_prompt,
+                "chapter": scene.chapter,
+                "goal": scene.goal,
+                "completed": completed_ids.iter().any(|cid| cid == &scene.scene_id),
+                "plugin_id": scene.plugin_id,
+                "image_path": scene.image,
             }));
         }
     }
@@ -5488,14 +5755,70 @@ async fn theater_scenes_list(
         "personas": list_personas(&conn),
         "greetings": greetings,
         "active_session": active_session,
+        // 全局选项开关（演出页本场临时开关以此为初值，离开恢复）。
+        "choices_enabled": theater_choices_enabled(&conn),
+        // 连载进度与结局收集（选幕页可见）。
+        "serial_progress": crate::plugins::serial_progress_json(&conn, id),
     })))
+}
+
+/// 连载上下文（0.1.9）：本幕目标/结束条件/可记录旗标 + 之前章节
+/// 已记录的选择。普通预设幕/自建幕/卡片开场为 None，不受影响。
+#[derive(Clone, Default)]
+struct SerialContext {
+    chapter: i64,
+    goal: String,
+    end_condition: String,
+    flags: Vec<(String, String)>,
+    prior_flags: Vec<(String, String)>,
+}
+
+struct TheaterTurnOut {
+    display: String,
+    choices: Vec<String>,
+    status: Vec<(String, String)>,
+    markers: SerialMarkers,
+}
+
+/// 选项补生成（0.1.9）：没解析到模型选项时，用后台模型按本轮剧情
+/// 补 3 个贴剧情选项；失败/不可用返回空，调用方才走兜底。
+/// 选项开关关时调用方根本不进这里。
+async fn supplement_theater_choices(
+    state: &AppState,
+    character_id: i64,
+    title: &str,
+    reply: &str,
+) -> Vec<String> {
+    let profiles = {
+        let Ok(conn) = state.conn() else { return Vec::new() };
+        background_attempt_profiles(&conn)
+    };
+    if profiles.is_empty() {
+        return Vec::new();
+    }
+    let _ = character_id;
+    let system = "你是小剧场选项生成器。根据刚演完的这一段，给对方 3 个接下来可以说的话或动作：每个不超过 12 个字、一行说完；三个走向不同（一个追问、一个表态、一个动作推进）；贴合刚发生的剧情，禁止复述对方刚说的话。只输出一个 JSON 数组，如 [\"选项一\",\"选项二\",\"选项三\"]，不要输出其它文字。";
+    let user = format!("这一幕：《{}》\n刚演完的这一段：\n{}",
+        truncate_chars(title, 60), truncate_chars(reply, 900));
+    let messages = assemble_prompt(system, &[("user".to_string(), user)]);
+    match call_model_background(state, "theater.choices", &profiles, messages).await {
+        Ok(raw) => {
+            let kept = parse_supplement_choices(&raw, reply);
+            app_log(&state.db_path, "INFO", "theater.choices",
+                &format!("source=supplement kept={}", kept.len()));
+            kept
+        }
+        Err(e) => {
+            app_log(&state.db_path, "WARN", "theater.choices",
+                &format!("source=supplement_failed code={}", e.0));
+            Vec::new()
+        }
+    }
 }
 
 /// 剧场一轮：组装 system（人设/关系/称呼/时间/场景/按 level 过滤的世界书与记忆，
 /// 剧场级词包仅 L2 注入）+ 本场历史，调模型并解析 {reply, choices}。
-/// 回复落库前处理：宏展开 -> 状态栏剥离（状态单独返回）-> 正则 placement=2。
-/// 返回 (展示正文, 选项, 状态字段)。
-#[allow(clippy::too_many_arguments)]
+/// 回复落库前处理：宏展开 -> 连载标记剥离 -> 状态栏剥离 -> 正则 placement=2。
 #[allow(clippy::too_many_arguments)]
 async fn theater_turn(
     state: &AppState,
@@ -5508,7 +5831,10 @@ async fn theater_turn(
     persona_name: &str,
     persona_desc: &str,
     summary: &str,
-) -> Result<(String, Vec<String>, Vec<(String, String)>), Response> {
+    choices_override: Option<bool>,
+    serial: Option<SerialContext>,
+) -> Result<TheaterTurnOut, Response> {
+    state.mark_foreground();
     let (messages, profiles, user_name, regex_rules, status_labels, choices_enabled) = {
         let conn = state.conn()?;
         let profiles = model_attempt_profiles(&conn);
@@ -5519,7 +5845,8 @@ async fn theater_turn(
         let user_name = if persona_name.trim().is_empty() {
             user_name_of(&conn)
         } else { persona_name.trim().to_string() };
-        let choices_enabled = theater_choices_enabled(&conn);
+        // 本场临时开关（演出页「选项」按钮）优先于全局，离开恢复全局。
+        let choices_enabled = choices_override.unwrap_or_else(|| theater_choices_enabled(&conn));
         ensure_default_status_fields(&conn, c, level, title);
         let regex_rules = load_regex_rules(&conn, c.id);
         // 防串账：剧场内只注入 level <= 本场 level 的世界书/记忆/自定义状态字段。
@@ -5557,6 +5884,32 @@ async fn theater_turn(
             expand_macros(title, &user_name, &c.name),
             expand_macros(scene_prompt, &user_name, &c.name)
         ));
+        // 连载规则层（0.1.9）：目标+结束条件注入，完成时输出标记，
+        // 后端判定后结算解锁下一章。之前的选择自然带回来。
+        if let Some(serial) = &serial {
+            if !serial.prior_flags.is_empty() {
+                let labels: Vec<String> = serial.prior_flags.iter()
+                    .map(|(_, label)| label.clone()).collect();
+                system.push_str(&format!(
+                    "【之前的选择】对方在前面的章节里做过这些选择：{}。演的时候自然承接，不要复述清单。\n",
+                    labels.join("；")));
+            }
+            if !serial.goal.trim().is_empty() {
+                system.push_str(&format!("【本幕目标】{}\n",
+                    expand_macros(serial.goal.trim(), &user_name, &c.name)));
+            }
+            if !serial.end_condition.trim().is_empty() {
+                system.push_str(&format!(
+                    "【结束条件】{}\n朝着结束条件自然推进，不要提前收尾，也不要拖着不收。当这一轮 reply 里结束条件真的已经达成时，在 reply 正文最后另起一行只写【本幕完成】，再另起一行写【关键选择】一句话概括对方这一幕最关键的选择{}。没达成时绝不要写这些标记。\n",
+                    expand_macros(serial.end_condition.trim(), &user_name, &c.name),
+                    if serial.flags.is_empty() { String::new() } else {
+                        format!("；如果对方的选择命中了这些情况，再逐行写【旗标】id（可选 id：{}）",
+                            serial.flags.iter()
+                                .map(|(id, label)| format!("{id}={label}"))
+                                .collect::<Vec<_>>().join("、"))
+                    }));
+            }
+        }
         match level {
             Level::L0 => system.push_str(
                 "这一幕是日常向的：保持日常分寸，温馨自然，不写超出日常分寸的内容。\n",
@@ -5565,9 +5918,6 @@ async fn theater_turn(
                 "这一幕是暧昧向的：可以亲昵、心跳、欲说还休，张力拉满；但不写剧场级细节，点到为止。\n",
             ),
             Level::L2 => {
-                // 主应用只留中性分寸说明；剧场级指令词包来自已装插件，
-                // 经 plugin_pack_context 注入
-                // （勾选才生效，老用户自动安装时已勾选）。
                 system.push_str("这一幕是剧场级的：按这一幕的场景与双方关系自然推进。\n");
             }
         }
@@ -5582,15 +5932,13 @@ async fn theater_turn(
             );
         }
         let format_rule = if choices_enabled {
-            "只输出一个 JSON 对象，不要输出其它文字：{\"reply\":\"旁白与台词分段的正文\",\"choices\":[\"短选项一\",\"短选项二\",\"短选项三\"]}。choices 是给对方的 3 个短选项，硬性要求：每个不超过 12 个字、一行说完；动作与台词二选一，不要写成（动作）「台词」组合；禁止复述她刚说的话，禁止把她的台词整句抄进选项；三个走向不同（一个追问、一个表态、一个动作推进），贴合刚发生的剧情，且必须随本轮剧情变化，不要沿用上一轮的选项。\n"
+            "只输出一个 JSON 对象，不要输出其它文字：{\"reply\":\"旁白与台词分段的正文\",\"choices\":['短选项一','短选项二','短选项三']}。choices 是给对方的 3 个短选项，硬性要求：每个不超过 12 个字、一行说完；动作与台词二选一，不要写成（动作）「台词」组合；禁止复述她刚说的话，禁止把她的台词整句抄进选项；三个走向不同（一个追问、一个表态、一个动作推进），贴合刚发生的剧情，且必须随本轮剧情变化，不要沿用上一轮的选项。\n"
         } else {
             "直接输出旁白与台词分段的正文，不要输出 JSON，不要附带任何选项或【选择】段。\n"
         };
         system.push_str(&with_pronoun(format_rule, &c.gender));
         let mut messages = assemble_prompt(&system, &history);
         push_post_history(&mut messages, c, &user_name, true);
-        // 输出格式最后重申：卡内 PHI/剧场提示词在历史后注入，
-        // 不重申会被其格式要求压过，模型只回正文不给选项。
         messages.push(json!({"role": "system", "content": with_pronoun(
             &format!("【输出格式】{format_rule}"), &c.gender)}));
         (
@@ -5605,36 +5953,49 @@ async fn theater_turn(
     let raw = call_model_with_fallback(state, &profiles, messages)
         .await
         .map_err(model_err)?;
-    let (reply, choices) = parse_theater_reply(&raw);
+    let (reply, parsed_choices, info) = parse_theater_reply_detailed(&raw);
+    // 解析路径日志（0.1.9）：只记来源与计数，不记内容。
+    app_log(&state.db_path, "INFO", "theater.choices",
+        &format!("source={} raw={} kept={} enabled={}",
+            info.source.as_str(), info.raw_count, info.kept_count, choices_enabled));
+    // 连载标记先剥（只在连载幕认，普通幕标记当正文不结算）。
+    let (reply, markers) = if serial.as_ref()
+        .map(|sc| !sc.end_condition.trim().is_empty()).unwrap_or(false) {
+        parse_serial_markers(&reply)
+    } else {
+        (reply, SerialMarkers::default())
+    };
     let (clean, parsed_status) = strip_status_bar_with_labels(
         &expand_macros(&reply, &user_name, &c.name),
         &status_labels,
     );
     let display = apply_regex_rules(&clean, &regex_rules, 2, &user_name, &c.name);
     if display.trim().is_empty() {
-        // 空台词（JSON reply 为空/只回状态栏）：model_empty，不落空助手消息。
         return Err(model_err(model_empty_failure()));
     }
-    let choices: Vec<String> = choices
-        .iter()
-        .map(|choice| {
-            strip_status_bar_with_labels(
-                &expand_macros(choice, &user_name, &c.name),
-                &status_labels,
-            )
-            .0
-        })
-        .collect();
-    let choices = if choices_enabled {
-        sanitize_theater_choices(choices, &display)
-    } else { Vec::new() };
-    // 自定义字段同 label 更新落库，返回合并后的 status。
+    let choices = if !choices_enabled {
+        Vec::new()
+    } else if info.kept_count == 0 {
+        // 没解析到模型选项：后台模型补生成，失败才用贴剧情兜底。
+        let supplemented = supplement_theater_choices(state, c.id, title, &display).await;
+        if supplemented.len() >= 2 {
+            sanitize_theater_choices(supplemented, &display)
+        } else {
+            sanitize_theater_choices(parsed_choices, &display)
+        }
+    } else {
+        let expanded: Vec<String> = parsed_choices.iter()
+            .map(|choice| strip_status_bar_with_labels(
+                &expand_macros(choice, &user_name, &c.name), &status_labels).0)
+            .collect();
+        sanitize_theater_choices(expanded, &display)
+    };
     let status = {
         let conn = state.conn()?;
         let allowed = |l: Level| l <= level;
         merge_and_apply_status(&conn, c.id, &parsed_status, &allowed)
     };
-    Ok((display, choices, status))
+    Ok(TheaterTurnOut { display, choices, status, markers })
 }
 
 async fn theater_start(
@@ -5648,7 +6009,10 @@ async fn theater_start(
         .filter(|s| !s.is_empty());
     let is_card_opening = scene_id.as_deref() == Some("card_opening");
     let greeting_index = body.get("greeting_index").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-    let (c, title, scene_prompt, level, persona_name, persona_desc, greeting_text) = {
+    let choices_override = opt_bool(&body, "choices_enabled");
+    state.mark_foreground();
+    let (c, title, scene_prompt, level, persona_name, persona_desc, greeting_text,
+         serial_ctx, session_meta, global_choices_enabled) = {
         let conn = state.conn()?;
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
         // greeting_index 是 effective_greetings 下标（孤儿备选从 0 起，
@@ -5804,6 +6168,16 @@ async fn theater_start(
                     "再亲近一点，这一幕自然就来了。",
                 ));
             }
+            // 连载顺序解锁（0.1.9）：未完成前一章不能跳章开演。
+            if p.chapter > 1 {
+                if let Some(plugin) = crate::plugins::get_plugin(&conn, &p.plugin_id) {
+                    let scenes = crate::plugins::scenes_of(&plugin);
+                    let completed = crate::plugins::completed_scene_ids(&conn, id, &p.plugin_id);
+                    if let Some(reason) = crate::plugins::serial_lock_reason(&scenes, &completed, p) {
+                        return Err(err(StatusCode::FORBIDDEN, "serial_locked", &reason));
+                    }
+                }
+            }
         }
         if let Some(p) = &user_scene {
             if effective_stage(&c) < p.min_stage {
@@ -5818,8 +6192,29 @@ async fn theater_start(
         check_level_unlocked(&conn, &c, level)?;
         let (persona_name, persona_desc) = resolve_persona(&conn, &body);
         ensure_default_status_fields(&conn, &c, level, &title);
-        (c, title, scene_prompt, level, persona_name, persona_desc, greeting_text)
+        // 连载上下文与会话元数据（普通幕为空，不受影响）。
+        let serial_ctx = plugin_scene.as_ref()
+            .filter(|p| p.chapter >= 1 || !p.end_condition.trim().is_empty())
+            .map(|p| SerialContext {
+                chapter: p.chapter,
+                goal: p.goal.clone(),
+                end_condition: p.end_condition.clone(),
+                flags: p.flags.clone(),
+                prior_flags: crate::plugins::serial_flags_for(&conn, id, &p.plugin_id),
+            });
+        let session_meta = plugin_scene.as_ref().map(|p| (
+            p.scene_id.clone(), p.plugin_id.clone(), p.chapter,
+            p.goal.clone(), p.end_condition.clone(),
+            serde_json::to_string(&p.flags.iter()
+                .map(|(fid, label)| json!({"id": fid, "label": label}))
+                .collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
+            p.image.clone(),
+        )).unwrap_or_default();
+        let global_choices_enabled = theater_choices_enabled(&conn);
+        (c, title, scene_prompt, level, persona_name, persona_desc, greeting_text,
+         serial_ctx, session_meta, global_choices_enabled)
     };
+    let choices_enabled_now = choices_override.unwrap_or(global_choices_enabled);
     let (opening, choices, status) = if is_card_opening {
         // 卡片开场：不调模型（无密钥/模型故障也能开场），开场白剥状态栏入
         // status（自定义字段同名更新落库并合并），choices 用默认三项。
@@ -5840,7 +6235,9 @@ async fn theater_start(
             opening = with_pronoun("（她就在你面前，像是刚从那一幕里醒来，目光落在你身上。）", &c.gender);
         }
         let status = merge_and_apply_status(&conn, id, &parsed_status, &allowed);
-        let choices = if theater_choices_enabled(&conn) {
+        let choices = if choices_enabled_now {
+            app_log(&state.db_path, "INFO", "theater.choices",
+                "source=fallback raw=0 kept=0 enabled=true card_opening=1");
             contextual_theater_choices(&opening)
         } else { Vec::new() };
         (opening, choices, status)
@@ -5849,7 +6246,7 @@ async fn theater_start(
             "user".to_string(),
             format!("（小剧场《{title}》开场，请你先开口，把我带进这一幕。）"),
         )];
-        theater_turn(
+        let out = theater_turn(
             &state,
             &c,
             &title,
@@ -5860,26 +6257,32 @@ async fn theater_start(
             &persona_name,
             &persona_desc,
             "",
+            choices_override,
+            serial_ctx.clone(),
         )
-        .await?
+        .await?;
+        (out.display, out.choices, out.status)
     };
     let conn = state.conn()?;
     conn.execute(
-        "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,persona_name,persona_desc,created_at,ended_at) \
-         VALUES(?1,?2,?3,?4,'active',?5,?6,?7,NULL)",
-        params![id, title, scene_prompt, level.as_str(), persona_name, persona_desc, now_iso()],
+        "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,persona_name,persona_desc,scene_id,plugin_id,chapter,goal,end_condition,flags_json,image_path,created_at,ended_at) \
+         VALUES(?1,?2,?3,?4,'active',?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,NULL)",
+        params![id, title, scene_prompt, level.as_str(), persona_name, persona_desc,
+            session_meta.0, session_meta.1, session_meta.2, session_meta.3,
+            session_meta.4, session_meta.5, session_meta.6, now_iso()],
     )
     .map_err(db_err)?;
     let session_id = conn.last_insert_rowid();
     conn.execute(
-        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,created_at) \
-         VALUES(?1,'theater','opening','assistant',?2,?3,?4,?5,?6)",
+        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,choices_json,created_at) \
+         VALUES(?1,'theater','opening','assistant',?2,?3,?4,?5,?6,?7)",
         params![
             id,
             opening,
             level.as_str(),
             session_id,
             status_json_string(&status),
+            choices_to_json(&choices),
             now_iso()
         ],
     )
@@ -5894,7 +6297,42 @@ async fn theater_start(
         "status": status_value(&status),
         "address_term": c.address_term,
         "persona_name": persona_name,
+        "choices_enabled": global_choices_enabled,
+        "chapter": session_meta.2,
+        "plugin_id": session_meta.1,
+        "image_path": session_meta.6,
     })))
+}
+
+/// 会话旗标 JSON：开演时是声明数组 [{id,label}]；演出中命中后写成
+/// {declared:[...], hit:[...]} 累积，结算时一并记录。两种形状都认。
+fn parse_session_flags(raw: &str) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let parse_arr = |v: &Value| -> Vec<(String, String)> {
+        v.as_array().map(|arr| arr.iter().filter_map(|f| {
+            let fid = f["id"].as_str().unwrap_or_default().to_string();
+            if fid.is_empty() { None } else {
+                let label = f["label"].as_str().unwrap_or_default().to_string();
+                Some((fid.clone(), if label.is_empty() { fid } else { label }))
+            }
+        }).collect()).unwrap_or_default()
+    };
+    match serde_json::from_str::<Value>(raw) {
+        Ok(v) if v.is_array() => (parse_arr(&v), Vec::new()),
+        Ok(v) if v.is_object() => (
+            v.get("declared").map(&parse_arr).unwrap_or_default(),
+            v.get("hit").map(&parse_arr).unwrap_or_default(),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+fn session_flags_json(
+    declared: &[(String, String)],
+    hit: &[(String, String)],
+) -> String {
+    let arr = |flags: &[(String, String)]| flags.iter()
+        .map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>();
+    json!({"declared": arr(declared), "hit": arr(hit)}).to_string()
 }
 
 async fn theater_chat(
@@ -5912,6 +6350,32 @@ async fn theater_chat(
     }
     let text = text.trim().to_string();
     let local_time = opt_str(&body, "local_time");
+    let choices_override = opt_bool(&body, "choices_enabled");
+    let client_msg_id = client_msg_id_of(&body);
+    state.mark_foreground();
+    // 幂等重发：已有回复直接回（含结算），不重复落台词、不再调模型。
+    if let Some((_, Some((_, reply, choices_json, status_json)))) = {
+        let conn = state.conn()?;
+        find_idempotent(&conn, id, "theater", &client_msg_id)
+    } {
+        let conn = state.conn()?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        let session = load_session(&conn, session_id)?
+            .filter(|s| s.character_id == id)
+            .ok_or_else(|| not_found("这一幕不存在。"))?;
+        let settlement: Value = serde_json::from_str(&session.settlement_json)
+            .unwrap_or(Value::Null);
+        return Ok(ok_json(json!({
+            "session_id": session_id,
+            "level": session.level.as_str(),
+            "reply": reply,
+            "choices": choices_from_json(&choices_json),
+            "status": parse_status_json(status_json.as_deref()),
+            "address_term": c.address_term,
+            "settlement": settlement,
+            "idempotent_replay": true,
+        })));
+    }
     let (c, session, history) = {
         let conn = state.conn()?;
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
@@ -5923,13 +6387,15 @@ async fn theater_chat(
         }
         // 开关中途关掉也要拦：每轮复核分级。
         check_level_unlocked(&conn, &c, session.level)?;
-        // 用户输入原文落库；宏展开 + 正则 placement=1 只作用于注入模型的历史。
-        conn.execute(
-            "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,created_at) \
-             VALUES(?1,'theater','chat','user',?2,?3,?4,?5)",
-            params![id, text, session.level.as_str(), session_id, now_iso()],
-        )
-        .map_err(db_err)?;
+        // 用户台词原文落库；幂等键已存在就不重复落（上次失败重发）。
+        if find_idempotent(&conn, id, "theater", &client_msg_id).is_none() {
+            conn.execute(
+                "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,client_msg_id,created_at) \
+                 VALUES(?1,'theater','chat','user',?2,?3,?4,?5,?6)",
+                params![id, text, session.level.as_str(), session_id, client_msg_id, now_iso()],
+            )
+            .map_err(db_err)?;
+        }
         let user_name = if session.persona_name.trim().is_empty() {
             user_name_of(&conn)
         } else { session.persona_name.clone() };
@@ -5968,7 +6434,21 @@ async fn theater_chat(
         history.reverse();
         (c, session, history)
     };
-    let (reply, choices, status) = theater_turn(
+    let (declared_flags, hit_flags) = parse_session_flags(&session.flags_json);
+    let serial_ctx = if session.chapter >= 1 || !session.end_condition.trim().is_empty() {
+        let prior_flags = {
+            let conn = state.conn()?;
+            crate::plugins::serial_flags_for(&conn, id, &session.plugin_id)
+        };
+        Some(SerialContext {
+            chapter: session.chapter,
+            goal: session.goal.clone(),
+            end_condition: session.end_condition.clone(),
+            flags: declared_flags.clone(),
+            prior_flags,
+        })
+    } else { None };
+    let out = theater_turn(
         &state,
         &c,
         &session.title,
@@ -5979,22 +6459,127 @@ async fn theater_chat(
         &session.persona_name,
         &session.persona_desc,
         &session.summary,
+        choices_override,
+        serial_ctx,
     )
     .await?;
+    let (reply, choices, status, markers) =
+        (out.display, out.choices, out.status, out.markers);
     let conn = state.conn()?;
+    // 并发重复请求：回复已落就回已有那条。
+    if let Some((_, Some((_, existing_reply, existing_choices, existing_status)))) =
+        find_idempotent(&conn, id, "theater", &client_msg_id)
+    {
+        let settlement: Value = load_session(&conn, session_id)?
+            .and_then(|s| serde_json::from_str(&s.settlement_json).ok())
+            .unwrap_or(Value::Null);
+        return Ok(ok_json(json!({
+            "session_id": session_id,
+            "level": session.level.as_str(),
+            "reply": existing_reply,
+            "choices": choices_from_json(&existing_choices),
+            "status": parse_status_json(existing_status.as_deref()),
+            "address_term": c.address_term,
+            "settlement": settlement,
+            "idempotent_replay": true,
+        })));
+    }
     conn.execute(
-        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,created_at) \
-         VALUES(?1,'theater','chat','assistant',?2,?3,?4,?5,?6)",
+        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,choices_json,created_at) \
+         VALUES(?1,'theater','chat','assistant',?2,?3,?4,?5,?6,?7)",
         params![
             id,
             reply,
             session.level.as_str(),
             session_id,
             status_json_string(&status),
+            choices_to_json(&choices),
             now_iso()
         ],
     )
     .map_err(db_err)?;
+    // 连载结算（0.1.9）：模型标记 + 本幕有结束条件 + 未完成过，
+    // 后端判定后记录进度/旗标/结局并解锁下一章。手动落幕不走这里。
+    let mut settlement = Value::Null;
+    let mut all_hit = hit_flags.clone();
+    for fid in &markers.flag_ids {
+        if let Some(flag) = declared_flags.iter().find(|(did, _)| did == fid) {
+            if !all_hit.iter().any(|(hid, _)| hid == fid) {
+                all_hit.push(flag.clone());
+            }
+        }
+    }
+    if markers.completed && !session.end_condition.trim().is_empty() && !session.completed {
+        // 下一章与结局名从已装插件幕里找（插件已卸则无下一章）。
+        let (next_scene, ending) = crate::plugins::get_plugin(&conn, &session.plugin_id)
+            .map(|plugin| {
+                let scenes = crate::plugins::scenes_of(&plugin);
+                let next = scenes.iter()
+                    .filter(|sc| sc.chapter > session.chapter)
+                    .min_by_key(|sc| sc.chapter)
+                    .map(|sc| (crate::plugins::scene_full_id(&sc.plugin_id, &sc.scene_id),
+                               sc.title.clone()));
+                let ending = scenes.iter()
+                    .find(|sc| sc.scene_id == session.scene_id)
+                    .map(|sc| sc.ending.clone())
+                    .unwrap_or_default();
+                (next, ending)
+            })
+            .unwrap_or((None, String::new()));
+        let ending = if !ending.trim().is_empty() {
+            ending
+        } else if next_scene.is_none() && session.chapter >= 1 {
+            format!("《{}》· 全剧终", session.title)
+        } else {
+            String::new()
+        };
+        let scene_for_record = crate::plugins::PluginScene {
+            plugin_id: session.plugin_id.clone(),
+            scene_id: session.scene_id.clone(),
+            title: session.title.clone(),
+            subtitle: String::new(),
+            level: session.level,
+            min_stage: 0,
+            scene_prompt: session.scene_prompt.clone(),
+            chapter: session.chapter,
+            goal: session.goal.clone(),
+            end_condition: session.end_condition.clone(),
+            flags: declared_flags.clone(),
+            ending: ending.clone(),
+            image: session.image_path.clone(),
+        };
+        if let Err(e) = crate::plugins::record_serial_completion(
+            &conn, id, &scene_for_record, &markers.key_choice, &ending, &all_hit,
+        ) {
+            app_log(&state.db_path, "ERROR", "serial.settle",
+                &format!("连载进度记录失败 session={session_id}：{e}"));
+        }
+        settlement = json!({
+            "completed": true,
+            "chapter": session.chapter,
+            "title": session.title,
+            "key_choice": markers.key_choice,
+            "flags": all_hit.iter().map(|(_, label)| label.clone()).collect::<Vec<_>>(),
+            "ending": ending,
+            "next_scene_id": next_scene.as_ref().map(|(sid, _)| sid.clone()),
+            "next_title": next_scene.as_ref().map(|(_, t)| t.clone()),
+        });
+        let _ = conn.execute(
+            "UPDATE theater_sessions SET completed=1,status='ended',ended_at=?1,\
+             settlement_json=?2,flags_json=?3 WHERE id=?4",
+            params![now_iso(), settlement.to_string(),
+                session_flags_json(&declared_flags, &all_hit), session_id],
+        );
+        app_log(&state.db_path, "INFO", "serial.settle",
+            &format!("session={session_id} chapter={} completed=1 flags={}",
+                session.chapter, all_hit.len()));
+    } else if all_hit.len() != hit_flags.len() {
+        // 旗标先累积在本场，结算时一并记录注入后续幕。
+        let _ = conn.execute(
+            "UPDATE theater_sessions SET flags_json=?1 WHERE id=?2",
+            params![session_flags_json(&declared_flags, &all_hit), session_id],
+        );
+    }
     drop(conn);
     // 摘要后台异步生成，不挡本轮回复；失败自动回退本地抽取。
     {
@@ -6010,11 +6595,13 @@ async fn theater_chat(
         "choices": choices,
         "status": status_value(&status),
         "address_term": c.address_term,
+        "settlement": settlement,
     })))
 }
 
 
-/// 续演未结束的一场（0.0.23）：返回全部台词、当前状态与短选项。
+/// 续演未结束的一场（0.0.23）：返回全部台词、当前状态与上轮选项
+/// （0.1.9 选项落库随会话恢复，不再现编一组新的）。
 async fn theater_resume(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
@@ -6038,6 +6625,21 @@ async fn theater_resume(
     let last_reply = lines.iter().rev()
         .find(|l| l["role"] == "assistant")
         .and_then(|l| l["content"].as_str()).unwrap_or("").to_string();
+    // 上轮选项落库恢复；旧场次没存过才用贴剧情兜底现编。
+    let stored_choices: Vec<String> = conn.query_row(
+        "SELECT COALESCE(choices_json,'') FROM messages \
+         WHERE character_id=?1 AND kind='theater' AND session_id=?2 AND role='assistant' \
+         ORDER BY id DESC LIMIT 1",
+        params![id, session_id], |r| r.get::<_, String>(0),
+    ).optional().ok().flatten()
+        .map(|raw| choices_from_json(&raw)).unwrap_or_default();
+    let choices = if !stored_choices.is_empty() {
+        stored_choices
+    } else if theater_choices_enabled(&conn) {
+        contextual_theater_choices(&last_reply)
+    } else {
+        Vec::new()
+    };
     let allowed = |l: Level| l <= session.level;
     let status = enabled_status_pairs(&conn, id, &allowed);
     Ok(ok_json(json!({
@@ -6046,12 +6648,14 @@ async fn theater_resume(
         "level": session.level.as_str(),
         "opening": "",
         "lines": lines,
-        "choices": if theater_choices_enabled(&conn) {
-            contextual_theater_choices(&last_reply)
-        } else { Vec::new() },
+        "choices": choices,
         "status": status_value(&status),
         "address_term": c.address_term,
         "persona_name": session.persona_name,
+        "choices_enabled": theater_choices_enabled(&conn),
+        "chapter": session.chapter,
+        "plugin_id": session.plugin_id,
+        "image_path": session.image_path,
     })))
 }
 
@@ -6097,14 +6701,18 @@ async fn theater_end(
     }, &c.gender);
 
     if session.status != "active" {
-        // 已结束的重复调用不重复落消息/记忆。
+        // 已结束的重复调用不重复落消息/记忆；已结算的把结算一并回。
+        let settlement: Value = serde_json::from_str(&session.settlement_json)
+            .unwrap_or(Value::Null);
         return Ok(ok_json(json!({
             "session_id": session_id,
             "status": "ended",
             "afterglow": afterglow,
             "carried_to_daily": carry,
+            "settlement": settlement,
         })));
     }
+    // 手动落幕（0.1.9）：不算完成、不写连载进度、不解锁下一章。
     conn.execute(
         "UPDATE theater_sessions SET status='ended', ended_at=?1 WHERE id=?2",
         params![now_iso(), session_id],
@@ -6304,7 +6912,7 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
             c.name.clone(),
         )
     };
-    let raw = call_model_with_fallback(state, &profiles, messages)
+    let raw = call_model_background(state, "memory.extract", &profiles, messages)
         .await
         .map_err(model_err)?;
     let result = parse_extract_json(&raw).ok_or_else(|| {
@@ -6775,7 +7383,7 @@ async fn ensure_life_events_mode(
                 period,
             );
             let messages = assemble_prompt(&system, &[("user".to_string(), "生成今天到现在的小事。".to_string())]);
-            if let Ok(raw) = call_model_with_fallback(state, &profiles, messages).await {
+            if let Ok(raw) = call_model_background(state, "life.events", &profiles, messages).await {
                 events = parse_life_events_json(&raw);
             }
         }
@@ -7108,6 +7716,7 @@ async fn proactive_message(
     AxumPath(id): AxumPath<i64>,
     body: Option<Json<Value>>,
 ) -> ApiResult {
+    state.mark_foreground();
     let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
     let local_time = opt_str(&body, "local_time");
     let force = opt_bool(&body, "force").unwrap_or(false);
@@ -7367,7 +7976,8 @@ async fn generate_diary(
     let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
     let local_time = opt_str(&body, "local_time");
     let force = opt_bool(&body, "force").unwrap_or(false);
-    let value = generate_diary_inner(&state, id, local_time.as_deref(), force).await?;
+    state.mark_foreground();
+    let value = generate_diary_inner(&state, id, local_time.as_deref(), force, false).await?;
     Ok(ok_json(value))
 }
 
@@ -7378,6 +7988,7 @@ async fn generate_diary_inner(
     id: i64,
     local_time: Option<&str>,
     force: bool,
+    background: bool,
 ) -> Result<Value, Response> {
     let local_time = local_time.map(|v| v.to_string());
     refresh_weather(state, id).await;
@@ -7505,9 +8116,13 @@ async fn generate_diary_inner(
         push_post_history(&mut messages, &c, &user_name, false);
         (messages, profiles, c, user_name, cap, life_ids)
     };
-    let raw = call_model_with_fallback(&state, &profiles, messages)
-        .await
-        .map_err(model_err)?;
+    // 自动写日记是后台活：聊天进行中让路、失败退避；手动写不挡。
+    let raw = if background {
+        call_model_background(state, "diary.auto", &profiles, messages).await
+    } else {
+        call_model_with_fallback(state, &profiles, messages).await
+    }
+    .map_err(model_err)?;
     let (clean, _) = strip_status_bar(&expand_macros(&raw, &user_name, &c.name));
     let content = clean.trim().to_string();
     if content.is_empty() {
@@ -7636,7 +8251,7 @@ async fn diaries_auto_check(
                 params![today_key, id],
             );
         }
-        match generate_diary_inner(&state, id, local_time.as_deref(), false).await {
+        match generate_diary_inner(&state, id, local_time.as_deref(), false, true).await {
             Ok(v) => {
                 if v.get("created").and_then(|x| x.as_bool()) == Some(true) {
                     created += 1;
@@ -7722,7 +8337,7 @@ fn avatar_image_mime(bytes: &[u8]) -> Option<&'static str> {
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64_encode(data: &[u8]) -> String {
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
     for chunk in data.chunks(3) {
         let b = [
@@ -7749,7 +8364,7 @@ fn base64_encode(data: &[u8]) -> String {
 
 /// 严格 base64 解码：容忍空白与缺省填充，其余（非法字符、填充位置/
 /// 个数不对、长度 %4==1）一律 None。
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let cleaned: Vec<u8> = input
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
@@ -8014,7 +8629,8 @@ fn export_character_json(
          COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(level AS TEXT),'L0'),\
          CAST(session_id AS INTEGER),COALESCE(CAST(created_at AS TEXT),''),\
          CAST(status_json AS TEXT),COALESCE(CAST(quote_content AS TEXT),''),\
-         COALESCE(CAST(quote_role AS TEXT),'') FROM messages \
+         COALESCE(CAST(quote_role AS TEXT),''),\
+         COALESCE(CAST(choices_json AS TEXT),'') FROM messages \
          WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
         id,
         |r| {
@@ -8030,6 +8646,8 @@ fn export_character_json(
                 "status": parse_status_json(r.get::<_, Option<String>>(8)?.as_deref()),
                 "quote_content": r.get::<_, String>(9)?,
                 "quote_role": r.get::<_, String>(10)?,
+                // 上轮选项随备份（续演恢复）；幂等键不导出，避免导入撞唯一索引。
+                "choices": choices_from_json(&r.get::<_, String>(11)?),
             }))
         },
     )?;
@@ -8087,7 +8705,13 @@ fn export_character_json(
          COALESCE(CAST(status AS TEXT),'active'),COALESCE(CAST(created_at AS TEXT),''),\
          CAST(ended_at AS TEXT),COALESCE(CAST(persona_name AS TEXT),''),\
          COALESCE(CAST(persona_desc AS TEXT),''),COALESCE(CAST(summary AS TEXT),''),\
-         COALESCE(CAST(summary_upto_id AS INTEGER),0) FROM theater_sessions \
+         COALESCE(CAST(summary_upto_id AS INTEGER),0),\
+         COALESCE(CAST(scene_id AS TEXT),''),COALESCE(CAST(plugin_id AS TEXT),''),\
+         COALESCE(CAST(chapter AS INTEGER),0),COALESCE(CAST(goal AS TEXT),''),\
+         COALESCE(CAST(end_condition AS TEXT),''),COALESCE(CAST(flags_json AS TEXT),'[]'),\
+         COALESCE(CAST(completed AS INTEGER),0),\
+         COALESCE(CAST(settlement_json AS TEXT),''),\
+         COALESCE(CAST(image_path AS TEXT),'') FROM theater_sessions \
          WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
         id,
         |r| {
@@ -8103,6 +8727,15 @@ fn export_character_json(
                 "persona_desc": r.get::<_, String>(8)?,
                 "summary": r.get::<_, String>(9)?,
                 "summary_upto_id": r.get::<_, i64>(10)?,
+                "scene_id": r.get::<_, String>(11)?,
+                "plugin_id": r.get::<_, String>(12)?,
+                "chapter": r.get::<_, i64>(13)?,
+                "goal": r.get::<_, String>(14)?,
+                "end_condition": r.get::<_, String>(15)?,
+                "flags_json": r.get::<_, String>(16)?,
+                "completed": r.get::<_, i64>(17)? != 0,
+                "settlement_json": r.get::<_, String>(18)?,
+                "image_path": r.get::<_, String>(19)?,
             }))
         },
     )?;
@@ -8291,6 +8924,8 @@ fn export_character_json(
         "regex_rules": regex_rules,
         "status_fields": status_fields,
         "anniversaries": anniversaries,
+        // 连载进度/关键选择/旗标/结局随备份（0.1.9）。
+        "serial_progress": crate::plugins::export_serial_progress(conn, id),
     });
     if let Some(image) = avatar_image {
         exported["avatar_image"] = image;
@@ -8866,9 +9501,21 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
                 &[
                     "title", "scene_prompt", "level", "status", "created_at", "ended_at",
                     "persona_name", "persona_desc", "summary",
+                    "scene_id", "plugin_id", "goal", "end_condition",
+                    "flags_json", "settlement_json", "image_path",
                 ],
-                &["id", "summary_upto_id"],
-                &[],
+                &["id", "summary_upto_id", "chapter"],
+                &["completed"],
+            ),
+            (
+                "serial_progress",
+                1000,
+                &[
+                    "plugin_id", "scene_id", "title", "key_choice", "ending",
+                    "completed_at",
+                ],
+                &["chapter"],
+                &["completed"],
             ),
             (
                 "regex_rules",
@@ -8957,9 +9604,30 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
                                 )));
                             }
                         }
+                        if let Some(choices) = item.get("choices") {
+                            let ok = choices.is_null()
+                                || choices.as_array()
+                                    .map(|a| a.len() <= 8
+                                        && a.iter().all(|x| x.is_string()))
+                                    .unwrap_or(false);
+                            if !ok {
+                                return Err(bad_request(&format!(
+                                    "{item_ctx} 的 choices 类型不对，已取消导入（原有数据未改动）。"
+                                )));
+                            }
+                        }
                     }
                     "theater_sessions" => {
                         validate_enum_field(item, &item_ctx, "status", &["active", "ended"])?;
+                    }
+                    "serial_progress" => {
+                        if let Some(flags) = item.get("flags") {
+                            if !flags.is_null() && !flags.is_array() {
+                                return Err(bad_request(&format!(
+                                    "{item_ctx} 的 flags 类型不对，已取消导入（原有数据未改动）。"
+                                )));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -9090,7 +9758,7 @@ fn import_backup_value_inner(
     let characters = validate_backup_value(backup, mode)?;
     // 插件包同样先验后写：任一包校验不过整份备份拒绝。
     // 旧备份无 plugins 字段时不碰本机已装插件。
-    let plugin_entries: Option<Vec<(Value, Vec<String>, Vec<(i64, bool)>)>> =
+    let plugin_entries: Option<Vec<(Value, Vec<String>, Vec<(i64, bool)>, Option<Vec<crate::plugins::PluginAttachment>>)>> =
         match backup.get("plugins") {
             None | Some(Value::Null) => None,
             Some(Value::Array(items)) => {
@@ -9120,7 +9788,13 @@ fn import_backup_value_inner(
                                 .collect()
                         })
                         .unwrap_or_default();
-                    parsed.push((manifest, enabled, character_enabled));
+                    // 附件随备份恢复（0.1.9）：校验不过整份拒绝，不静默丢图。
+                    let attachments = match item.get("attachments") {
+                        None | Some(Value::Null) => None,
+                        Some(v) => Some(crate::plugins::validate_attachments(v)
+                            .map_err(|m| bad_request(&format!("备份里的插件附件校验不过：{m}")))?),
+                    };
+                    parsed.push((manifest, enabled, character_enabled, attachments));
                 }
                 Some(parsed)
             }
@@ -9639,8 +10313,8 @@ fn import_backup_value_inner(
                 .and_then(|x| x.as_str())
                 .map(|x| x.to_string());
             tx.execute(
-                "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,created_at,ended_at,persona_name,persona_desc,summary,summary_upto_id) \
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0)",
+                "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,created_at,ended_at,persona_name,persona_desc,summary,summary_upto_id,scene_id,plugin_id,chapter,goal,end_condition,flags_json,completed,settlement_json,image_path) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
                 params![
                     new_id,
                     v_str(s, "title"),
@@ -9651,7 +10325,19 @@ fn import_backup_value_inner(
                     ended_at,
                     v_str(s, "persona_name"),
                     v_str(s, "persona_desc"),
-                    v_str(s, "summary")
+                    v_str(s, "summary"),
+                    truncate_chars(&v_str(s, "scene_id"), 200),
+                    truncate_chars(&v_str(s, "plugin_id"), 200),
+                    opt_i64(s, "chapter").unwrap_or(0).clamp(0, 999),
+                    truncate_chars(&v_str(s, "goal"), 500),
+                    truncate_chars(&v_str(s, "end_condition"), 500),
+                    {
+                        let f = v_str(s, "flags_json");
+                        if f.trim().is_empty() { "[]".to_string() } else { truncate_chars(&f, 4000) }
+                    },
+                    opt_bool(s, "completed").unwrap_or(false) as i64,
+                    truncate_chars(&v_str(s, "settlement_json"), 4000),
+                    truncate_chars(&v_str(s, "image_path"), 200),
                 ],
             )
             .map_err(db_err)?;
@@ -9724,9 +10410,15 @@ fn import_backup_value_inner(
                 .get("status")
                 .filter(|v| v.as_array().map(|a| !a.is_empty()).unwrap_or(false))
                 .map(|v| v.to_string());
+            let choices_json = m.get("choices")
+                .and_then(|v| v.as_array())
+                .map(|a| choices_to_json(&a.iter()
+                    .filter_map(|x| x.as_str().map(|t| truncate_chars(t, 60)))
+                    .collect::<Vec<_>>()))
+                .unwrap_or_default();
             tx.execute(
-                "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,quote_content,quote_role,created_at) \
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,quote_content,quote_role,choices_json,created_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 params![
                     new_id,
                     kind,
@@ -9738,6 +10430,7 @@ fn import_backup_value_inner(
                     status_json,
                     v_str(m, "quote_content"),
                     v_str(m, "quote_role"),
+                    choices_json,
                     created
                 ],
             )
@@ -9830,6 +10523,37 @@ fn import_backup_value_inner(
             [new_id],
         )
         .map_err(db_err)?;
+        // 连载进度/旗标/结局恢复（0.1.9，旧备份无此项容错）。
+        for row in v_array(ch, "serial_progress") {
+            let plugin_id = truncate_chars(v_str(row, "plugin_id").trim(), 200);
+            let scene_id = truncate_chars(v_str(row, "scene_id").trim(), 200);
+            if plugin_id.is_empty() || scene_id.is_empty() {
+                continue;
+            }
+            let flags_json = row.get("flags")
+                .filter(|v| v.is_array())
+                .map(|v| truncate_chars(&v.to_string(), 4000))
+                .unwrap_or_else(|| "[]".to_string());
+            tx.execute(
+                "INSERT INTO serial_progress(character_id,plugin_id,scene_id,chapter,title,completed,key_choice,ending,flags_json,completed_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) \
+                 ON CONFLICT(character_id,plugin_id,scene_id) DO UPDATE SET \
+                 chapter=excluded.chapter,title=excluded.title,completed=excluded.completed,\
+                 key_choice=excluded.key_choice,ending=excluded.ending,\
+                 flags_json=excluded.flags_json,completed_at=excluded.completed_at",
+                params![
+                    new_id, plugin_id, scene_id,
+                    opt_i64(row, "chapter").unwrap_or(0).clamp(0, 999),
+                    truncate_chars(&v_str(row, "title"), 200),
+                    opt_bool(row, "completed").unwrap_or(true) as i64,
+                    truncate_chars(&v_str(row, "key_choice"), 500),
+                    truncate_chars(&v_str(row, "ending"), 200),
+                    flags_json,
+                    truncate_chars(&v_str(row, "completed_at"), 40),
+                ],
+            )
+            .map_err(db_err)?;
+        }
         if let Some(old_id) = ch.get("id").and_then(|v| v.as_i64()) {
             character_id_map.push((old_id, new_id));
         }
@@ -9839,13 +10563,33 @@ fn import_backup_value_inner(
     // 按角色启用记录按旧→新角色 id 重映射，对不上号的计数跳过。
     if let Some(entries) = &plugin_entries {
         if mode == "replace" {
+            // 备份里没有的旧插件：附件与连载进度一并清，不留孤儿。
+            let keep: Vec<String> = entries.iter()
+                .map(|(m, _, _, _)| m["id"].as_str().unwrap_or_default().to_string())
+                .collect();
+            let old_ids: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT id FROM plugins").map_err(db_err)?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(0))
+                    .map_err(db_err)?.filter_map(|r| r.ok()).collect();
+                rows
+            };
+            for old_id in old_ids.iter().filter(|oid| !keep.contains(oid)) {
+                let _ = tx.execute(
+                    "DELETE FROM plugin_attachments WHERE plugin_id=?1", [old_id]);
+                let _ = tx.execute(
+                    "DELETE FROM serial_progress WHERE plugin_id=?1", [old_id]);
+            }
             tx.execute("DELETE FROM plugin_character_enabled", []).map_err(db_err)?;
             tx.execute("DELETE FROM plugins", []).map_err(db_err)?;
         }
-        for (manifest, enabled, character_enabled) in entries {
+        for (manifest, enabled, character_enabled, attachments) in entries {
             crate::plugins::install_plugin(&tx, manifest, enabled)
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
             let plugin_id = manifest["id"].as_str().unwrap_or_default();
+            if let Some(attachments) = attachments {
+                crate::plugins::store_attachments(&tx, plugin_id, attachments)
+                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+            }
             for (old_cid, en) in character_enabled {
                 match character_id_map.iter().find(|(old, _)| old == old_cid) {
                     Some((_, new_cid)) => {
@@ -10127,6 +10871,8 @@ fn import_backup_value_inner(
     }
     // replace 最后才删旧角色（新数据已导入并校验可见）。
     for old_id in &old_character_ids {
+        let _ = tx.execute(
+            "DELETE FROM serial_progress WHERE character_id=?1", [old_id]);
         tx.execute("DELETE FROM characters WHERE CAST(id AS INTEGER)=?1", [old_id])
             .map_err(db_err)?;
     }

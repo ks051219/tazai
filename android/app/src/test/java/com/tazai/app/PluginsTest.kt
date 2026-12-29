@@ -3,6 +3,9 @@ package com.tazai.app
 import com.tazai.app.data.parseInstalledPlugin
 import com.tazai.app.data.parsePluginList
 import com.tazai.app.data.parsePluginPreview
+import com.tazai.app.data.parseSerialProgress
+import com.tazai.app.data.parseTheaterReply
+import com.tazai.app.data.parseTheaterScene
 import com.tazai.app.data.pluginCountsText
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -72,5 +75,54 @@ class PluginsTest {
         assertEquals(0, preview.instructions.size)
         assertEquals("剧场幕 1 · 词包 2", pluginCountsText(1, 0, 2, 0, 0))
         assertEquals("没有内容", pluginCountsText(0, 0, 0, 0, 0))
+    }
+
+    @Test
+    fun v019AttachmentCountsSettlementAndProgress() {
+        val preview = parsePluginPreview(
+            JSONObject(
+                """{"id":"a.b","attachment_count":2,"attachment_total_bytes":2048}"""
+            )
+        )
+        assertEquals(2, preview.attachmentCount)
+        assertEquals(2048L, preview.attachmentTotalBytes)
+        // 旧后端缺字段容错
+        assertEquals(0, parsePluginPreview(JSONObject("""{"id":"a.b"}""")).attachmentCount)
+
+        val scene = parseTheaterScene(
+            JSONObject(
+                """{"id":"plugin:a.b:ch2","title":"第二章","level":"L0","locked":true,
+                    "lock_reason":"先把第一章演完","chapter":2,"goal":"找钥匙",
+                    "completed":false,"plugin_id":"a.b","image_path":"assets/cover.png"}"""
+            )
+        )
+        assertEquals(2, scene.chapter)
+        assertEquals("assets/cover.png", scene.imagePath)
+        assertTrue(scene.locked)
+
+        val reply = parseTheaterReply(
+            JSONObject(
+                """{"reply":"好。","choices":[],"settlement":{"completed":true,"chapter":1,
+                    "title":"第一章","key_choice":"明早去","flags":["决定明早去"],
+                    "ending":"","next_scene_id":"plugin:a.b:ch2","next_title":"第二章"}}"""
+            )
+        )
+        assertEquals("明早去", reply.settlement!!.keyChoice)
+        assertEquals("plugin:a.b:ch2", reply.settlement!!.nextSceneId)
+        assertNull(parseTheaterReply(JSONObject("""{"reply":"好。"}""")).settlement)
+
+        val progress = parseSerialProgress(
+            JSONObject(
+                """{"serial_progress":[{"plugin_id":"a.b","plugin_name":"连载包",
+                    "completed":[{"chapter":1,"title":"第一章","key_choice":"明早去","ending":""}],
+                    "flags":[{"id":"go_morning","label":"决定明早去"}],
+                    "endings":["钥匙结局"]}]}"""
+            )
+        )
+        assertEquals(1, progress.size)
+        assertEquals("明早去", progress[0].completed[0].keyChoice)
+        assertEquals(listOf("决定明早去"), progress[0].flagLabels)
+        assertEquals(listOf("钥匙结局"), progress[0].endings)
+        assertEquals(0, parseSerialProgress(JSONObject("""{}""")).size)
     }
 }

@@ -542,7 +542,96 @@ data class TheaterScene(
     val source: String = "preset",
     /** 场景设定（编辑幕时回填）。 */
     val prompt: String = "",
+    /** 连载（0.1.9）：章节序，0 = 普通幕不参与顺序解锁。 */
+    val chapter: Int = 0,
+    val goal: String = "",
+    val completed: Boolean = false,
+    /** 场景图附件（插件 zip 包）：插件 id + 包内路径。 */
+    val pluginId: String = "",
+    val imagePath: String = "",
 )
+
+/** 连载已完成章节（选幕页进度区）。 */
+data class SerialCompletedChapter(
+    val chapter: Int,
+    val title: String,
+    val keyChoice: String,
+    val ending: String,
+)
+
+/** 一个连载插件的进度：已完成章节、收集到的选择旗标与结局。 */
+data class SerialProgress(
+    val pluginId: String,
+    val pluginName: String,
+    val completed: List<SerialCompletedChapter> = emptyList(),
+    val flagLabels: List<String> = emptyList(),
+    val endings: List<String> = emptyList(),
+)
+
+/** 本幕结算（0.1.9）：完成、关键选择、下一幕解锁或结局。 */
+data class TheaterSettlement(
+    val chapter: Int,
+    val title: String,
+    val keyChoice: String,
+    val flagLabels: List<String> = emptyList(),
+    val ending: String = "",
+    val nextSceneId: String = "",
+    val nextTitle: String = "",
+)
+
+fun parseSerialProgress(o: JSONObject): List<SerialProgress> {
+    val arr = o.optJSONArray("serial_progress") ?: return emptyList()
+    return (0 until arr.length()).mapNotNull { i ->
+        val g = arr.optJSONObject(i) ?: return@mapNotNull null
+        val completedArr = g.optJSONArray("completed")
+        val completed = if (completedArr == null) emptyList() else
+            (0 until completedArr.length()).mapNotNull { j ->
+                val e = completedArr.optJSONObject(j) ?: return@mapNotNull null
+                SerialCompletedChapter(
+                    chapter = e.optInt("chapter", 0).coerceAtLeast(0),
+                    title = e.optSafeText("title").trim(),
+                    keyChoice = e.optSafeText("key_choice").trim(),
+                    ending = e.optSafeText("ending").trim(),
+                )
+            }
+        val flagsArr = g.optJSONArray("flags")
+        val flagLabels = if (flagsArr == null) emptyList() else
+            (0 until flagsArr.length()).mapNotNull { j ->
+                flagsArr.optJSONObject(j)?.optSafeText("label")?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            }
+        val endingsArr = g.optJSONArray("endings")
+        val endings = if (endingsArr == null) emptyList() else
+            (0 until endingsArr.length()).mapNotNull { j ->
+                endingsArr.optString(j).trim().takeIf { it.isNotEmpty() }
+            }
+        SerialProgress(
+            pluginId = g.optSafeText("plugin_id").trim(),
+            pluginName = g.optSafeText("plugin_name").trim(),
+            completed = completed,
+            flagLabels = flagLabels,
+            endings = endings,
+        )
+    }.filter { it.completed.isNotEmpty() }
+}
+
+fun parseTheaterSettlement(o: JSONObject): TheaterSettlement? {
+    val st = o.optJSONObject("settlement") ?: return null
+    if (!st.optFlexibleBoolean("completed", false)) return null
+    val flagsArr = st.optJSONArray("flags")
+    return TheaterSettlement(
+        chapter = st.optInt("chapter", 0).coerceAtLeast(0),
+        title = st.optSafeText("title").trim(),
+        keyChoice = st.optSafeText("key_choice").trim(),
+        flagLabels = if (flagsArr == null) emptyList() else
+            (0 until flagsArr.length()).mapNotNull { j ->
+                flagsArr.optString(j).trim().takeIf { it.isNotEmpty() }
+            },
+        ending = st.optSafeText("ending").trim(),
+        nextSceneId = st.optSafeText("next_scene_id").trim(),
+        nextTitle = st.optSafeText("next_title").trim(),
+    )
+}
 
 data class TheaterPersona(val id: Long, val name: String, val description: String = "")
 data class TheaterGreeting(val index: Int, val preview: String, val locked: Boolean = false)
@@ -624,6 +713,9 @@ data class TheaterSceneList(
     val activeSession: TheaterActiveSession? = null,
     /** 剧场级内容是否对该角色可用；不可用时自定义幕不给「只在剧场」选项。 */
     val theaterLevelAvailable: Boolean = false,
+    /** 全局选项开关（演出页本场临时开关以此为初值）。 */
+    val choicesEnabled: Boolean = true,
+    val serialProgress: List<SerialProgress> = emptyList(),
 )
 
 /** 开演结果：opening 是第一段演出文本，choices 是给用户的台词/动作选项。 */
@@ -636,6 +728,10 @@ data class TheaterStart(
     val status: List<StatusField> = emptyList(),
     val personaName: String = "",
     val lines: List<TheaterResumeLine> = emptyList(),
+    val choicesEnabled: Boolean = true,
+    val chapter: Int = 0,
+    val pluginId: String = "",
+    val imagePath: String = "",
 )
 
 /** 演出中一轮回复。 */
@@ -643,6 +739,7 @@ data class TheaterReply(
     val reply: String,
     val choices: List<String>,
     val status: List<StatusField> = emptyList(),
+    val settlement: TheaterSettlement? = null,
 )
 
 val RELATIONSHIPS = listOf("陌生人", "朋友", "暧昧", "恋人", "伴侣", "家人")
@@ -1459,6 +1556,11 @@ fun parseTheaterScene(o: JSONObject): TheaterScene {
             o.optSafeText("category").trim().ifBlank { "preset" }
         },
         prompt = o.optSafeText("prompt"),
+        chapter = o.optInt("chapter", 0).coerceAtLeast(0),
+        goal = o.optSafeText("goal").trim(),
+        completed = o.optFlexibleBoolean("completed", false),
+        pluginId = o.optSafeText("plugin_id").trim(),
+        imagePath = o.optSafeText("image_path").trim(),
     )
 }
 
@@ -1477,6 +1579,10 @@ fun parseTheaterStart(o: JSONObject): TheaterStart {
         status = parseStatus(o.optJSONArray("status")),
         personaName = o.optSafeText("persona_name"),
         lines = lines,
+        choicesEnabled = o.optFlexibleBoolean("choices_enabled", true),
+        chapter = o.optInt("chapter", 0).coerceAtLeast(0),
+        pluginId = o.optSafeText("plugin_id").trim(),
+        imagePath = o.optSafeText("image_path").trim(),
     )
 }
 
@@ -1484,6 +1590,7 @@ fun parseTheaterReply(o: JSONObject): TheaterReply = TheaterReply(
     reply = o.optString("reply"),
     choices = o.optChoices(),
     status = parseStatus(o.optJSONArray("status")),
+    settlement = parseTheaterSettlement(o),
 )
 
 // ---------- 聊天时间分隔（0.0.19，微信式） ----------
@@ -1636,6 +1743,7 @@ data class InstalledPluginInfo(
     val personalityTemplates: List<PluginTemplateInfo>,
     val statusTemplates: List<PluginTemplateInfo>,
     val characters: List<PluginCharacterState>,
+    val attachmentCount: Int = 0,
 )
 
 data class PluginPreview(
@@ -1653,6 +1761,8 @@ data class PluginPreview(
     val warnings: List<String>,
     val alreadyInstalled: Boolean,
     val installedVersion: String,
+    val attachmentCount: Int = 0,
+    val attachmentTotalBytes: Long = 0,
 )
 
 private fun parsePluginInstructions(o: JSONObject): List<PluginInstruction> {
@@ -1693,6 +1803,8 @@ fun parsePluginPreview(o: JSONObject): PluginPreview = PluginPreview(
     } ?: emptyList(),
     alreadyInstalled = o.optFlexibleBoolean("already_installed", false),
     installedVersion = o.optSafeText("installed_version").trim(),
+    attachmentCount = o.optInt("attachment_count", 0).coerceAtLeast(0),
+    attachmentTotalBytes = o.optLong("attachment_total_bytes", 0L).coerceAtLeast(0L),
 )
 
 private fun parsePluginTemplates(o: JSONObject, key: String): List<PluginTemplateInfo> {
@@ -1749,6 +1861,7 @@ fun parseInstalledPlugin(o: JSONObject): InstalledPluginInfo? {
         personalityTemplates = parsePluginTemplates(o, "personality_templates"),
         statusTemplates = parsePluginTemplates(o, "status_field_templates"),
         characters = characters,
+        attachmentCount = o.optInt("attachment_count", 0).coerceAtLeast(0),
     )
 }
 

@@ -60,6 +60,8 @@ import com.tazai.app.data.TheaterActiveSession
 import com.tazai.app.data.TheaterGreeting
 import com.tazai.app.data.TheaterPersona
 import com.tazai.app.data.TheaterScene
+import com.tazai.app.data.SerialProgress
+import com.tazai.app.data.TheaterSettlement
 import com.tazai.app.data.TheaterStart
 import com.tazai.app.data.chineseErrorText
 import com.tazai.app.data.greetingPreviewText
@@ -151,6 +153,16 @@ fun TheaterScreen(
     // 上一句没接上时的原文和台词行 id：输入/选项保留，可一键重试且不重复台词。
     var failedText by remember(character.id) { mutableStateOf<String?>(null) }
     var failedLineId by remember(character.id) { mutableStateOf<Long?>(null) }
+    // 选项开关（0.1.9）：全局值为初值，演出页「选项」只管本场，
+    // 离开后恢复全局。连载进度与结算卡状态一并在这里。
+    var globalChoicesEnabled by remember(character.id) { mutableStateOf(true) }
+    var choicesOn by remember(character.id) { mutableStateOf(true) }
+    var serialProgress by remember(character.id) {
+        mutableStateOf<List<SerialProgress>>(emptyList())
+    }
+    var settlement by remember(character.id) { mutableStateOf<TheaterSettlement?>(null) }
+    var pendingClientMsgId by remember(character.id) { mutableStateOf("") }
+    var pendingClientMsgText by remember(character.id) { mutableStateOf("") }
 
     // 结束确认（0.0.18）：防误触，点「结束演出」先问一句，默认继续演。
     var confirmEnd by remember(character.id) { mutableStateOf(false) }
@@ -179,6 +191,8 @@ fun TheaterScreen(
             greetings = cached.greetings
             activeSession = cached.activeSession
             theaterLevelAvailable = cached.theaterLevelAvailable
+            globalChoicesEnabled = cached.choicesEnabled
+            serialProgress = cached.serialProgress
             loadingScenes = false
         }
         runCatching { Api.theaterScenes(character.id) }
@@ -189,6 +203,8 @@ fun TheaterScreen(
                 greetings = it.greetings
                 activeSession = it.activeSession
                 theaterLevelAvailable = it.theaterLevelAvailable
+                globalChoicesEnabled = it.choicesEnabled
+                serialProgress = it.serialProgress
                 Api.logEventAsync(
                     "theater_enter",
                     "进入小剧场，幕单 ${it.scenes.size} 幕，已删预设 ${it.hiddenPresetCount} 幕。",
@@ -235,6 +251,8 @@ fun TheaterScreen(
                 personas = result.personas; activeSession = result.activeSession
                 hiddenPresetCount = result.hiddenPresetCount
                 theaterLevelAvailable = result.theaterLevelAvailable
+                globalChoicesEnabled = result.choicesEnabled
+                serialProgress = result.serialProgress
                 openingsFull = newOpenings
                 // 删当前选中：选中转移到同位置下一条（或最后一条）；删光归零。
                 if (deletedIndex != null) {
@@ -277,6 +295,11 @@ fun TheaterScreen(
         input = ""
         failedText = null
         failedLineId = null
+        // 本场临时开关以全局为初值；结算与幂等键清掉重来。
+        choicesOn = start.choicesEnabled
+        settlement = null
+        pendingClientMsgId = ""
+        pendingClientMsgText = "" 
         stageLoading = false
         pendingStage = null
         session = start
@@ -333,11 +356,54 @@ fun TheaterScreen(
                     personaName = if (selectedPersonaId == -1L) newPersonaName else null,
                     personaDesc = if (selectedPersonaId == -1L) newPersonaDesc else null,
                     greetingIndex = if (scene.isCardOpening) greetingIndex else 0,
+                    choicesEnabled = globalChoicesEnabled,
                 )
             }
                 .onSuccess { enterSession(it) }
                 .onFailure { startFailed(it) }
             starting = false
+        }
+    }
+
+    /** 结算卡「进入下一幕」：直接开演下一章，身份与本场选项开关延续。 */
+    fun startNextChapter(next: TheaterSettlement) {
+        if (starting || next.nextSceneId.isBlank()) return
+        starting = true
+        startCancelled = false
+        settlement = null
+        pendingStage = TheaterStart(0, next.nextTitle, session?.level ?: "L0", "", emptyList())
+        stageLoading = true
+        lines.clear(); choices = emptyList(); statusFields = emptyList()
+        scope.launch {
+            runCatching {
+                Api.theaterStart(
+                    character.id, sceneId = next.nextSceneId,
+                    personaId = selectedPersonaId.takeIf { it > 0 },
+                    personaName = if (selectedPersonaId == -1L) newPersonaName else null,
+                    personaDesc = if (selectedPersonaId == -1L) newPersonaDesc else null,
+                    choicesEnabled = choicesOn,
+                )
+            }
+                .onSuccess { enterSession(it) }
+                .onFailure { startFailed(it) }
+            starting = false
+        }
+    }
+
+    /** 结算卡「先休息」：回选幕页并刷新幕单/进度。 */
+    fun restAfterSettlement() {
+        settlement = null
+        session = null
+        choicesOn = globalChoicesEnabled
+        scope.launch {
+            runCatching { Api.theaterScenes(character.id) }.onSuccess {
+                scenes = it.scenes; personas = it.personas
+                greetings = it.greetings; activeSession = it.activeSession
+                hiddenPresetCount = it.hiddenPresetCount
+                theaterLevelAvailable = it.theaterLevelAvailable
+                globalChoicesEnabled = it.choicesEnabled
+                serialProgress = it.serialProgress
+            }
         }
     }
 
@@ -378,9 +444,24 @@ fun TheaterScreen(
         choices = emptyList()
         val lineId = System.nanoTime()
         lines.add(TheaterLine(lineId, "user", trimmed))
+        val clientMsgId = if (pendingClientMsgText == trimmed &&
+            pendingClientMsgId.isNotBlank()
+        ) {
+            pendingClientMsgId
+        } else {
+            java.util.UUID.randomUUID().toString().also {
+                pendingClientMsgId = it
+                pendingClientMsgText = trimmed
+            }
+        }
         sending = true
         scope.launch {
-            runCatching { Api.theaterChat(character.id, s.sessionId, trimmed) }
+            runCatching {
+                Api.theaterChat(
+                    character.id, s.sessionId, trimmed,
+                    clientMsgId = clientMsgId, choicesEnabled = choicesOn,
+                )
+            }
                 .onSuccess { reply ->
                     if (reply.reply.isBlank() && reply.choices.isEmpty()) {
                         // 空回复按失败处理：选项恢复、输入保留，可重试。
@@ -396,6 +477,10 @@ fun TheaterScreen(
                             )
                         }
                         choices = reply.choices
+                        pendingClientMsgId = ""
+                        pendingClientMsgText = ""
+                        // 连载结算：本幕完成，弹结算卡（进入下一幕/先休息）。
+                        if (reply.settlement != null) settlement = reply.settlement
                         // 有新状态就刷新面板；这轮没产出状态时保留上一轮的，不闪没。
                         if (reply.status.isNotEmpty()) statusFields = reply.status
                         // 成功才清空输入，且只清刚发出去的那句。
@@ -427,7 +512,7 @@ fun TheaterScreen(
                 .onSuccess { glow ->
                     afterglow = glow.ifBlank { "这一幕落下了，余韵还在心里慢慢散。" }
                 }
-                .onFailure { showMessage(friendlyError(it, "落幕没成功，再点一次结束演出。")) }
+                .onFailure { showMessage(friendlyError(it, "落幕没成功，再点一次落幕。")) }
             ending = false
         }
     }
@@ -445,6 +530,7 @@ fun TheaterScreen(
             personas = personas,
             activeSession = activeSession,
             theaterLevelAvailable = theaterLevelAvailable,
+            serialProgress = serialProgress,
             loadingScenes = loadingScenes,
             starting = starting,
             greetingIndex = greetingIndex,
@@ -479,6 +565,8 @@ fun TheaterScreen(
                         greetings = result.greetings; activeSession = result.activeSession
                         hiddenPresetCount = result.hiddenPresetCount
                         theaterLevelAvailable = result.theaterLevelAvailable
+                        globalChoicesEnabled = result.choicesEnabled
+                        serialProgress = result.serialProgress
                         showMessage("这一幕保存好了。")
                     }.onFailure { showMessage(friendlyError(it, "保存没成功，再试一次。")) }
                 }
@@ -493,6 +581,8 @@ fun TheaterScreen(
                         greetings = result.greetings; activeSession = result.activeSession
                         hiddenPresetCount = count
                         theaterLevelAvailable = result.theaterLevelAvailable
+                        globalChoicesEnabled = result.choicesEnabled
+                        serialProgress = result.serialProgress
                         showMessage("已删除「" + scene.title + "」。")
                     }.onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
                 }
@@ -515,6 +605,11 @@ fun TheaterScreen(
             },
             lines = lines,
             choices = choices,
+            choicesOn = choicesOn,
+            onToggleChoices = { choicesOn = !choicesOn },
+            settlement = settlement,
+            onNextChapter = { settlement?.let { startNextChapter(it) } },
+            onRest = { restAfterSettlement() },
             statusFields = statusFields,
             statusExpanded = statusExpanded,
             onToggleStatus = { statusExpanded = !statusExpanded },
@@ -528,6 +623,9 @@ fun TheaterScreen(
             onLeave = {
                 if (stageLoading) startCancelled = true
                 session = null
+                settlement = null
+                // 离开恢复全局选项开关，本场临时状态丢弃。
+                choicesOn = globalChoicesEnabled
                 stageLoading = false
                 pendingStage = null
                 scope.launch {
@@ -536,6 +634,8 @@ fun TheaterScreen(
                         greetings = it.greetings; activeSession = it.activeSession
                         hiddenPresetCount = it.hiddenPresetCount
                         theaterLevelAvailable = it.theaterLevelAvailable
+                        globalChoicesEnabled = it.choicesEnabled
+                        serialProgress = it.serialProgress
                     }
                 }
                 showMessage("这一幕先留着，回来点「继续这一幕」就能续演。")
@@ -601,6 +701,11 @@ private fun TheaterStage(
     onTogglePalette: () -> Unit,
     lines: List<TheaterLine>,
     choices: List<String>,
+    choicesOn: Boolean,
+    onToggleChoices: () -> Unit,
+    settlement: TheaterSettlement?,
+    onNextChapter: () -> Unit,
+    onRest: () -> Unit,
     statusFields: List<StatusField>,
     statusExpanded: Boolean,
     onToggleStatus: () -> Unit,
@@ -623,12 +728,16 @@ private fun TheaterStage(
             character = character,
             current = current,
             palette = palette,
-            warmPaper = warmPaper,
-            onTogglePalette = onTogglePalette,
             sending = sending || stageLoading,
             ending = ending,
             onConfirmEnd = onConfirmEnd,
             onLeave = onLeave,
+        )
+        // 场景图（zip 附件）：有图才显示一条横幅。
+        PluginSceneImage(
+            pluginId = current.pluginId,
+            imagePath = current.imagePath,
+            modifier = Modifier.fillMaxWidth().height(140.dp),
         )
 
         // 状态栏面板：正则规则产出的最新状态，可折叠；没有状态就不占地方。
@@ -654,6 +763,13 @@ private fun TheaterStage(
             palette = palette,
             character = character,
             choices = choices,
+            choicesOn = choicesOn,
+            onToggleChoices = onToggleChoices,
+            warmPaper = warmPaper,
+            onTogglePalette = onTogglePalette,
+            settlement = settlement,
+            onNextChapter = onNextChapter,
+            onRest = onRest,
             input = input,
             onInputChange = onInputChange,
             sending = sending,
@@ -677,7 +793,7 @@ private fun TheaterDialogs(
 ) {
     if (confirmEnd) {
         ThemedDialog(
-            title = "结束这一幕吗？",
+            title = "落幕吗？",
             onDismiss = onDismissConfirmEnd,
             dark = true,
             content = {
@@ -749,8 +865,6 @@ private fun TheaterStageHeader(
     character: CharacterItem,
     current: TheaterStart,
     palette: TheaterPalette,
-    warmPaper: Boolean,
-    onTogglePalette: () -> Unit,
     sending: Boolean,
     ending: Boolean,
     onConfirmEnd: () -> Unit,
@@ -761,31 +875,27 @@ private fun TheaterStageHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
+            // 标题不再截断，长标题换行完整显示。
             Text(
                 "${character.name} · ${current.title.ifBlank { "小剧场" }}",
                 style = MaterialTheme.typography.titleMedium,
                 color = palette.text,
-                maxLines = 1,
             )
             Text(
                 "分寸 · ${levelLabel(current.level)}" +
+                    if (current.chapter > 0) " · 第${current.chapter}章" else "" +
                     if (current.personaName.isNotBlank()) " · 我是${current.personaName}" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.text.copy(alpha = 0.6f),
             )
         }
-        TextButton(onClick = { onTogglePalette() }) {
-            Text(
-                if (warmPaper) "深茶墨" else "暖纸",
-                color = palette.text.copy(alpha = 0.7f),
-            )
-        }
+        // 顶部只留「离开 / 落幕」：离开保留续演，落幕走确认。
         TextButton(onClick = { onLeave() }, enabled = !ending) {
-            Text("先离开", color = palette.text.copy(alpha = 0.7f))
+            Text("离开", color = palette.text.copy(alpha = 0.7f))
         }
         TextButton(onClick = { onConfirmEnd() }, enabled = !ending && !sending) {
             Text(
-                if (ending) "正在落幕…" else "结束演出",
+                if (ending) "正在落幕…" else "落幕",
                 color = Palette.Accent,
             )
         }
@@ -1053,6 +1163,13 @@ private fun TheaterStageBottom(
     palette: TheaterPalette,
     character: CharacterItem,
     choices: List<String>,
+    choicesOn: Boolean,
+    onToggleChoices: () -> Unit,
+    warmPaper: Boolean,
+    onTogglePalette: () -> Unit,
+    settlement: TheaterSettlement?,
+    onNextChapter: () -> Unit,
+    onRest: () -> Unit,
     input: String,
     onInputChange: (String) -> Unit,
     sending: Boolean,
@@ -1074,8 +1191,25 @@ private fun TheaterStageBottom(
             modifier = Modifier.padding(bottom = 10.dp),
         )
         TheaterFailedRetry(palette, failedText, sending, ending, onRetry)
-        TheaterChoices(palette, choices, sending, ending, onSend)
-        TheaterInputRow(palette, input, onInputChange, sending, ending, onSend)
+        if (settlement != null) {
+            TheaterSettlementCard(
+                settlement = settlement,
+                textColor = palette.text,
+                cardColor = palette.card,
+                onNextChapter = onNextChapter,
+                onRest = onRest,
+            )
+        } else {
+            // 选项关时收起选项区，底部「选项」按钮保留可再打开。
+            if (choicesOn) TheaterChoices(palette, choices, sending, ending, onSend)
+            TheaterInputRow(
+                palette, input, onInputChange, sending, ending, onSend,
+                choicesOn = choicesOn,
+                onToggleChoices = onToggleChoices,
+                warmPaper = warmPaper,
+                onTogglePalette = onTogglePalette,
+            )
+        }
     }
 }
 
@@ -1150,7 +1284,32 @@ private fun TheaterInputRow(
     sending: Boolean,
     ending: Boolean,
     onSend: (String) -> Unit,
+    choicesOn: Boolean = true,
+    onToggleChoices: () -> Unit = {},
+    warmPaper: Boolean = false,
+    onTogglePalette: () -> Unit = {},
 ) {
+    // 输入框左侧小按钮区：「选项」本场临时开关 + 「暖纸/深茶墨」。
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TheaterSmallButton(
+            label = if (choicesOn) "选项 · 开" else "选项 · 关",
+            active = choicesOn,
+            textColor = palette.text,
+            cardColor = palette.card,
+            onClick = onToggleChoices,
+        )
+        TheaterSmallButton(
+            label = if (warmPaper) "深茶墨" else "暖纸",
+            active = warmPaper,
+            textColor = palette.text,
+            cardColor = palette.card,
+            onClick = onTogglePalette,
+        )
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             value = input,

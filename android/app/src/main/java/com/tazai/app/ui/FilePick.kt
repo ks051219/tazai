@@ -39,6 +39,15 @@ val DOCUMENT_PICKER_MIME_TYPES: Array<String> = arrayOf(
     "image/webp",
 )
 
+/** 插件包：JSON 或 zip 容器（0.1.9），具体 MIME 优先、通配兜底。 */
+val PLUGIN_PICKER_MIME_TYPES: Array<String> = arrayOf(
+    "application/json",
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/octet-stream",
+    "text/plain",
+)
+
 /** 头像只选图片，避免把 JSON 等无关文件混进图片选择器。 */
 val IMAGE_PICKER_MIME_TYPES: Array<String> = arrayOf("image/*")
 

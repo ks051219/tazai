@@ -1376,14 +1376,19 @@ mod integration_tests {
             .to_string();
         let empty = json!({"choices":[{"message":{"content":""}}]}).to_string();
         let malformed = json!({"foo": 1}).to_string();
+        // 0.1.9 自动重试：空回复/5xx 会隔 1.2 秒重试一次，队列按重试后排。
         let (port, captured) = mock_model_server(vec![
             (200, ok_chat),          // 日常聊天成功
             (200, ok_theater),       // 剧场成功（状态更新）
             (200, empty.clone()),    // 日常空回复
-            (200, malformed),        // 日常解析失败
-            (500, json!({"error":{"message":"boom"}}).to_string()), // 日常非 2xx
+            (200, empty.clone()),    // 空回复自动重试仍空
+            (200, malformed),        // 日常解析失败（不重试）
+            (500, json!({"error":{"message":"boom"}}).to_string()), // 日常 5xx
+            (500, json!({"error":{"message":"boom"}}).to_string()), // 5xx 自动重试仍失败
             (200, empty.clone()),    // 主动空回复
-            (200, empty),            // 日记空回复
+            (200, empty.clone()),    // 主动空回复自动重试
+            (200, empty.clone()),    // 日记空回复
+            (200, empty),            // 日记空回复自动重试
         ]);
         let _ = http(
             "PUT",
@@ -1440,7 +1445,7 @@ mod integration_tests {
             Some(&json!({"text":"继续"})),
         );
         assert_eq!(status, 502, "{v}");
-        assert_eq!(v["error"]["code"], "model_error");
+        assert_eq!(v["error"]["code"], "model_service_error");
         assert!(v["error"]["message"].as_str().unwrap().contains("500"));
         // 不落空助手消息
         let (_, msgs_after) = http("GET", &format!("/characters/{mid}/messages?kind=daily"), None);
@@ -1482,7 +1487,7 @@ mod integration_tests {
                          "base_url":"https://api.deepseek.com"})),
         );
         let captured = captured.lock().unwrap().clone();
-        assert_eq!(captured.len(), 7);
+        assert_eq!(captured.len(), 11);
         let daily_prompt = &captured[0];
         assert!(daily_prompt.contains("金币"), "日常注入 L0 状态字段");
         assert!(!daily_prompt.contains("L2秘密值"), "日常不注入 L2 状态字段");
@@ -3581,5 +3586,163 @@ mod integration_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn v019_serial_idempotent_choices_backup() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let (_, v) = http("POST", "/characters", Some(&json!({
+            "name": "连载测试员", "age": 28, "summary": "测试", "description": "测试",
+            "relationship": "朋友"
+        })));
+        let cid = v["id"].as_i64().unwrap();
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+        let package = json!({
+            "format": "tazai-plugin", "format_version": 1,
+            "id": "com.example.serial", "name": "连载示例", "version": "1.1.0",
+            "author": "示例", "description": "连载测试",
+            "contents": {"scenes": [
+                {"id": "ch1", "title": "第一章·信", "level": "L0", "chapter": 1,
+                 "goal": "决定什么时候去花坛", "end_condition": "你们决定今晚去还是明早去",
+                 "flags": [{"id": "go_morning", "label": "决定明早去花坛"}],
+                 "image": "assets/cover.png",
+                 "scene_prompt": "目标：决定去花坛的时间。阻碍：雨还没停。转折：信里有约定。"},
+                {"id": "ch2", "title": "第二章·钥匙", "level": "L0", "chapter": 2,
+                 "goal": "找到黄铜钥匙", "end_condition": "TA把钥匙攥进手心",
+                 "ending": "钥匙结局",
+                 "scene_prompt": "目标：找钥匙。阻碍：天台锁着。转折：钥匙在花坛。"}
+            ]}
+        });
+        let attachments = json!([{"path": "assets/cover.png", "data_base64": png_b64}]);
+        // 预览显示附件数；路径穿越附件整份拒绝
+        let (status, v) = http("POST", "/plugins/preview",
+            Some(&json!({"package": package, "attachments": attachments})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["attachment_count"], 1);
+        let (status, _) = http("POST", "/plugins/preview", Some(&json!({
+            "package": package,
+            "attachments": [{"path": "../evil.png", "data_base64": png_b64}]
+        })));
+        assert_eq!(status, 400);
+        let (status, v) = http("POST", "/plugins/install",
+            Some(&json!({"package": package, "attachments": attachments})));
+        assert_eq!(status, 201, "{v}");
+        assert_eq!(v["attachment_count"], 1);
+        let (status, v) = http("GET",
+            "/plugins/com.example.serial/attachment?path=assets/cover.png", None);
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["mime"], "image/png");
+
+        // 选幕：第二章锁定、第一章带场景图与章节
+        let (_, v) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
+        let scenes = v["scenes"].as_array().unwrap();
+        let ch1 = scenes.iter().find(|sc| sc["id"] == "plugin:com.example.serial:ch1").unwrap();
+        let ch2 = scenes.iter().find(|sc| sc["id"] == "plugin:com.example.serial:ch2").unwrap();
+        assert_eq!(ch1["locked"], false, "{ch1}");
+        assert_eq!(ch1["image_path"], "assets/cover.png");
+        assert_eq!(ch2["locked"], true, "{ch2}");
+        assert!(ch2["lock_reason"].as_str().unwrap().contains("第一章"));
+
+        // 假模型：日常回复、开场、完成标记回复 + 后台任务的备用回复
+        let ok = |content: &str| json!({"choices":[{"message":{"content": content}}]}).to_string();
+        let opening = ok("{\"reply\":\"（她捏着信封）「花坛里埋着一样东西。」\",\"choices\":[\"现在就去\",\"明早再去\",\"先看信\"]}");
+        let done = ok("{\"reply\":\"（楼道灯灭了）「好，明早去。」\\n【本幕完成】\\n【关键选择】决定明早去花坛\\n【旗标】go_morning\",\"choices\":[\"回家吧\",\"再站会儿\",\"抱抱她\"]}");
+        let (port, _captured) = mock_model_server(vec![
+            (200, ok("日常回复")), (200, opening.clone()), (200, done), (200, opening),
+            (200, ok("{}")), (200, ok("{}")), (200, ok("{}")), (200, ok("{}")),
+        ]);
+        let _ = http("PUT", "/settings", Some(&json!({
+            "base_url": format!("http://127.0.0.1:{port}"), "api_key": "sk-mock"
+        })));
+
+        // 日常幂等：同键重发回已有回复，不重复落消息
+        let body = json!({"text": "在吗", "client_msg_id": "11111111-2222-3333-4444-555555555555"});
+        let (status, v1) = http("POST", &format!("/characters/{cid}/chat"), Some(&body));
+        assert_eq!(status, 200, "{v1}");
+        let (status, v2) = http("POST", &format!("/characters/{cid}/chat"), Some(&body));
+        assert_eq!(status, 200, "{v2}");
+        assert_eq!(v2["reply"], v1["reply"]);
+        assert_eq!(v2["idempotent_replay"], true);
+        let (_, msgs) = http("GET", &format!("/characters/{cid}/messages?kind=daily"), None);
+        assert_eq!(msgs.as_array().unwrap().iter()
+            .filter(|m| m["content"] == "在吗").count(), 1);
+
+        // 跳章开演被后端拦
+        let (status, v) = http("POST", &format!("/characters/{cid}/theater/start"),
+            Some(&json!({"scene_id": "plugin:com.example.serial:ch2"})));
+        assert_eq!(status, 403, "{v}");
+        assert_eq!(v["error"]["code"], "serial_locked");
+
+        // 开演第一章，续演恢复上轮选项
+        let (status, v) = http("POST", &format!("/characters/{cid}/theater/start"),
+            Some(&json!({"scene_id": "plugin:com.example.serial:ch1"})));
+        assert_eq!(status, 200, "{v}");
+        let session_id = v["session_id"].as_i64().unwrap();
+        assert_eq!(v["choices"], json!(["现在就去", "明早再去", "先看信"]));
+        let (status, v) = http("POST", &format!("/characters/{cid}/theater/resume"),
+            Some(&json!({"session_id": session_id})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["choices"], json!(["现在就去", "明早再去", "先看信"]));
+
+        // 完成标记 -> 结算（关键选择/旗标/下一章解锁），标记不进正文
+        let chat_body = json!({
+            "session_id": session_id, "text": "明早去吧",
+            "client_msg_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        });
+        let (status, v) = http("POST", &format!("/characters/{cid}/theater/chat"),
+            Some(&chat_body));
+        assert_eq!(status, 200, "{v}");
+        assert!(!v["reply"].as_str().unwrap().contains("本幕完成"), "{v}");
+        assert_eq!(v["settlement"]["completed"], true);
+        assert_eq!(v["settlement"]["key_choice"], "决定明早去花坛");
+        assert_eq!(v["settlement"]["next_scene_id"], "plugin:com.example.serial:ch2");
+        // 幂等重发回同一结算
+        let (status, v) = http("POST", &format!("/characters/{cid}/theater/chat"),
+            Some(&chat_body));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["settlement"]["completed"], true);
+
+        // 选幕进度可见、第二章解锁
+        let (_, v) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
+        let ch2 = v["scenes"].as_array().unwrap().iter()
+            .find(|sc| sc["id"] == "plugin:com.example.serial:ch2").unwrap().clone();
+        assert_eq!(ch2["locked"], false, "{ch2}");
+        assert_eq!(v["serial_progress"][0]["completed"][0]["key_choice"], "决定明早去花坛");
+        assert_eq!(v["serial_progress"][0]["flags"][0]["label"], "决定明早去花坛");
+
+        // 备份带进度与附件；旧备份（无新字段）容错导入
+        let (_, backup) = http("GET", "/backup/export", None);
+        let ch = backup["characters"].as_array().unwrap().iter()
+            .find(|c| c["name"] == "连载测试员").unwrap();
+        assert_eq!(ch["serial_progress"][0]["scene_id"], "ch1");
+        let plugin = backup["plugins"].as_array().unwrap().iter()
+            .find(|p| p["package"]["id"] == "com.example.serial").unwrap();
+        assert_eq!(plugin["attachments"].as_array().unwrap().len(), 1);
+
+        // 手动落幕不算完成不解锁（第二位角色）
+        let (_, v) = http("POST", "/characters", Some(&json!({
+            "name": "落幕测试员", "age": 28, "summary": "测试", "description": "测试",
+            "relationship": "朋友"
+        })));
+        let cid2 = v["id"].as_i64().unwrap();
+        let (status, v) = http("POST", &format!("/characters/{cid2}/theater/start"),
+            Some(&json!({"scene_id": "plugin:com.example.serial:ch1"})));
+        assert_eq!(status, 200, "{v}");
+        let sid2 = v["session_id"].as_i64().unwrap();
+        let (status, _) = http("POST", &format!("/characters/{cid2}/theater/end"),
+            Some(&json!({"session_id": sid2, "carry_to_daily": false})));
+        assert_eq!(status, 200);
+        let (_, v) = http("GET", &format!("/characters/{cid2}/theater/scenes"), None);
+        let ch2 = v["scenes"].as_array().unwrap().iter()
+            .find(|sc| sc["id"] == "plugin:com.example.serial:ch2").unwrap().clone();
+        assert_eq!(ch2["locked"], true, "手动落幕不解锁：{ch2}");
+
+        // 清理
+        let _ = http("PUT", "/settings", Some(&json!({
+            "api_key": "", "base_url": "https://api.deepseek.com"
+        })));
+        let _ = http("DELETE", "/plugins/com.example.serial", None);
+        let _ = http("DELETE", &format!("/characters/{cid}"), None);
+        let _ = http("DELETE", &format!("/characters/{cid2}"), None);
     }
 }

@@ -631,6 +631,15 @@ CREATE TABLE IF NOT EXISTS theater_sessions (
     persona_desc TEXT NOT NULL DEFAULT '',
     summary TEXT NOT NULL DEFAULT '',
     summary_upto_id INTEGER NOT NULL DEFAULT 0,
+    scene_id TEXT NOT NULL DEFAULT '',
+    plugin_id TEXT NOT NULL DEFAULT '',
+    chapter INTEGER NOT NULL DEFAULT 0,
+    goal TEXT NOT NULL DEFAULT '',
+    end_condition TEXT NOT NULL DEFAULT '',
+    flags_json TEXT NOT NULL DEFAULT '[]',
+    completed INTEGER NOT NULL DEFAULT 0,
+    settlement_json TEXT NOT NULL DEFAULT '',
+    image_path TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     ended_at TEXT
 );
@@ -663,6 +672,8 @@ CREATE TABLE IF NOT EXISTS messages (
     status_json TEXT,
     quote_content TEXT NOT NULL DEFAULT '',
     quote_role TEXT NOT NULL DEFAULT '',
+    choices_json TEXT NOT NULL DEFAULT '',
+    client_msg_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS diaries (
@@ -793,6 +804,28 @@ CREATE TABLE IF NOT EXISTS plugin_character_enabled (
     enabled INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (plugin_id, character_id)
 );
+CREATE TABLE IF NOT EXISTS plugin_attachments (
+    plugin_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    mime TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    data BLOB NOT NULL,
+    PRIMARY KEY (plugin_id, path)
+);
+CREATE TABLE IF NOT EXISTS serial_progress (
+    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    plugin_id TEXT NOT NULL,
+    scene_id TEXT NOT NULL,
+    chapter INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    completed INTEGER NOT NULL DEFAULT 0,
+    key_choice TEXT NOT NULL DEFAULT '',
+    ending TEXT NOT NULL DEFAULT '',
+    flags_json TEXT NOT NULL DEFAULT '[]',
+    completed_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (character_id, plugin_id, scene_id)
+);
+CREATE INDEX IF NOT EXISTS idx_serial_progress_char ON serial_progress(character_id, plugin_id, chapter);
 ";
 
 /// 建表并写入设置默认值（已存在的不覆盖）。迁移成败都进运行日志。
@@ -1065,6 +1098,29 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);",
     )
     .map_err(|e| e.to_string())?;
+    // 0.1.9：选项落库/发送幂等键/连载会话字段，只加法补列；
+    // 附件与连载进度新表 SCHEMA 已补建，旧库再显式建一次。
+    for (table, column, ddl) in [
+        ("messages", "choices_json", "ALTER TABLE messages ADD COLUMN choices_json TEXT NOT NULL DEFAULT ''"),
+        ("messages", "client_msg_id", "ALTER TABLE messages ADD COLUMN client_msg_id TEXT NOT NULL DEFAULT ''"),
+        ("theater_sessions", "scene_id", "ALTER TABLE theater_sessions ADD COLUMN scene_id TEXT NOT NULL DEFAULT ''"),
+        ("theater_sessions", "plugin_id", "ALTER TABLE theater_sessions ADD COLUMN plugin_id TEXT NOT NULL DEFAULT ''"),
+        ("theater_sessions", "chapter", "ALTER TABLE theater_sessions ADD COLUMN chapter INTEGER NOT NULL DEFAULT 0"),
+        ("theater_sessions", "goal", "ALTER TABLE theater_sessions ADD COLUMN goal TEXT NOT NULL DEFAULT ''"),
+        ("theater_sessions", "end_condition", "ALTER TABLE theater_sessions ADD COLUMN end_condition TEXT NOT NULL DEFAULT ''"),
+        ("theater_sessions", "flags_json", "ALTER TABLE theater_sessions ADD COLUMN flags_json TEXT NOT NULL DEFAULT '[]'"),
+        ("theater_sessions", "completed", "ALTER TABLE theater_sessions ADD COLUMN completed INTEGER NOT NULL DEFAULT 0"),
+        ("theater_sessions", "settlement_json", "ALTER TABLE theater_sessions ADD COLUMN settlement_json TEXT NOT NULL DEFAULT ''"),
+        ("theater_sessions", "image_path", "ALTER TABLE theater_sessions ADD COLUMN image_path TEXT NOT NULL DEFAULT ''"),
+    ] {
+        ensure_column(&conn, table, column, ddl)?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS plugin_attachments (plugin_id TEXT NOT NULL, path TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL, PRIMARY KEY (plugin_id, path));\
+         CREATE TABLE IF NOT EXISTS serial_progress (character_id INTEGER NOT NULL, plugin_id TEXT NOT NULL, scene_id TEXT NOT NULL, chapter INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', completed INTEGER NOT NULL DEFAULT 0, key_choice TEXT NOT NULL DEFAULT '', ending TEXT NOT NULL DEFAULT '', flags_json TEXT NOT NULL DEFAULT '[]', completed_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (character_id, plugin_id, scene_id));\
+         CREATE INDEX IF NOT EXISTS idx_serial_progress_char ON serial_progress(character_id, plugin_id, chapter);\
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(character_id, kind, client_msg_id) WHERE client_msg_id<>'';",
+    ).map_err(|e| e.to_string())?;
     // 启发式标记只在 msg_type 列刚补上的那一次跑（更老的库没有开场白标记）；
     // 之后每次启动都跑会把正常的第一条长回复误迁走。
     if msg_type_added {

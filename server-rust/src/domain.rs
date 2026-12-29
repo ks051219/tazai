@@ -1925,7 +1925,7 @@ fn is_generic_choice(choice: &str) -> bool {
     let c = choice
         .trim()
         .trim_matches(['「', '」', '（', '）', '(', ')', '。', '！', '？', '…', ' ']);
-    c.chars().count() < 4 || GENERIC_THEATER_CHOICES.contains(&c)
+    c.chars().count() < 2 || GENERIC_THEATER_CHOICES.contains(&c)
 }
 
 /// 从正文里摘一句最有剧情信息量的话（优先她刚说的台词，其次最后一句），
@@ -1983,12 +1983,14 @@ pub fn normalize_theater_choice(choice: &str) -> String {
     truncate_chars(s.trim(), 14)
 }
 
-/// 选项是否复述了正文：与正文共享连续 8 字即判复述。
+/// 选项是否复述了正文（0.1.9 放宽）：与正文共享连续 11 字、或整句
+/// （>=8 字）被原样抄进选项才判复述；短选项回扣几个词不误杀。
 fn choice_repeats_reply(choice: &str, reply: &str) -> bool {
     let c: Vec<char> = choice.chars().filter(|x| !x.is_whitespace()).collect();
     if c.len() < 8 { return false; }
     let r: String = reply.chars().filter(|x| !x.is_whitespace()).collect();
-    c.windows(8).any(|w| r.contains(&w.iter().collect::<String>()))
+    if r.contains(&c.iter().collect::<String>()) { return true; }
+    c.len() >= 11 && c.windows(11).any(|w| r.contains(&w.iter().collect::<String>()))
 }
 
 /// 兜底短选项：模型没给可用选项时才用。按正文内容散列轮换，
@@ -2000,10 +2002,31 @@ pub fn contextual_theater_choices(reply: &str) -> Vec<String> {
         "好，那就这么定了", "我可没那么好哄", "这句我记下了"];
     const ACT: &[&str] = &["（靠近一步）", "（把东西递过去）", "（停下脚步）",
         "（伸手拦住）", "（跟上步子）", "（低头笑了一下）"];
-    let mut h: u64 = 1469598103934665603;
-    for b in reply.bytes() { h = (h ^ b as u64).wrapping_mul(1099511628211); }
-    let i = (h % 6) as usize;
-    vec![ASK[i].into(), SAY[(i + 2) % 6].into(), ACT[(i + 4) % 6].into()]
+    // 三槽独立散列（0.1.9）：每槽用不同种子再散列一遍，6x6x6=216 组，
+    // 不再三槽被同一个下标绑死、轮来轮去就那几组。
+    let slot = |seed: u8| -> usize {
+        let mut h: u64 = 1469598103934665603 ^ (seed as u64).wrapping_mul(0x9e3779b97f4a7c15);
+        for b in reply.bytes() { h = (h ^ b as u64).wrapping_mul(1099511628211); }
+        h ^= h >> 29;
+        (h % 6) as usize
+    };
+    let ask = {
+        // 正文摘句嵌进追问槽：回扣她刚说的那句，兜底也贴剧情。
+        let (snippet, _is_quote) = theater_snippet(reply);
+        let core: String = snippet.chars()
+            .filter(|c| !matches!(c, '「' | '」' | '（' | '）' | '。' | '！' | '？' | '…' | '，' | '、'))
+            .take(6).collect();
+        if core.chars().count() >= 3 {
+            match slot(7) % 3 {
+                0 => format!("「{core}」是什么意思？"),
+                1 => format!("你说「{core}」，当真？"),
+                _ => format!("「{core}」——然后呢？"),
+            }
+        } else {
+            ASK[slot(1)].to_string()
+        }
+    };
+    vec![ask, SAY[slot(2)].into(), ACT[slot(3)].into()]
 }
 
 /// 修复 JSON 字符串里的字面换行/制表符（模型常把多段正文直接写进
@@ -2032,24 +2055,53 @@ fn repair_json_control_chars(text: &str) -> String {
     out
 }
 
-/// 选项清洗：归一短句、去空去重、丢通用与复述正文的，不足用兜底补齐恰好 3 个。
-pub fn sanitize_theater_choices(choices: Vec<String>, reply: &str) -> Vec<String> {
+/// 选项清洗（只留模型给的可用项，不补兜底）：归一短句、去空去重、
+/// 丢通用与复述正文的。0.1.9 放宽到 >=2 字，短而具体的选项不再误杀。
+pub fn sanitize_theater_choices_keep(choices: Vec<String>, reply: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in choices {
         let c = normalize_theater_choice(&c);
-        if c.chars().count() < 3 || is_generic_choice(&c)
+        if c.chars().count() < 2 || is_generic_choice(&c)
             || choice_repeats_reply(&c, reply) || out.contains(&c) {
             continue;
         }
         out.push(c);
         if out.len() >= 3 { break; }
     }
+    out
+}
+
+/// 选项清洗：可用项不足时用贴剧情的兜底补齐恰好 3 个。
+pub fn sanitize_theater_choices(choices: Vec<String>, reply: &str) -> Vec<String> {
+    let mut out = sanitize_theater_choices_keep(choices, reply);
     for fallback in contextual_theater_choices(reply) {
         if out.len() >= 3 { break; }
         if !out.contains(&fallback) { out.push(fallback); }
     }
     out.truncate(3);
     out
+}
+
+/// 选项解析来源（0.1.9 日志/补生成判定）：模型 JSON / 【选择】段 /
+/// 正文尾部编号 / 没解析到走兜底。只记来源与计数，不记内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChoiceSource { Model, Section, Trailing, Fallback }
+impl ChoiceSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ChoiceSource::Model => "model",
+            ChoiceSource::Section => "section",
+            ChoiceSource::Trailing => "trailing",
+            ChoiceSource::Fallback => "fallback",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChoiceParseInfo {
+    pub source: ChoiceSource,
+    pub raw_count: usize,
+    pub kept_count: usize,
 }
 
 /// 纯文本尾部选项行解析：模型没按 JSON 输出、而是在正文后列
@@ -2103,6 +2155,13 @@ fn extract_trailing_choices(text: &str) -> (String, Vec<String>) {
 /// JSON 能解析但 reply 缺失/为空时返回空正文（调用方按 model_empty
 /// 处理，绝不把 JSON 原文当台词落库）。
 pub fn parse_theater_reply(text: &str) -> (String, Vec<String>) {
+    let (reply, choices, _) = parse_theater_reply_detailed(text);
+    (reply, choices)
+}
+
+/// 同 parse_theater_reply，另回解析来源与计数（0.1.9）：调用方据此记
+/// 日志，并在 kept_count==0（没解析到模型选项）时用后台模型补生成。
+pub fn parse_theater_reply_detailed(text: &str) -> (String, Vec<String>, ChoiceParseInfo) {
     if let Some(json_text) = extract_json_text(text) {
         if let Ok(v) = serde_json::from_str::<Value>(&repair_json_control_chars(&json_text)) {
             let has_reply = ["reply", "content", "text"]
@@ -2120,7 +2179,8 @@ pub fn parse_theater_reply(text: &str) -> (String, Vec<String>) {
                     .trim()
                     .to_string();
                 if reply.is_empty() {
-                    return (String::new(), contextual_theater_choices(""));
+                    return (String::new(), contextual_theater_choices(""),
+                        ChoiceParseInfo { source: ChoiceSource::Fallback, raw_count: 0, kept_count: 0 });
                 }
                 let raw_choices: Vec<String> = ["choices", "options", "选项"]
                     .iter()
@@ -2141,30 +2201,123 @@ pub fn parse_theater_reply(text: &str) -> (String, Vec<String>) {
                     .unwrap_or_default();
                 // 【选择】段选项优先于 JSON choices（卡自带格式）。
                 let section_choices = extract_section_choices(&reply);
-                let raw_choices = if section_choices.len() >= 2 {
-                    section_choices
-                } else { raw_choices };
+                let (raw_choices, source) = if section_choices.len() >= 2 {
+                    (section_choices, ChoiceSource::Section)
+                } else { (raw_choices, ChoiceSource::Model) };
                 let clean_reply = strip_status_sections_impl(&reply, &[], false).0;
                 let clean_reply = if clean_reply.trim().is_empty() { reply.clone() } else { clean_reply };
-                return (clean_reply.clone(), sanitize_theater_choices(raw_choices, &clean_reply));
+                let raw_count = raw_choices.len();
+                let kept = sanitize_theater_choices_keep(raw_choices, &clean_reply);
+                let kept_count = kept.len();
+                let source = if kept_count == 0 { ChoiceSource::Fallback } else { source };
+                let choices = sanitize_theater_choices(kept, &clean_reply);
+                return (clean_reply, choices,
+                    ChoiceParseInfo { source, raw_count, kept_count });
             }
         }
     }
     let section_choices = extract_section_choices(text);
     if section_choices.len() >= 2 {
         let reply = strip_status_sections_impl(text.trim(), &[], false).0;
-        let choices = sanitize_theater_choices(section_choices, &reply);
-        return (reply, choices);
+        let raw_count = section_choices.len();
+        let kept = sanitize_theater_choices_keep(section_choices, &reply);
+        let kept_count = kept.len();
+        let choices = sanitize_theater_choices(kept, &reply);
+        return (reply, choices, ChoiceParseInfo {
+            source: if kept_count == 0 { ChoiceSource::Fallback } else { ChoiceSource::Section },
+            raw_count, kept_count,
+        });
     }
-    let (reply, choices) = extract_trailing_choices(text.trim());
-    let choices = sanitize_theater_choices(choices, &reply);
-    (reply, choices)
+    let (reply, trailing) = extract_trailing_choices(text.trim());
+    let raw_count = trailing.len();
+    let kept = sanitize_theater_choices_keep(trailing, &reply);
+    let kept_count = kept.len();
+    let source = if kept_count == 0 {
+        ChoiceSource::Fallback
+    } else {
+        ChoiceSource::Trailing
+    };
+    let choices = sanitize_theater_choices(kept, &reply);
+    (reply, choices, ChoiceParseInfo { source, raw_count, kept_count })
+}
+
+/// 解析后台补生成的选项（0.1.9）：认 JSON 数组、{choices:[...]} 与
+/// 纯文本逐行/编号列表；清洗口径与模型选项一致，只留可用项。
+pub fn parse_supplement_choices(raw: &str, reply: &str) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    // 先认裸 JSON 数组（extract_json_text 只抽对象）。
+    let trimmed = raw.trim().trim_start_matches("```json").trim_start_matches("```")
+        .trim_end_matches("```").trim();
+    let json_candidate = if trimmed.starts_with('[') {
+        Some(trimmed.to_string())
+    } else {
+        extract_json_text(raw)
+    };
+    if let Some(json_text) = json_candidate {
+        if let Ok(v) = serde_json::from_str::<Value>(&repair_json_control_chars(&json_text)) {
+            let arr = v.as_array().cloned()
+                .or_else(|| ["choices", "options", "选项"].iter()
+                    .find_map(|k| v.get(k)).and_then(|c| c.as_array()).cloned());
+            if let Some(arr) = arr {
+                items = arr.iter().map(value_to_text).collect();
+            }
+        }
+    }
+    if items.is_empty() {
+        items = raw.lines()
+            .map(|l| l.trim().trim_start_matches(['-', '·', ' '])
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .trim_start_matches(['.', '、', ')', '：', ':', ' ']).trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+    }
+    sanitize_theater_choices_keep(items, reply)
+}
+
+// ---------- 连载规则层：完成标记（0.1.9） ----------
+
+/// 模型在 reply 末尾输出的连载标记：【本幕完成】/【关键选择】一句话/
+/// 【旗标】flag_id。解析后从展示正文剥掉；是否真完成由后端结合
+/// 本幕结束条件判定（普通幕/自建幕不认标记）。
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct SerialMarkers {
+    pub completed: bool,
+    pub key_choice: String,
+    pub flag_ids: Vec<String>,
+}
+
+pub fn parse_serial_markers(reply: &str) -> (String, SerialMarkers) {
+    let mut markers = SerialMarkers::default();
+    let mut kept: Vec<&str> = Vec::new();
+    for line in reply.lines() {
+        let t = line.trim();
+        if t == "【本幕完成】" || t == "[本幕完成]" {
+            markers.completed = true;
+        } else if let Some(rest) = t.strip_prefix("【关键选择】").or_else(|| t.strip_prefix("[关键选择]")) {
+            let v = rest.trim().trim_matches(['：', ':', ' ']);
+            if !v.is_empty() { markers.key_choice = truncate_chars(v, 80); }
+        } else if let Some(rest) = t.strip_prefix("【旗标】").or_else(|| t.strip_prefix("[旗标]")) {
+            let v = rest.trim().trim_matches(['：', ':', ' ']);
+            // 只认 slug 形旗标 id，怪值忽略不落库。
+            if !v.is_empty() && v.chars().count() <= 64
+                && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                && !markers.flag_ids.iter().any(|f| f == v) {
+                markers.flag_ids.push(v.to_string());
+            }
+        } else {
+            kept.push(line);
+        }
+    }
+    (kept.join("\n").trim().to_string(), markers)
 }
 
 // ---------- 模型失败分类（0.0.6 兜底契约） ----------
 
-/// 模型失败：(error code, 中文可重试信息)。code 只用
-/// model_timeout / model_error / model_empty 三种，前端可据此提示重试。
+/// 模型失败：(error code, 中文可重试信息)。0.1.9 按原因细分 code，
+/// 前端与日志都能分清限流/服务故障/网络地址/密钥/超时/空回复：
+/// model_rate_limited / model_service_error / model_network /
+/// model_auth / model_bad_request / model_timeout / model_empty /
+/// model_error（格式不对等其余）。
 pub type ModelFailure = (&'static str, String);
 
 pub fn model_timeout_failure() -> ModelFailure {
@@ -2196,7 +2349,40 @@ pub fn model_empty_failure() -> ModelFailure {
     )
 }
 
-/// 上游非 2xx：统一 model_error，带状态码与上游 message（截断，不透传长报文）。
+/// 连不上模型服务（网络/地址）：可自动重试一次。
+pub fn model_network_failure(detail: &str) -> ModelFailure {
+    let detail = truncate_chars(detail.trim(), 120);
+    ("model_network", format!(
+        "连不上模型服务，这次没有发成功。请检查网络和接口地址后再试。{}",
+        if detail.is_empty() { String::new() } else { format!("（{detail}）") }
+    ))
+}
+
+/// 接口地址本身不合法（builder 错误）：重试也没用，不自动重试。
+pub fn model_bad_address_failure() -> ModelFailure {
+    ("model_bad_request",
+     "接口地址不合法，这次没有发成功。请到模型设置里检查接口地址。".to_string())
+}
+
+/// 是否值得隔 1-2 秒自动重试一次（0.1.9）：限流/服务故障/连不上/
+/// 空回复重试；超时（已等满）、密钥与请求错误（401/403/400）不重试。
+pub fn model_failure_retryable(code: &str) -> bool {
+    matches!(code,
+        "model_rate_limited" | "model_service_error" | "model_network" | "model_empty")
+}
+
+/// 自动重试间隔（毫秒）：第 1 次重试等 1.2 秒，后台退避另算。
+pub fn model_retry_delay_ms() -> u64 { 1200 }
+
+/// 后台任务失败退避（秒）：连续失败 30→60→120→240→300 封顶。
+pub fn background_backoff_secs(fail_streak: u64) -> u64 {
+    let shift = fail_streak.saturating_sub(1).min(4);
+    (30u64 << shift).min(300)
+}
+
+/// 上游非 2xx：按状态码分类并给中文原因（带状态码与上游 message
+/// 截断，不透传长报文）：429 限流、401/403 密钥、400 请求/模型名、
+/// 404 地址或模型名、5xx 服务故障。
 pub fn classify_model_http_failure(status: u16, payload: Option<&Value>) -> ModelFailure {
     let detail = payload
         .and_then(|p| {
@@ -2206,10 +2392,24 @@ pub fn classify_model_http_failure(status: u16, payload: Option<&Value>) -> Mode
         })
         .unwrap_or_default();
     let detail = truncate_chars(detail.trim(), 160);
-    if detail.is_empty() {
-        model_error_failure(&format!("上游状态 {status}"))
+    let tail = if detail.is_empty() {
+        format!("（上游状态 {status}）")
     } else {
-        model_error_failure(&format!("上游状态 {status}：{detail}"))
+        format!("（上游状态 {status}：{detail}）")
+    };
+    match status {
+        429 => ("model_rate_limited", format!(
+            "请求太频繁，被模型服务限流了，这次没有发成功。等一会儿再点重试吧。{tail}")),
+        401 | 403 => ("model_auth", format!(
+            "密钥不对或没有权限，这次没有发成功。请到模型设置里检查 API Key。{tail}")),
+        400 => ("model_bad_request", format!(
+            "模型服务拒绝了这次请求（可能是模型名或参数不对），这次没有发成功。请检查模型设置。{tail}")),
+        404 => ("model_bad_request", format!(
+            "接口地址或模型名不对，模型服务找不到这个地址，这次没有发成功。请检查接口地址和模型名。{tail}")),
+        500..=599 => ("model_service_error", format!(
+            "模型服务暂时故障，这次没有发成功。稍等一下再点重试吧。{tail}")),
+        _ => model_error_failure(&format!("上游状态 {status}{}",
+            if detail.is_empty() { String::new() } else { format!("：{detail}") })),
     }
 }
 
@@ -4066,7 +4266,9 @@ mod tests {
         assert!(reply.contains("别淋湿了"));
         assert_eq!(choices.len(), 3);
         assert!(!choices.iter().any(|c| c == "抱抱她" || c == "继续说下去"));
-        assert!(choices.iter().all(|c| c.chars().count() <= 14 && !c.contains("别淋湿了")), "{choices:?}");
+        assert!(choices.iter().all(|c| c.chars().count() <= 14), "{choices:?}");
+        // 兜底追问槽回扣正文摘句（0.1.9），但不把台词整句抄成选项
+        assert!(choices.iter().any(|c| c.contains("别淋湿")), "{choices:?}");
         // 模型给的具体选项原样保留（options 别名 + 对象形选项也认）
         let (_, choices) = parse_theater_reply(
             "{\"reply\":\"她笑了。\",\"options\":[{\"text\":\"（接过她手里的伞）「一起走，我送你到巷口。」\"},{\"text\":\"「这把伞我认得，是你去年落我家的那把。」\"},{\"text\":\"（把伞推回去）「你先走，我等雨停了再说。」\"}]}",
@@ -4106,6 +4308,59 @@ mod tests {
         let (_, choices) = parse_theater_reply(
             "{\"reply\":\"（她停在旧书摊前）「这本封面挺好看的。」\",\"choices\":[\"买下来摆着\",\"先翻两页看看\",\"问摊主多少钱\"]}");
         assert_eq!(choices, vec!["买下来摆着", "先翻两页看看", "问摊主多少钱"]);
+    }
+
+    #[test]
+    fn theater_choices_019() {
+        // 三槽独立散列：多组正文下组合数明显多于旧的 6 组
+        let mut combos = std::collections::HashSet::new();
+        for i in 0..80 {
+            let reply = format!("（她站在第{i}个路口）「第{i}封信你看了吗，今晚的风有点凉。」");
+            combos.insert(contextual_theater_choices(&reply).join("|"));
+        }
+        assert!(combos.len() > 20, "组合太少：{}", combos.len());
+        // 摘句嵌选项：追问回扣台词
+        let c = contextual_theater_choices("（她捏着信封）「花坛里埋着一样东西。」");
+        assert!(c[0].contains("花坛里埋着"), "{c:?}");
+        assert!(c.iter().all(|x| x.chars().count() <= 14), "{c:?}");
+        // sanitize 放宽 >=2 字：两字具体选项保留，通用词仍丢
+        let kept = sanitize_theater_choices_keep(
+            vec!["去吧".into(), "好".into(), "嗯".into()], "她问你要不要去花坛。");
+        assert_eq!(kept, vec!["去吧".to_string()]);
+        // 复述阈值放宽：回扣几个词不误杀，整句抄走才丢
+        let reply = "（她把黄铜钥匙攥进手心）「钥匙不是开锁的，是开信的。」";
+        let kept = sanitize_theater_choices_keep(
+            vec!["钥匙给我看看".into(), "钥匙不是开锁的，是开信的".into()], reply);
+        assert_eq!(kept, vec!["钥匙给我看看".to_string()]);
+        // 解析来源与计数
+        let (_, _, info) = parse_theater_reply_detailed(
+            "{\"reply\":\"她笑了。\",\"choices\":[\"买下来摆着\",\"先翻两页看看\",\"问摊主多少钱\"]}");
+        assert_eq!(info.source, ChoiceSource::Model);
+        assert_eq!((info.raw_count, info.kept_count), (3, 3));
+        let (_, _, info) = parse_theater_reply_detailed("她转过身，望着窗外的雨。");
+        assert_eq!(info.source, ChoiceSource::Fallback);
+        assert_eq!(info.kept_count, 0);
+        let (_, _, info) = parse_theater_reply_detailed(
+            "（她站在门口）「你终于来了。」\n1. 上前接过行李\n2. 问她等了多久\n3. 侧身让开门");
+        assert_eq!(info.source, ChoiceSource::Trailing);
+        // 补生成解析：JSON 数组与逐行都认
+        assert_eq!(parse_supplement_choices(
+            "[\"拆开看看\",\"先收起来\",\"问她哪来的\"]", "信箱里有一封信。").len(), 3);
+        assert_eq!(parse_supplement_choices(
+            "1. 拆开看看\n2. 先收起来\n3. 问她哪来的", "信箱里有一封信。").len(), 3);
+    }
+
+    #[test]
+    fn serial_markers_019() {
+        let (clean, m) = parse_serial_markers(
+            "（楼道灯灭了）「明早去吧。」\n【本幕完成】\n【关键选择】决定明早去花坛\n【旗标】go_morning\n【旗标】坏 旗标！");
+        assert_eq!(clean, "（楼道灯灭了）「明早去吧。」");
+        assert!(m.completed);
+        assert_eq!(m.key_choice, "决定明早去花坛");
+        assert_eq!(m.flag_ids, vec!["go_morning".to_string()]);
+        let (clean, m) = parse_serial_markers("普通正文，没有标记。");
+        assert_eq!(clean, "普通正文，没有标记。");
+        assert!(!m.completed && m.flag_ids.is_empty());
     }
 
     #[test]
@@ -4408,14 +4663,28 @@ mod tests {
         assert_eq!(model_timeout_failure().0, "model_timeout");
         assert!(model_timeout_failure().1.contains("重试"));
         assert_eq!(model_empty_failure().0, "model_empty");
-        // 非 2xx -> model_error 带状态码
+        // 非 2xx 按原因分类（0.1.9）：429 限流带状态码
         let (code, msg) = classify_model_http_failure(
             429,
             Some(&json!({"error": {"message": "rate limited"}})),
         );
-        assert_eq!(code, "model_error");
-        assert!(msg.contains("429") && msg.contains("重试"));
-        assert_eq!(classify_model_http_failure(500, None).0, "model_error");
+        assert_eq!(code, "model_rate_limited");
+        assert!(msg.contains("429") && msg.contains("限流"));
+        assert_eq!(classify_model_http_failure(500, None).0, "model_service_error");
+        assert_eq!(classify_model_http_failure(401, None).0, "model_auth");
+        assert_eq!(classify_model_http_failure(403, None).0, "model_auth");
+        assert_eq!(classify_model_http_failure(400, None).0, "model_bad_request");
+        assert_eq!(classify_model_http_failure(404, None).0, "model_bad_request");
+        // 自动重试口径：限流/服务故障/连不上/空回复重试，超时/密钥/请求不重试
+        for code in ["model_rate_limited", "model_service_error", "model_network", "model_empty"] {
+            assert!(model_failure_retryable(code), "{code}");
+        }
+        for code in ["model_timeout", "model_auth", "model_bad_request", "model_error"] {
+            assert!(!model_failure_retryable(code), "{code}");
+        }
+        assert_eq!(background_backoff_secs(1), 30);
+        assert_eq!(background_backoff_secs(3), 120);
+        assert_eq!(background_backoff_secs(99), 300);
         // 正常 / 分段 content
         assert_eq!(
             classify_model_payload(&json!({"choices":[{"message":{"content":" 你好 "}}]}))

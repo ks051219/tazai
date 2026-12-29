@@ -92,6 +92,10 @@ fun ChatScreen(
     var failedText by remember { mutableStateOf<String?>(null) }
     var failedBubbleId by remember { mutableStateOf<Long?>(null) }
     var failedQuoteId by remember { mutableStateOf<Long?>(null) }
+    // 发送幂等键（0.1.9）：每次新发送生成 UUID，失败重试/手动重发
+    // 同一句复用同一键，后端查重不重复落消息；成功后清空。
+    var pendingClientMsgId by remember { mutableStateOf("") }
+    var pendingClientMsgText by remember { mutableStateOf("") }
     // 0.0.20 长按菜单与引用回复。
     var quoteTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var menuTarget by remember { mutableStateOf<ChatMessage?>(null) }
@@ -190,9 +194,19 @@ fun ChatScreen(
                 quoteRole = quote?.role.orEmpty(),
             )
         )
+        val clientMsgId = if (pendingClientMsgText == text && pendingClientMsgId.isNotBlank()) {
+            pendingClientMsgId
+        } else {
+            java.util.UUID.randomUUID().toString().also {
+                pendingClientMsgId = it
+                pendingClientMsgText = text
+            }
+        }
         sending = true
         scope.launch {
-            runCatching { Api.chat(character.id, text, quote?.id?.takeIf { it > 0 }) }
+            runCatching {
+                Api.chat(character.id, text, quote?.id?.takeIf { it > 0 }, clientMsgId)
+            }
                 .onSuccess { result ->
                     val reply = result.reply
                     if (reply.isBlank()) {
@@ -210,6 +224,8 @@ fun ChatScreen(
                         }
                         quoteTarget = null
                         failedQuoteId = null
+                        pendingClientMsgId = ""
+                        pendingClientMsgText = "" 
                         messages.add(
                             ChatMessage(
                                 id = if (result.replyMessageId > 0) {

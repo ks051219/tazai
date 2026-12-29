@@ -4,7 +4,7 @@
 
 A single-user, multi-character AI companionship app for Android. It is not another SillyTavern: character cards and lorebooks are just the doorway to bring characters in. The core is **long-term, raising-style companionship** — a character's personality, forms of address, and relationship with you evolve as you spend time together; they reach out to you proactively, remember what matters, and let small things fade.
 
-Current version: 0.1.8 (early development; features and UI are still changing quickly).
+Current version: 0.1.9 (early development; features and UI are still changing quickly).
 
 New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 
@@ -30,7 +30,7 @@ New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 - **Daily life vs. small theater**: everyday chat stays grounded in daily life; the small theater is a separate space where you perform scenes together with the character. Flirtation in daily chat follows the relationship setting, and theater-level content stays inside the theater.
 - **On-device first**: a single APK with an embedded Rust backend. No remote server; your data stays on your phone.
 
-## Features (0.1.8)
+## Features (0.1.9)
 
 - Multi-character raising-style companionship: import SillyTavern character cards or create your own; import and edit lorebooks (world books); confirm gender (female / male / other) on creation or import, and pronouns follow across the app (she / he / TA)
 - Daily chat with real-time awareness; long-press a message to quote it, pin it as an important memory, regenerate, delete, or copy
@@ -61,6 +61,11 @@ New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 - Backup and restore, per-character import/export (under Me → Data & Backup)
 - In-app updates (checks GitHub Releases; the update dialog shows the release notes)
 - Viewable/exportable run log (redacted)
+
+- Serial story packs: plugin scenes carry chapter order, goals, end conditions and choice flags; chapters unlock in order, finishing a chapter shows a settlement card (key choice / next chapter / ending collection), and manual curtain does not count as completion. Sample pack 《雨季来信》 v1.1.0
+- Plugin zip containers: plugin.json at the root plus scene-image attachments shown in the picker and on stage, with zip-bomb and path-traversal guards; plain JSON import unchanged
+- Theater choices that follow the plot: a background model fills in choices when the main model gives none, choices restore on resume, per-show choices toggle and warm-paper button at the bottom, Leave/Curtain header, titles no longer truncated
+- Automatic model retry and send idempotency: one retry on rate limits, 5xx, connection failures and empty replies, with distinct Chinese failure reasons; background jobs yield during chat and back off on failure
 
 ## Roadmap
 
