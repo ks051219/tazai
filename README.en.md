@@ -4,7 +4,7 @@
 
 A single-user, multi-character AI companionship app for Android. It is not another SillyTavern: character cards and lorebooks are just the doorway to bring characters in. The core is **long-term, raising-style companionship** — a character's personality, forms of address, and relationship with you evolve as you spend time together; they reach out to you proactively, remember what matters, and let small things fade.
 
-Current version: 0.1.5 (early development; features and UI are still changing quickly).
+Current version: 0.1.7 (early development; features and UI are still changing quickly).
 
 New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 
@@ -30,18 +30,18 @@ New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 - **Daily life vs. small theater**: everyday chat stays grounded in daily life; the small theater is a separate space where you perform scenes together with the character. Flirtation in daily chat follows the relationship setting, and theater-level content stays inside the theater.
 - **On-device first**: a single APK with an embedded Rust backend. No remote server; your data stays on your phone.
 
-## Features (0.1.5)
+## Features (0.1.7)
 
 - Multi-character raising-style companionship: import SillyTavern character cards or create your own; import and edit lorebooks (world books); confirm gender (female / male / other) on creation or import, and pronouns follow across the app (she / he / TA)
 - Daily chat with real-time awareness; long-press a message to quote it, pin it as an important memory, regenerate, delete, or copy
 - Routine status and status capsule: see what a character is doing now in the character list, chat header, and journal; it changes with the time of day
-- Gradual forms of address: reserved when you are strangers, growing more affectionate in stages as you get closer
+- Gradual forms of address: reserved when you are strangers, growing more affectionate in stages as you get closer; you can set what a character calls you for each of the five stages in the profile, leaving a stage blank to keep the automatic form
 - Proactive messages: per-character frequency, favoring small everyday shares that fit the time of day
 - Five-stage unlocks: new / familiar / close / confiding / exclusive, tied to closeness, trust, and initiative as evidence (not chat-turn counts); relationship type sets the starting stage and can be adjusted manually; unlocks special forms of address, dates, and new theater scenes, with relationship-change notes in the journal; unlocks are not revoked if things cool down
 - Journal detail page: large avatar and one-line intro, a compact three-dimension card (bars plus plain-language notes) and yesterday's diary excerpt up top, and a nine-tile entry grid below (diary / memory / unlocks, lorebook / anniversaries / small theater, status fields / regex / character profile) that adapts to two columns on small screens or large font sizes
 - Four-layer memory and automatic diary: at most one entry per character per day, generated in the background only when there is enough material, with a red dot on the journal when done; manual diary writing remains
 - Anniversaries: its own page — days since you met, plus yearly dates you record
-- Small theater: co-perform scenes with the character — one-line choices that never parrot the dialogue; a default status panel (card-provided fields first, otherwise generated from personality / stage / scene; fields can be added, edited, or toggled; numbers render as bars, text as rows); narration in grey-brown italics and dialogue in warm white, split within a paragraph so actions and lines never blur; on ending, optionally carry the afterglow into daily chat or leave it in the theater; long scenes can be paused and resumed from "unfinished"; switch who you are in the scene ({{user}}); deep lorebook triggering (secondary keywords, constant entries, probability, depth); alternate greetings from imported cards are selectable when choosing a scene and stay in the theater; preset scenes can be deleted and restored; ending a scene asks first, so a stray tap cannot cut it short
+- Small theater: co-perform scenes with the character — one-line choices that never parrot the dialogue; a default status panel (card-provided fields first, otherwise generated from personality / stage / scene; fields can be added, edited, or toggled; numbers render as bars, text as rows); narration in grey-brown italics and dialogue in warm white, split within a paragraph so actions and lines never blur; on ending, optionally carry the afterglow into daily chat or leave it in the theater; long scenes can be paused and resumed from "unfinished"; switch who you are in the scene ({{user}}); deep lorebook triggering (secondary keywords, constant entries, probability, depth); alternate greetings from imported cards are selectable when choosing a scene and stay in the theater; preset scenes can be deleted (deletion is permanent); theater choices can be turned off under Me → Chat preferences → Small theater; openings can be edited or deleted right in the scene picker list; ending a scene asks first, so a stray tap cannot cut it short
 - Import confirmation page: preview card contents before importing (world-book counts, regex rules, status-bar recognition); system prompt / post-history instructions only take effect when checked (off by default, guarding against crafted cards), and can later be viewed, edited, or restored to the card original in the character profile
 
 - Memory correction / deletion: open a memory in the journal to edit its content and importance, or make the character forget it
@@ -56,10 +56,10 @@ New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 - Polish guards: status-block/asterisk residue stripped from replies, status fields filtered by scene rating (no theater-level fields in daily scenes), weather kept as background awareness instead of unprompted broadcasts, opening preview follows your pick with locked openings masked, openings editable/deletable, and you can set exactly what a character calls you
 
 - Smoothness: paged chat loading, opens straight at the latest message, WeChat-style time separators; chat and journal tabs are visually distinct and Back returns to where you came from
-- Content ratings & plugin packs: theater-level content comes from plugin packs, with global + per-character switches; daily flirtation follows the relationship, theater-level stays in the theater
+- Content ratings & plugin packs: the rating itself is the gate — there is no content switch; each character has their own theater prompt (empty by default, written by you or filled from an imported card); daily flirtation follows the relationship, theater-level stays in the theater
 - App lock (password + fingerprint)
 - Backup and restore, per-character import/export (under Me → Data & Backup)
-- In-app updates (checks GitHub Releases)
+- In-app updates (checks GitHub Releases; the update dialog shows the release notes)
 - Viewable/exportable run log (redacted)
 
 ## Roadmap
