@@ -1,0 +1,417 @@
+# 《TA在》云端构建 —— 最终版
+# 用户只需把本文件贴到仓库 .github/workflows/android-build.yml 一次，
+# 并在仓库 Settings → Secrets and variables → Actions 添加密钥 DEBUG_KEYSTORE_B64。
+# 之后 main / batch* / plugin 分支推送自动构建，也可在 Actions 页面手动触发。
+# 任何一步失败都会明确报错并说明原因，绝不悄悄生成随机签名或发布坏包。
+
+name: Android Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: '构建成功后发布 prerelease'
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+      - 'batch*'
+      - plugin
+
+permissions:
+  contents: write
+
+# 同一分支新构建自动取消旧构建，避免排队和重复发布
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: '17'
+  GRADLE_VERSION: '8.9'
+  ANDROID_PLATFORM: '35'
+  BUILD_TOOLS_VERSION: '35.0.0'
+  NDK_VERSION: '26.1.10909125'
+  CMAKE_VERSION: '3.22.1'
+  EXPECTED_PACKAGE: 'com.tazai.app'
+  # 钉死的固定签名指纹（build-45 APK apksigner 实测全值）。
+  # secret 被换成另一把合法密钥时构建直接失败，绝不发布装不上的包。
+  EXPECTED_SIGNING_FINGERPRINT: '4eaf4cc6d75b900b4ad0c6e130d8df2c13fec1c9e6008fb2261bcbee1c02eaad'
+  NATIVE_LIB: 'libtazai_server.so'
+
+jobs:
+  build:
+    name: 构建《TA在》APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        timeout-minutes: 5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # ---------- 第一步就验签名密钥，错了立刻停，不浪费构建时间 ----------
+      - name: 校验并还原固定签名密钥
+        id: keystore
+        timeout-minutes: 5
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DEBUG_KEYSTORE_B64:-}" ]; then
+            echo "::error title=签名密钥缺失::仓库密钥 DEBUG_KEYSTORE_B64 为空，拒绝构建（避免生成随机签名导致无法覆盖安装）。请到仓库 Settings → Secrets and variables → Actions → New repository secret，名称填 DEBUG_KEYSTORE_B64，值粘贴固定调试密钥的 base64 全文后重新运行。"
+            exit 1
+          fi
+          # 去掉粘贴时可能带入的空白/换行，再严格校验 base64 字符集
+          CLEAN=$(printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '[:space:]')
+          if ! printf '%s' "$CLEAN" | grep -Eq '^[A-Za-z0-9+/]+={0,2}$'; then
+            echo "::error title=签名密钥格式错误::DEBUG_KEYSTORE_B64 不是合法的 base64 文本。请确认粘贴的是密钥文件的 base64 全文，没有多余文字、引号或截断。"
+            exit 1
+          fi
+          mkdir -p ~/.android
+          if ! printf '%s' "$CLEAN" | base64 -d > ~/.android/debug.keystore 2>/dev/null; then
+            echo "::error title=签名密钥解码失败::DEBUG_KEYSTORE_B64 无法 base64 解码，内容可能已损坏或被截断，请重新粘贴完整内容。"
+            exit 1
+          fi
+          chmod 600 ~/.android/debug.keystore
+          if [ ! -s ~/.android/debug.keystore ]; then
+            echo "::error title=签名密钥为空文件::解码后的密钥文件为空，请重新粘贴 DEBUG_KEYSTORE_B64 的完整内容。"
+            exit 1
+          fi
+          if ! keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+            echo "::error title=签名密钥不可用::密钥文件无法打开，或别名 androiddebugkey / 密码 android 不匹配。说明粘贴的不是约定的固定调试密钥，请核对后重新添加 DEBUG_KEYSTORE_B64。"
+            exit 1
+          fi
+          FP=$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey \
+               | awk '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$FP" ]; then
+            echo "::error title=签名指纹读取失败::无法从密钥读取 SHA-256 指纹，密钥可能损坏。"
+            exit 1
+          fi
+          if [ "$FP" != "$EXPECTED_SIGNING_FINGERPRINT" ]; then
+            echo "::error title=签名密钥指纹不符::密钥指纹 $FP 与钉死指纹 $EXPECTED_SIGNING_FINGERPRINT 不符，说明 DEBUG_KEYSTORE_B64 不是约定的固定密钥。继续构建出的包将无法覆盖安装，已停止。"
+            exit 1
+          fi
+          echo "fingerprint=$FP" >> "$GITHUB_OUTPUT"
+          echo "固定签名密钥校验通过，指纹 SHA-256: $FP"
+
+      - name: 读取版本号
+        id: version
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          GRADLE_FILE=android/app/build.gradle.kts
+          if [ ! -f "$GRADLE_FILE" ]; then
+            echo "::error title=找不到构建配置::$GRADLE_FILE 不存在，仓库结构可能不完整。"
+            exit 1
+          fi
+          VERSION_NAME=$(grep -E 'versionName[[:space:]]*=' "$GRADLE_FILE" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode[[:space:]]*=' "$GRADLE_FILE" | head -1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error title=版本号解析失败::无法从 $GRADLE_FILE 读出 versionName/versionCode，请检查写法。"
+            exit 1
+          fi
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "构建版本: $VERSION_NAME (versionCode $VERSION_CODE)"
+
+      - name: 安装 Android SDK 组件
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_HOME:-}" ] || [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "::error title=Android SDK 不可用::运行环境缺少 ANDROID_HOME 或 sdkmanager，无法安装 SDK 组件。"
+            exit 1
+          fi
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          if ! "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+              "platform-tools" \
+              "platforms;android-${ANDROID_PLATFORM}" \
+              "build-tools;${BUILD_TOOLS_VERSION}" \
+              "ndk;${NDK_VERSION}" \
+              "cmake;${CMAKE_VERSION}"; then
+            echo "::error title=SDK 组件安装失败::sdkmanager 安装平台/构建工具/NDK 失败，常见原因是网络波动，重新运行本构建即可。"
+            exit 1
+          fi
+          for p in "$ANDROID_HOME/ndk/$NDK_VERSION" \
+                   "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" \
+                   "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/aapt"; do
+            if [ ! -e "$p" ]; then
+              echo "::error title=SDK 组件缺失::期望路径不存在: $p"
+              exit 1
+            fi
+          done
+          echo "Android SDK 组件就绪"
+
+      - name: 安装 Gradle（带缓存）
+        uses: gradle/actions/setup-gradle@v4
+        timeout-minutes: 5
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+
+      - name: 安装 Rust（arm64 目标）
+        uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 5
+        with:
+          targets: aarch64-linux-android
+
+      - name: 缓存 Cargo 依赖与构建产物
+        uses: actions/cache@v4
+        timeout-minutes: 5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-ndk
+            server-rust/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('server-rust/Cargo.lock', 'server-rust/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: 安装 cargo-ndk（缓存命中则跳过）
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if command -v cargo-ndk > /dev/null 2>&1; then
+            echo "cargo-ndk 已在缓存中: $(cargo-ndk --version)"
+          elif ! cargo install cargo-ndk --locked; then
+            echo "::error title=cargo-ndk 安装失败::无法安装 cargo-ndk，常见原因是网络波动，重新运行本构建即可。"
+            exit 1
+          fi
+
+      - name: Rust 单元测试
+        timeout-minutes: 15
+        working-directory: server-rust
+        run: |
+          set -uo pipefail
+          if ! cargo test; then
+            echo "::error title=Rust 测试失败::后端单元测试未通过，已停止构建、不会发布安装包。请看上方 cargo test 输出中标红的失败用例。"
+            exit 1
+          fi
+          echo "Rust 测试全部通过"
+
+      - name: 构建 Rust 原生库（arm64）
+        timeout-minutes: 20
+        working-directory: server-rust
+        run: |
+          set -uo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            echo "::error title=NDK 缺失::$ANDROID_NDK_HOME 不存在，原生库无法构建。"
+            exit 1
+          fi
+          if ! cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release; then
+            echo "::error title=原生库构建失败::cargo-ndk 交叉编译失败，请看上方 Rust 编译错误输出。"
+            exit 1
+          fi
+          SO="../android/app/src/main/jniLibs/arm64-v8a/$NATIVE_LIB"
+          if [ ! -f "$SO" ]; then
+            echo "::error title=原生库缺失::构建结束但找不到 $SO，APK 将无法启动后端，已停止发布。"
+            ls -laR ../android/app/src/main/jniLibs || true
+            exit 1
+          fi
+          if [ ! -s "$SO" ]; then
+            echo "::error title=原生库为空::$SO 大小为 0，构建产物损坏，已停止发布。"
+            exit 1
+          fi
+          if ! file "$SO" | grep -qiE 'aarch64|ARM'; then
+            echo "::error title=原生库架构不对::$SO 不是 arm64 架构: $(file "$SO")"
+            exit 1
+          fi
+          ls -lh "$SO"
+          echo "原生库构建并校验通过"
+
+      - name: Android 单元测试
+        timeout-minutes: 10
+        working-directory: android
+        run: |
+          set -uo pipefail
+          # 硬超时 9 分钟：测试挂起也明确报错，不无限等（步超时 10 分钟兜底）
+          if ! timeout 540 gradle :app:testDebugUnitTest --no-daemon --console=plain; then
+            echo "::error title=Android 测试失败::前端单元测试或 Kotlin 编译未通过，已停止构建、不会发布安装包。失败详情见上方输出，测试报告已作为 test-reports 附件上传。"
+            exit 1
+          fi
+          echo "Android 测试全部通过"
+
+      - name: 打包 APK
+        timeout-minutes: 20
+        working-directory: android
+        run: |
+          set -uo pipefail
+          if ! gradle :app:assembleDebug --no-daemon; then
+            echo "::error title=APK 打包失败::assembleDebug 失败，请看上方 Gradle 错误输出（常见为 Kotlin 编译错误或资源错误）。"
+            exit 1
+          fi
+          echo "APK 打包完成"
+
+      - name: 校验 APK（包名/版本/原生库/签名指纹）
+        id: apk
+        timeout-minutes: 5
+        env:
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.name }}
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.code }}
+          EXPECTED_FINGERPRINT: ${{ env.EXPECTED_SIGNING_FINGERPRINT }}
+        run: |
+          set -uo pipefail
+          APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
+          if [ -z "$APK" ] || [ ! -f "$APK" ]; then
+            echo "::error title=APK 缺失::打包结束但在 android/app/build/outputs/apk 下找不到 APK 文件。"
+            exit 1
+          fi
+          if [ ! -s "$APK" ]; then
+            echo "::error title=APK 为空::$APK 大小为 0，产物损坏，已停止发布。"
+            exit 1
+          fi
+          # 先落文件再 grep：pipefail 下 grep -q 提前退出会让 unzip 吃 SIGPIPE 误判失败
+          unzip -l "$APK" > /tmp/apk-list.txt
+          if ! grep -q "lib/arm64-v8a/$NATIVE_LIB" /tmp/apk-list.txt; then
+            echo "::error title=APK 缺原生库::APK 内没有 lib/arm64-v8a/$NATIVE_LIB，装上也启动不了后端，已停止发布。"
+            grep -E 'lib/|\.so' /tmp/apk-list.txt || true
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/aapt" dump badging "$APK" > /tmp/apk-badging.txt
+          BADGING=$(head -1 /tmp/apk-badging.txt)
+          echo "APK 信息: $BADGING"
+          PKG=$(printf '%s' "$BADGING" | sed -E "s/^package: name='([^']+)'.*/\1/")
+          VNAME=$(printf '%s' "$BADGING" | sed -E "s/.* versionName='([^']+)'.*/\1/")
+          VCODE=$(printf '%s' "$BADGING" | sed -E "s/.* versionCode='([^']+)'.*/\1/")
+          if [ "$PKG" != "$EXPECTED_PACKAGE" ]; then
+            echo "::error title=APK 包名不对::期望 $EXPECTED_PACKAGE，实际 $PKG，已停止发布。"
+            exit 1
+          fi
+          if [ "$VNAME" != "$EXPECTED_VERSION_NAME" ] || [ "$VCODE" != "$EXPECTED_VERSION_CODE" ]; then
+            echo "::error title=APK 版本不对::期望 $EXPECTED_VERSION_NAME ($EXPECTED_VERSION_CODE)，实际 $VNAME ($VCODE)，已停止发布。"
+            exit 1
+          fi
+          if ! "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" verify "$APK" > /dev/null; then
+            echo "::error title=APK 签名校验失败::apksigner verify 未通过，安装包签名损坏，已停止发布。"
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" verify --print-certs "$APK" > /tmp/apk-certs.txt
+          APK_FP=$(grep -i 'SHA-256 digest' /tmp/apk-certs.txt | head -1 | sed -E 's/.*:[[:space:]]*//' \
+                   | tr -d ': ' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$APK_FP" ]; then
+            echo "::error title=APK 指纹读取失败::无法读取 APK 签名指纹，已停止发布。"
+            exit 1
+          fi
+          if [ "$APK_FP" != "$EXPECTED_FINGERPRINT" ]; then
+            echo "::error title=APK 签名指纹不一致::APK 指纹 $APK_FP 与固定密钥指纹 $EXPECTED_FINGERPRINT 不符，说明没用固定密钥签名、将无法覆盖安装，已停止发布。"
+            exit 1
+          fi
+          RELEASE_APK="tazai-${EXPECTED_VERSION_NAME}-build-${{ github.run_number }}.apk"
+          cp "$APK" "$RELEASE_APK"
+          echo "path=$RELEASE_APK" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$APK_FP" >> "$GITHUB_OUTPUT"
+          ls -lh "$RELEASE_APK"
+          echo "APK 全部校验通过，签名指纹 SHA-256: $APK_FP"
+
+      - name: 寄存器量测（超 200 失败，防 ART 255 界闪退）
+        timeout-minutes: 5
+        env:
+          APK_PATH: ${{ steps.apk.outputs.path }}
+        run: |
+          set -uo pipefail
+          export DEXDUMP="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/dexdump"
+          if [ ! -x "$DEXDUMP" ]; then
+            echo "::error title=dexdump 缺失::$DEXDUMP 不存在，无法量测寄存器，已停止发布。"
+            exit 1
+          fi
+          if ! bash scripts/check-registers.sh "$APK_PATH" 200; then
+            echo "::error title=寄存器超限::有应用方法寄存器数超过 200（ART 上限 255，荣耀机曾因此 VerifyError 闪退）。请拆分大 Composable 后再构建，已停止发布。"
+            exit 1
+          fi
+
+      - name: 上传 APK 附件
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: tazai-${{ steps.version.outputs.name }}-apk
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
+
+      - name: 上传测试报告（失败时也传，方便定位）
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: test-reports
+          path: |
+            android/app/build/reports/tests/
+            android/app/build/test-results/
+          if-no-files-found: ignore
+
+      - name: 发布 prerelease（带版本号与签名指纹）
+        if: success() && (github.event_name == 'push' || inputs.publish_prerelease)
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_PATH: ${{ steps.apk.outputs.path }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          FINGERPRINT: ${{ steps.apk.outputs.fingerprint }}
+        run: |
+          set -uo pipefail
+          TAG="build-${{ github.run_number }}"
+          # 更新说明：取 CHANGELOG.md 里本版条目（## $VERSION_NAME 段），
+          # 取不到也不挡发布。发版流程：先在 CHANGELOG.md 写好本版条目再推送。
+          CHANGELOG_SECTION=""
+          if [ -f CHANGELOG.md ]; then
+            CHANGELOG_SECTION=$(awk -v v="## $VERSION_NAME" '
+              $0 == v {found=1; next}
+              found && /^## / {exit}
+              found {print}
+            ' CHANGELOG.md)
+          fi
+          cat > release-notes.md <<EOF
+          《TA在》$VERSION_NAME（versionCode $VERSION_CODE）
+
+          $CHANGELOG_SECTION
+
+          - 分支：${{ github.ref_name }}
+          - 提交：${{ github.sha }}
+          - 构建号：${{ github.run_number }}
+          - 签名指纹 SHA-256：$FINGERPRINT
+          - 校验：Rust 测试、Android 测试、原生库、包名/版本、签名指纹全部通过
+
+          下载 APK 后覆盖安装即可，数据不丢。若提示签名不一致，说明手机里装的是早期随机签名版本，需卸载后重装一次。
+          EOF
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            if ! gh release upload "$TAG" "$APK_PATH" --clobber; then
+              echo "::error title=发布失败::向已有 prerelease $TAG 上传 APK 失败，请看上方 gh 输出。"
+              exit 1
+            fi
+            gh release edit "$TAG" --title "《TA在》$VERSION_NAME · 构建 ${{ github.run_number }}" --notes-file release-notes.md --prerelease
+          else
+            if ! gh release create "$TAG" "$APK_PATH" \
+                --title "《TA在》$VERSION_NAME · 构建 ${{ github.run_number }}" \
+                --notes-file release-notes.md --prerelease; then
+              echo "::error title=发布失败::创建 prerelease $TAG 失败，常见原因是权限或网络，请看上方 gh 输出后重新运行。"
+              exit 1
+            fi
+          fi
+          echo "已发布 prerelease: $TAG"
+
+      - name: 构建摘要
+        if: always()
+        timeout-minutes: 2
+        run: |
+          {
+            echo "## 《TA在》构建摘要"
+            echo ""
+            echo "- 版本：${{ steps.version.outputs.name }}（versionCode ${{ steps.version.outputs.code }}）"
+            echo "- 分支：${{ github.ref_name }}，提交：${{ github.sha }}"
+            echo "- 签名指纹 SHA-256：${{ steps.apk.outputs.fingerprint }}"
+            echo "- 结果：${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
