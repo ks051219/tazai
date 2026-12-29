@@ -1,0 +1,10465 @@
+//! HTTP API（JSON）。错误统一为 {"error":{"code","message"}}，message 为中文。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+
+use crate::db::{
+    app_log, clear_logs, get_setting, read_logs, normalize_base_url, normalize_model, now_iso, open_conn, set_setting,
+    sync_settings_from_primary,
+};
+use crate::domain::*;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db_path: PathBuf,
+    pub http: reqwest::Client,
+}
+
+impl AppState {
+    pub fn new(db_path: PathBuf) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        AppState { db_path, http }
+    }
+    fn conn(&self) -> Result<Connection, Response> {
+        open_conn(&self.db_path).map_err(|e| {
+            app_log(&self.db_path, "ERROR", "db.open", &format!("打开数据库失败：{e}"));
+            err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e)
+        })
+    }
+}
+
+/// 导入类路由请求体上限（M1）：axum Json 默认只有 2MB，长期使用的
+/// 备份/角色卡/世界书轻松超过，前端却允许选 50MB 文件——导得出恢复
+/// 不回。导入路由单独放宽到 64MB，其余路由保持默认；条数上限在
+/// 校验层另行把关（见 validate_backup_value 的 MAX_* 常量）。
+const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
+
+/// 导入条数上限（防超大事务拖到前端超时/滥用）：超限整份拒绝并
+/// 返回中文错误，绝不静默截断。数值远高于单人长期使用的量级。
+const MAX_BACKUP_CHARACTERS: usize = 200;
+const MAX_MESSAGES_PER_CHARACTER: usize = 100_000;
+const MAX_TOTAL_MESSAGES: usize = 500_000;
+const MAX_MEMORIES_PER_CHARACTER: usize = 50_000;
+const MAX_WORLD_ENTRIES_PER_CHARACTER: usize = 20_000;
+const MAX_DIARIES_PER_CHARACTER: usize = 20_000;
+const MAX_THEATER_SESSIONS_PER_CHARACTER: usize = 20_000;
+const MAX_REGEX_RULES_PER_CHARACTER: usize = 5_000;
+const MAX_STATUS_FIELDS_PER_CHARACTER: usize = 1_000;
+const MAX_ANNIVERSARIES_PER_CHARACTER: usize = 1_000;
+const MAX_RELATIONSHIP_EVENTS_PER_CHARACTER: usize = 20_000;
+const MAX_LIFE_EVENTS_PER_CHARACTER: usize = 20_000;
+const MAX_ALTERNATE_GREETINGS: usize = 100;
+const MAX_THEATER_PERSONAS: usize = 500;
+const MAX_MODEL_PROFILES: usize = 100;
+
+pub fn router(state: AppState) -> Router {
+    // 导入类路由单独成组挂 64MB 上限，避免 layer 波及其余路由。
+    let import_routes = Router::new()
+        .route("/characters/import", post(import_character))
+        .route("/characters/import/preview", post(import_preview))
+        .route("/characters/import-package", post(import_character_package))
+        .route(
+            "/characters/:id/world-entries/import",
+            post(import_world_book),
+        )
+        .route(
+            "/characters/:id/regex-rules/import",
+            post(import_regex_rules),
+        )
+        .route("/backup/import", post(backup_import))
+        .route("/plugins/preview", post(plugin_preview))
+        .route("/plugins/install", post(plugin_install))
+        .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT));
+    Router::new()
+        .route("/health", get(health))
+        .route("/characters", get(list_characters).post(create_character))
+        .route("/characters/:id/export", get(export_character))
+        .route(
+            "/characters/:id",
+            get(get_character).put(update_character).delete(delete_character),
+        )
+        .route("/characters/:id/messages", get(list_messages))
+        .route(
+            "/characters/:id/messages/:mid",
+            axum::routing::delete(delete_message),
+        )
+        .route(
+            "/characters/:id/messages/:mid/remember",
+            post(remember_message),
+        )
+        .route(
+            "/characters/:id/messages/:mid/regenerate",
+            post(regenerate_message),
+        )
+        .route("/characters/:id/journal/seen", post(journal_seen))
+        .route("/characters/:id/chat", post(chat))
+        .route("/characters/:id/prefs", get(get_prefs).put(put_prefs))
+        .route(
+            "/characters/:id/world-entries",
+            get(list_world_entries).post(create_world_entry),
+        )
+        .route(
+            "/characters/:id/world-entries/reclassify",
+            post(reclassify_world_entries),
+        )
+        .route(
+            "/world-entries/:id",
+            put(update_world_entry).delete(delete_world_entry),
+        )
+        .route("/characters/:id/memories", get(list_memories))
+        .route("/memories/:id", put(update_memory).delete(delete_memory))
+        .route(
+            "/characters/:id/status-fields",
+            get(list_status_fields).post(create_status_field),
+        )
+        .route(
+            "/status-fields/:id",
+            put(update_status_field).delete(delete_status_field),
+        )
+        .route(
+            "/characters/:id/regex-rules",
+            get(list_regex_rules).post(create_regex_rule),
+        )
+        .route(
+            "/regex-rules/:id",
+            put(update_regex_rule).delete(delete_regex_rule),
+        )
+        .route("/characters/:id/proactive", post(proactive_message))
+        .route(
+            "/characters/:id/anniversaries",
+            get(list_anniversaries).post(create_anniversary),
+        )
+        .route("/anniversaries/:id", axum::routing::delete(delete_anniversary))
+        .route(
+            "/characters/:id/relationship-events",
+            get(list_relationship_events),
+        )
+        .route("/characters/:id/diaries", get(list_diaries))
+        .route("/characters/:id/diaries/generate", post(generate_diary))
+        .route("/diaries/auto-check", post(diaries_auto_check))
+        .route("/characters/:id/extract", post(extract_memories))
+        .route("/characters/:id/theater/scenes", get(theater_scenes_list))
+        .route(
+            "/characters/:id/theater/presets/delete",
+            post(theater_preset_delete),
+        )
+        .route("/characters/:id/theater/start", post(theater_start))
+        .route("/characters/:id/theater/chat", post(theater_chat))
+        .route("/characters/:id/theater/resume", post(theater_resume))
+        .route("/characters/:id/theater/end", post(theater_end))
+        .route("/backup/export", get(backup_export))
+        .route("/plugins", get(list_plugins_handler))
+        .route(
+            "/plugins/:id",
+            axum::routing::delete(plugin_uninstall),
+        )
+        .route("/plugins/:id/export", get(plugin_export))
+        .route("/plugins/:id/instructions", put(plugin_set_instructions))
+        .route(
+            "/plugins/:id/characters/:cid",
+            put(plugin_set_character_enabled),
+        )
+        .route(
+            "/plugins/:id/status-template/apply",
+            post(plugin_apply_status_template),
+        )
+        .route("/logs", get(get_logs).post(post_log).delete(delete_logs))
+        .route("/settings", get(get_settings).put(put_settings))
+        .route("/weather/refresh", post(weather_refresh))
+        .route(
+            "/model-profiles",
+            get(list_model_profiles).post(create_model_profile),
+        )
+        .route(
+            "/model-profiles/:id",
+            get(get_model_profile)
+                .put(update_model_profile)
+                .delete(delete_model_profile),
+        )
+        .route("/model-profiles/:id/test", post(test_model_profile))
+        .route("/model-profiles/:id/models", get(list_profile_models))
+        .merge(import_routes)
+        .with_state(Arc::new(state))
+}
+
+type ApiResult = Result<Response, Response>;
+
+fn err(status: StatusCode, code: &str, message: &str) -> Response {
+    // 模型类错误（model_timeout/model_error/model_empty）带 retryable，
+    // 前端可直接展示「重试」；其余错误 retryable=false。
+    let retryable = code.starts_with("model_");
+    (
+        status,
+        Json(json!({"error": {"code": code, "message": message, "retryable": retryable}})),
+    )
+        .into_response()
+}
+
+/// 模型失败 -> HTTP 响应：超时 504，其余 502，信封同 err()。
+fn model_err(failure: ModelFailure) -> Response {
+    let (code, message) = failure;
+    let status = if code == "model_timeout" {
+        StatusCode::GATEWAY_TIMEOUT
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    err(status, code, &message)
+}
+fn bad_request(message: &str) -> Response {
+    err(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+fn not_found(message: &str) -> Response {
+    err(StatusCode::NOT_FOUND, "not_found", message)
+}
+fn ok_json(v: Value) -> Response {
+    (StatusCode::OK, Json(v)).into_response()
+}
+
+// ---------- 输入小工具 ----------
+
+fn opt_str(body: &Value, key: &str) -> Option<String> {
+    body.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+fn opt_age(body: &Value) -> Option<Option<i64>> {
+    // None=未提供；Some(None)=显式 null/无法解析；Some(Some(n))=数值。
+    // 容错：数字字符串 "24"、浮点 24.0 也认（入口防护，不 panic 不报错）。
+    match body.get("age") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => Some(s.trim().parse::<i64>().ok()),
+        Some(v) => Some(
+            v.as_i64()
+                .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64)),
+        ),
+    }
+}
+
+/// 容错文本字段：字符串/数字/布尔/数组/对象都转文本（见 domain::value_to_text）。
+fn opt_text(body: &Value, key: &str) -> Option<String> {
+    body.get(key).map(value_to_text)
+}
+
+fn opt_i64(body: &Value, key: &str) -> Option<i64> {
+    match body.get(key) {
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        Some(v) => v
+            .as_i64()
+            .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64)),
+        None => None,
+    }
+}
+fn check_age(age: Option<i64>) -> Result<(), Response> {
+    match age {
+        Some(a) if !(0..=150).contains(&a) => Err(bad_request("年龄不合理，请检查后再保存。")),
+        _ => Ok(()),
+    }
+}
+fn opt_bool(body: &Value, key: &str) -> Option<bool> {
+    match body.get(key) {
+        Some(Value::Bool(b)) => Some(*b),
+        Some(Value::Number(n)) => n.as_i64().map(|i| i != 0),
+        Some(Value::String(s)) => match s.trim() {
+            "1" | "true" | "yes" | "on" => Some(true),
+            "0" | "false" | "no" | "off" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// ---------- 角色 ----------
+
+struct CharacterRow {
+    id: i64,
+    name: String,
+    age: Option<i64>,
+    summary: String,
+    description: String,
+    avatar_path: String,
+    relationship: String,
+    gender: String,
+    source: String,
+    theater_opening: String,
+    alternate_greetings: Vec<String>,
+    created_at: String,
+    closeness: f64,
+    trust: f64,
+    initiative: f64,
+    address_term: String,
+    address_term_manual: bool,
+    address_terms_by_stage: Vec<String>,
+    unlocked_stage: i64,
+    card_system_prompt: String,
+    card_post_history: String,
+    card_system_prompt_original: String,
+    card_post_history_original: String,
+    theater_prompt: String,
+    met_date_text: String,
+    use_card_system_prompt: bool,
+    use_card_post_history: bool,
+    city: String,
+    emotion_value: f64,
+    emotion_reason: String,
+    emotion_updated_at: String,
+}
+
+fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Response> {
+    conn.query_row(
+        "SELECT c.id,COALESCE(CAST(c.name AS TEXT),''),CAST(c.age AS INTEGER),COALESCE(CAST(c.summary AS TEXT),''),COALESCE(CAST(c.description AS TEXT),''),COALESCE(CAST(c.avatar_path AS TEXT),''),COALESCE(CAST(c.relationship AS TEXT),'陌生人'),COALESCE(CAST(c.gender AS TEXT),'女'),COALESCE(CAST(c.source AS TEXT),'manual'),COALESCE(CAST(c.theater_opening AS TEXT),''),COALESCE(CAST(c.alternate_greetings AS TEXT),'[]'),COALESCE(CAST(c.created_at AS TEXT),''),\
+                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]') \
+         FROM characters c LEFT JOIN relationships r ON r.character_id=c.id WHERE c.id=?1",
+        [id],
+        |row| {
+            // alternate_greetings 坏 JSON 不能静默变空（导出恢复会永久
+            // 丢失多开场白）：记 ERROR 日志，本次按空处理不拖死整行。
+            let alternate_raw: String = row.get(10)?;
+            let alternate_greetings: Vec<String> =
+                if alternate_raw.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    match serde_json::from_str::<Vec<String>>(&alternate_raw) {
+                        Ok(v) => v
+                            .into_iter()
+                            .filter(|s| !s.trim().is_empty())
+                            .take(MAX_ALTERNATE_GREETINGS)
+                            .collect(),
+                        Err(e) => {
+                            log_conn_error(
+                                conn,
+                                "characters.load",
+                                &format!(
+                                    "角色 id={id} 的 alternate_greetings 不是合法 JSON 数组，已按空处理：{e}"
+                                ),
+                            );
+                            Vec::new()
+                        }
+                    }
+                };
+            Ok(CharacterRow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                age: row.get(2)?,
+                summary: row.get(3)?,
+                description: row.get(4)?,
+                avatar_path: row.get(5)?,
+                relationship: row.get(6)?,
+                gender: normalize_gender(&row.get::<_, String>(7)?).to_string(),
+                source: row.get(8)?,
+                theater_opening: row.get(9)?,
+                alternate_greetings,
+                created_at: row.get(11)?,
+                closeness: row.get(12)?,
+                trust: row.get(13)?,
+                initiative: row.get(14)?,
+                address_term: row.get(15)?,
+                unlocked_stage: row.get(16)?,
+                card_system_prompt: row.get(17)?,
+                card_post_history: row.get(18)?,
+                use_card_system_prompt: row.get::<_, i64>(19)? != 0,
+                use_card_post_history: row.get::<_, i64>(20)? != 0,
+                city: row.get(21)?,
+                emotion_value: row.get(22)?,
+                emotion_reason: row.get(23)?,
+                emotion_updated_at: row.get(24)?,
+                card_system_prompt_original: row.get(25)?,
+                card_post_history_original: row.get(26)?,
+                met_date_text: row.get(27)?,
+                address_term_manual: row.get::<_, i64>(28)? != 0,
+                theater_prompt: row.get(29)?,
+                address_terms_by_stage: serde_json::from_str::<Vec<String>>(&row.get::<_, String>(30)?)
+                    .unwrap_or_default(),
+            })
+        },
+    )
+    .optional()
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))
+}
+
+
+/// 当前三维算出的阶段（未考虑已解锁不回落）。
+fn computed_stage(c: &CharacterRow) -> i64 {
+    relationship_stage(&c.relationship, c.closeness, c.trust, c.initiative)
+}
+
+/// 有效阶段：已解锁不因温和回落被收回；未初始化（-1）按当前三维算。
+fn effective_stage(c: &CharacterRow) -> i64 {
+    computed_stage(c).max(c.unlocked_stage).clamp(0, 4)
+}
+
+/// 五阶段称呼栏（归一 5 栏，空=该阶段自动）。
+/// 旧手动称呼迁移：五栏全空且旧手动标记在时，旧称呼视为填在
+/// 当前阶段栏（不填全部阶段，避免亲近后还喊初识的称呼、丢语义）。
+fn address_stage_slots(c: &CharacterRow) -> Vec<String> {
+    let mut slots: Vec<String> = (0..5)
+        .map(|i| c.address_terms_by_stage.get(i).cloned().unwrap_or_default()
+            .trim().chars().take(20).collect())
+        .collect();
+    if slots.iter().all(|s| s.is_empty()) && c.address_term_manual
+        && !c.address_term.trim().is_empty() {
+        slots[effective_stage(c) as usize] = c.address_term.trim().to_string();
+    }
+    slots
+}
+
+/// 当前阶段生效称呼：该阶段填了用填的；没填用存量（自动演化/提取值），
+/// 但存量若是别的阶段栏的值（刚升阶段）则按当前阶段自动值。
+fn resolved_address_term(c: &CharacterRow, user_name: &str) -> String {
+    let slots = address_stage_slots(c);
+    let stage = effective_stage(c) as usize;
+    if !slots[stage].is_empty() { return slots[stage].clone(); }
+    if slots.iter().enumerate().any(|(i, s)| i != stage && !s.is_empty() && s == &c.address_term) {
+        return auto_address_term(&c.relationship, stage as i64, c.closeness, user_name);
+    }
+    c.address_term.clone()
+}
+
+/// 阶段变化后把存量称呼刷成新阶段生效值（填了用填的，没填自动）。
+fn refresh_address_for_stage(conn: &Connection, c: &CharacterRow, stage: i64) {
+    let slots = address_stage_slots(c);
+    let slot = &slots[stage.clamp(0, 4) as usize];
+    let term = if !slot.is_empty() {
+        slot.clone()
+    } else if c.address_term_manual && slots.iter().all(|s| s.is_empty()) {
+        c.address_term.clone()
+    } else {
+        auto_address_term(&c.relationship, stage, c.closeness, &user_name_of(conn))
+    };
+    let _ = conn.execute(
+        "UPDATE relationships SET address_term=?1 WHERE character_id=?2",
+        params![term, c.id],
+    );
+}
+
+/// 同步已解锁阶段：首次（-1）静默落基线不记事件；之后阶段上升才
+/// 更新并往手账写一条关系变化。失败只记日志不挡主流程，返回有效阶段。
+fn sync_stage(conn: &Connection, c: &CharacterRow) -> i64 {
+    let computed = computed_stage(c);
+    if c.unlocked_stage < 0 {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO relationships(character_id) VALUES(?1)",
+            [c.id],
+        );
+        let _ = conn.execute(
+            "UPDATE relationships SET unlocked_stage=?1 WHERE character_id=?2",
+            params![computed, c.id],
+        );
+        refresh_address_for_stage(conn, c, computed);
+        return computed;
+    }
+    if computed > c.unlocked_stage {
+        let note = stage_change_note(&c.name, c.unlocked_stage, computed);
+        let _ = conn.execute(
+            "UPDATE relationships SET unlocked_stage=?1 WHERE character_id=?2",
+            params![computed, c.id],
+        );
+        refresh_address_for_stage(conn, c, computed);
+        let _ = conn.execute(
+            "INSERT INTO relationship_events(character_id,from_stage,to_stage,note,created_at) \
+             VALUES(?1,?2,?3,?4,?5)",
+            params![c.id, c.unlocked_stage, computed, note, now_iso()],
+        );
+        return computed;
+    }
+    effective_stage(c)
+}
+
+
+/// 有效开场白列表（C 批 S4 孤儿处理）：主开场非空时 [主]+备选；
+/// 存量孤儿（主空备选有）直接用备选，选幕/开演索引都按这个列表走，
+/// 不出现「能选开场但没卡可开演」。
+fn effective_greetings(c: &CharacterRow) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    if !c.theater_opening.trim().is_empty() {
+        out.push(c.theater_opening.as_str());
+    }
+    out.extend(c.alternate_greetings.iter().map(|g| g.as_str()));
+    out
+}
+
+/// 卡片开场白按内容定的分寸 level（剧场级 L2/暧昧 L1/其余 L0）。
+/// 主开场为空时按第一条有效开场（孤儿备选）定级。
+fn theater_opening_level(c: &CharacterRow) -> Level {
+    classify_content_level(effective_greetings(c).first().copied().unwrap_or(""))
+}
+
+fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
+    // 0.0.19 对话/手账两页区分：都用已有数据换呈现——
+    // 对话页要最近一条消息与时间；手账页要最近日记一句与最近纪念日。
+    let (last_message, last_message_at, last_message_role) = conn
+        .query_row(
+            "SELECT content,created_at,role FROM messages \
+             WHERE character_id=?1 AND kind='daily' AND msg_type!='opening' \
+             ORDER BY id DESC LIMIT 1",
+            [c.id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .map(|(content, at, role)| {
+            (
+                truncate_chars(strip_status_bar(&content).0.trim(), 60),
+                at,
+                role,
+            )
+        })
+        .unwrap_or_default();
+    let (latest_diary_id, diary_snippet): (i64, String) = conn
+        .query_row(
+            "SELECT id,content FROM diaries WHERE character_id=?1 ORDER BY id DESC LIMIT 1",
+            [c.id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .map(|(id, content)| {
+            (
+                id,
+                truncate_chars(content.trim().lines().next().unwrap_or("").trim(), 60),
+            )
+        })
+        .unwrap_or_default();
+    // 0.0.20 手账更新提示：新日记/新记忆超过已读游标才提示+红点，看过消失。
+    let latest_memory_id: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(id),0) FROM memories WHERE character_id=?1",
+            [c.id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let (seen_diary_id, seen_memory_id): (i64, i64) = conn
+        .query_row(
+            "SELECT COALESCE(journal_seen_diary_id,0),COALESCE(journal_seen_memory_id,0) \
+             FROM character_prefs WHERE character_id=?1",
+            [c.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0));
+    let journal_update = if latest_diary_id > seen_diary_id && !diary_snippet.is_empty() {
+        format!("📖 写了新日记 · {diary_snippet}")
+    } else if latest_memory_id > seen_memory_id {
+        "💭 记下了一件新事".to_string()
+    } else {
+        String::new()
+    };
+    let next_anniversary: String = {
+        let today = resolve_local_date(None);
+        let mut best: Option<(i64, String)> = None;
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT title,month,day FROM anniversaries WHERE character_id=?1",
+        ) {
+            if let Ok(rows) = stmt.query_map([c.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (title, month, day) = row;
+                    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+                        continue;
+                    }
+                    // 距下一次还有几天（今年过了算明年）。
+                    let today_days = days_from_civil(today.0, today.1, today.2);
+                    let mut diff = days_from_civil(today.0, month as u32, day as u32)
+                        - today_days;
+                    if diff < 0 {
+                        diff = days_from_civil(today.0 + 1, month as u32, day as u32)
+                            - today_days;
+                    }
+                    let label = if diff == 0 {
+                        format!("今天是「{title}」")
+                    } else {
+                        format!("「{title}」还有 {diff} 天")
+                    };
+                    if best.as_ref().map(|(d, _)| diff < *d).unwrap_or(true) {
+                        best = Some((diff, label));
+                    }
+                }
+            }
+        }
+        best.map(|(_, label)| label).unwrap_or_default()
+    };
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "age": c.age,
+        "summary": c.summary,
+        "avatar_path": c.avatar_path,
+        "relationship": c.relationship,
+        "gender": c.gender,
+        "pronoun": pronoun_for_gender(&c.gender),
+        "address_term": c.address_term,
+        "status_line": status_line(&c.relationship, c.closeness),
+        "routine_status": routine_status(resolve_local_hour(None), c.id),
+        "days_together": met_date(c).map(|met| days_together(met, resolve_local_date(None))),
+        "has_theater_opening": !effective_greetings(c).is_empty(),
+        "theater_opening_level": theater_opening_level(c).as_str(),
+        "stage": effective_stage(c),
+        "stage_name": stage_name(effective_stage(c)),
+        "last_message": last_message,
+        "last_message_at": last_message_at,
+        "last_message_role": last_message_role,
+        "diary_snippet": diary_snippet,
+        "journal_update": journal_update,
+        "next_anniversary": next_anniversary,
+    })
+}
+
+/// 相识日期（本地）：created_at 是 UTC ISO，换算到 UTC+8 日期；
+/// 读不出返回 None，绝不因为日期坏了拖死角色列表。
+fn met_date(c: &CharacterRow) -> Option<(i64, u32, u32)> {
+    // 0.1.1：用户设定的相识日期优先（恋人等亲密关系不必从建档日算起）；
+    // 没设/不合法按真实创建日。用户填多少算多少，不硬编码假天数。
+    parse_met_date(&c.met_date_text).or_else(|| local_date_of_iso(&c.created_at))
+}
+
+/// 纪念日上下文（日常/主动/日记注入）：今天正好是某个纪念日、
+/// 或相识天数到整百/周年时，提醒她自然地提一句；平时不注入，
+/// 不天天念叨。查库失败静默跳过，不挡聊天。
+fn anniversary_context(conn: &Connection, c: &CharacterRow, local_time: Option<&str>) -> String {
+    let today = resolve_local_date(local_time);
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(met) = met_date(c) {
+        let days = days_together(met, today);
+        if days > 1 && (days % 100 == 0 || anniversary_is_today(met.1, met.2, today)) {
+            lines.push(format!(
+                "今天是你们相识的第 {days} 天，也是相识纪念日。可以自然地提一句、带一点仪式感，不要像报数一样念出来。"
+            ));
+        } else if days > 1 {
+            lines.push(format!("你们已经相识 {days} 天了（心里有数即可，不用主动报数）。"));
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT COALESCE(CAST(title AS TEXT),''),COALESCE(CAST(month AS INTEGER),1),\
+         COALESCE(CAST(day AS INTEGER),1) FROM anniversaries WHERE character_id=?1",
+    ) {
+        if let Ok(rows) = stmt.query_map([c.id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        }) {
+            for row in rows.flatten() {
+                let (title, month, day) = row;
+                if !title.trim().is_empty()
+                    && anniversary_is_today(month as u32, day as u32, today)
+                {
+                    lines.push(format!(
+                        "今天是「{}」这个日子，对你们有特别的意义。聊天时自然地提一句、带一点仪式感，不要像提醒事项一样念出来。",
+                        title.trim()
+                    ));
+                }
+            }
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("【日子】\n{}\n", lines.join("\n"))
+    }
+}
+
+fn character_detail(c: &CharacterRow) -> Value {
+    let mut detail = json!({
+        "id": c.id,
+        "name": c.name,
+        "age": c.age,
+        "summary": c.summary,
+        "description": c.description,
+        "avatar_path": c.avatar_path,
+        "relationship": c.relationship,
+        "gender": c.gender,
+        "pronoun": pronoun_for_gender(&c.gender),
+        "source": c.source,
+        "theater_opening": c.theater_opening,
+        "has_theater_opening": !effective_greetings(c).is_empty(),
+        "theater_opening_level": theater_opening_level(c).as_str(),
+        "closeness": c.closeness,
+        "trust": c.trust,
+        "initiative": c.initiative,
+        "address_term": c.address_term,
+        "status_line": status_line(&c.relationship, c.closeness),
+        "closeness_text": closeness_text(c.closeness),
+        "trust_text": trust_text(c.trust),
+        "initiative_text": initiative_text(c.initiative),
+        "created_at": c.created_at,
+        "routine_status": routine_status(resolve_local_hour(None), c.id),
+        "days_together": met_date(c).map(|met| days_together(met, resolve_local_date(None))),
+        "stage": effective_stage(c),
+        "stage_name": stage_name(effective_stage(c)),
+        "stage_unlock_text": stage_unlock_text_for(effective_stage(c), &c.gender),
+        "stage_next_hint": stage_next_hint_for(effective_stage(c), &c.gender),
+        "city": c.city,
+        "card_system_prompt_len": c.card_system_prompt.chars().count(),
+        "card_post_history_len": c.card_post_history.chars().count(),
+        "use_card_system_prompt": c.use_card_system_prompt,
+        "use_card_post_history": c.use_card_post_history,
+        "emotion_value": current_emotion(c),
+        "emotion_text": emotion_label(current_emotion(c)),
+        "emotion_reason": if current_emotion(c).abs() >= 0.05 { c.emotion_reason.clone() } else { String::new() },
+    });
+    // 0.1.1：卡指令全文/原版/相识日期（分开插入，避 json! 递归上限）。
+    if let Some(obj) = detail.as_object_mut() {
+        obj.insert("card_system_prompt".into(), json!(c.card_system_prompt));
+        obj.insert("card_post_history".into(), json!(c.card_post_history));
+        obj.insert("theater_prompt".into(), json!(c.theater_prompt));
+        obj.insert("card_system_prompt_original".into(),
+            json!(c.card_system_prompt_original));
+        obj.insert("card_post_history_original".into(),
+            json!(c.card_post_history_original));
+        obj.insert("met_date".into(),
+            json!(met_date(c).map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}"))));
+        obj.insert("met_date_set".into(),
+            json!(parse_met_date(&c.met_date_text).is_some()));
+        // C 批：称呼手动优先标记 + 备选开场白全文（资料页编辑/删除用）。
+        obj.insert("address_term_manual".into(), json!(c.address_term_manual));
+        obj.insert("address_terms_by_stage".into(), json!(address_stage_slots(c)));
+        obj.insert("alternate_greetings".into(), json!(c.alternate_greetings));
+    }
+    detail
+}
+
+/// 当前情绪（按半衰期 36 小时衰减后）。存量默认 0 中性。
+fn current_emotion(c: &CharacterRow) -> f64 {
+    let hours = days_since(&c.emotion_updated_at) * 24.0;
+    if c.emotion_updated_at.trim().is_empty() { 0.0 } else { decayed_emotion(c.emotion_value, hours) }
+}
+
+/// 情绪注入（日常/主动/日记）：只在明显偏离中性时注入，避免天天念心情。
+fn emotion_context(c: &CharacterRow) -> String {
+    let v = current_emotion(c);
+    if v.abs() < 0.1 { return String::new(); }
+    let reason = if c.emotion_reason.trim().is_empty() { String::new() }
+        else { format!("（因为{}）", c.emotion_reason.trim()) };
+    format!("【你现在的心情】{}{}。让它自然影响你的语气和话量，不要直接报数值，也不要每句都提。\n",
+        emotion_label(v), reason)
+}
+
+/// 建角色 + 按关系类型写 relationships 初始值 + 默认 prefs。返回新 id。
+#[allow(clippy::too_many_arguments)]
+fn insert_character(
+    conn: &Connection,
+    name: &str,
+    age: Option<i64>,
+    summary: &str,
+    description: &str,
+    relationship: &str,
+    gender: &str,
+    source: &str,
+    theater_opening: &str,
+) -> Result<i64, Response> {
+    let rel = if relationship.trim().is_empty() {
+        "陌生人"
+    } else {
+        relationship.trim()
+    };
+    conn.execute(
+        "INSERT INTO characters(name,age,summary,description,avatar_path,relationship,gender,source,theater_opening,created_at) \
+         VALUES(?1,?2,?3,?4,'',?5,?6,?7,?8,?9)",
+        params![
+            name, age, summary, description, rel, normalize_gender(gender), source,
+            theater_opening, now_iso()
+        ],
+    )
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let id = conn.last_insert_rowid();
+    let (closeness, trust, initiative, address_term) = relationship_init(rel);
+    conn.execute(
+        "INSERT INTO relationships(character_id,closeness,trust,initiative,address_term,level,unlocked_stage) \
+         VALUES(?1,?2,?3,?4,?5,'L0',?6)",
+        params![
+            id,
+            closeness,
+            trust,
+            initiative,
+            address_term,
+            relationship_stage(rel, closeness, trust, initiative)
+        ],
+    )
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO character_prefs(character_id,theater_level_enabled,proactive_freq,level) \
+         VALUES(?1,0,'normal','L0')",
+        [id],
+    )
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    Ok(id)
+}
+
+async fn health() -> Response { ok_json(json!({"ok": true})) }
+
+/// 运行日志：GET 查看/导出、POST 前端上报、DELETE 清空。
+/// 落盘统一走 app_log（512KB 轮转 + 密钥/聊天内容脱敏 + 防注入清洗）。
+async fn get_logs(State(state): State<Arc<AppState>>) -> ApiResult {
+    Ok(ok_json(json!({"text": read_logs(&state.db_path)})))
+}
+async fn post_log(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> ApiResult {
+    app_log(
+        &state.db_path,
+        opt_str(&body, "level").as_deref().unwrap_or("INFO"),
+        opt_str(&body, "event").as_deref().unwrap_or("app"),
+        &opt_str(&body, "message").unwrap_or_default(),
+    );
+    Ok(ok_json(json!({"ok": true})))
+}
+async fn delete_logs(State(state): State<Arc<AppState>>) -> ApiResult {
+    clear_logs(&state.db_path);
+    Ok(ok_json(json!({"ok": true})))
+}
+
+async fn list_characters(State(state): State<Arc<AppState>>) -> ApiResult {
+    let conn = state.conn()?;
+    let mut stmt = conn
+        .prepare("SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC")
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let mut ids: Vec<i64> = Vec::new();
+    let mut unreadable = 0usize;
+    for row in stmt
+        .query_map([], |r| r.get::<_, i64>(0))
+        .map_err(|e| {
+            app_log(&state.db_path, "ERROR", "characters.load", &format!("角色列表查询失败：{e}"));
+            err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string())
+        })?
+    {
+        match row {
+            Ok(id) => ids.push(id),
+            Err(_) => unreadable += 1,
+        }
+    }
+    drop(stmt);
+    if unreadable > 0 {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "characters.load",
+            &format!("有 {unreadable} 行角色 id 读不出，已跳过"),
+        );
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        // 单行坏数据跳过并记日志，绝不拖死整表（0.0.14）。
+        match load_character(&conn, id) {
+            Ok(Some(c)) => out.push(character_list_item(&conn, &c)),
+            Ok(None) => {}
+            Err(_) => app_log(
+                &state.db_path,
+                "ERROR",
+                "characters.load",
+                &format!("跳过读不出的角色 id={id}"),
+            ),
+        }
+    }
+    app_log(&state.db_path,"INFO","characters.load",&format!("角色列表返回 {} 位",out.len()));
+    Ok(ok_json(Value::Array(out)))
+}
+
+async fn create_character(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let name = opt_str(&body, "name").unwrap_or_default();
+    if name.trim().is_empty() {
+        return Err(bad_request("名字不能为空。"));
+    }
+    let age = opt_age(&body).flatten();
+    check_age(age)?;
+    let conn = state.conn()?;
+    let description = opt_str(&body, "description").unwrap_or_default();
+    let summary = opt_str(&body, "summary").unwrap_or_default();
+    let summary = if summary.trim().is_empty() {
+        first_sentence_summary(&description)
+    } else {
+        summary.trim().to_string()
+    };
+    let id = insert_character(
+        &conn,
+        name.trim(),
+        age,
+        &summary,
+        description.trim(),
+        &opt_text(&body, "relationship").unwrap_or_else(|| "陌生人".into()),
+        &opt_text(&body, "gender").unwrap_or_else(|| "女".into()),
+        "manual",
+        opt_str(&body, "theater_opening").unwrap_or_default().trim(),
+    )?;
+    if let Some(md) = opt_str(&body, "met_date") {
+        if let Some((y, m, d)) = parse_met_date(&md) {
+            let _ = conn.execute("UPDATE characters SET met_date=?1 WHERE id=?2",
+                params![format!("{y:04}-{m:02}-{d:02}"), id]);
+        }
+    }
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    Ok((StatusCode::CREATED, Json(character_detail(&c))).into_response())
+}
+
+
+/// 导入确认页预览（0.1.0）：只解析不落库。取消导入不写任何数据。
+async fn import_preview(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let card = match body.get("card") {
+        Some(c) if !c.is_null() => c.clone(),
+        _ if body.get("name").is_some() || body.get("data").is_some() || body.get("spec").is_some() => body.clone(),
+        _ => return Err(bad_request("缺少角色卡内容（card），请重新选择角色卡文件。")),
+    };
+    let parsed = parse_tavern_card(&card).map_err(|m| bad_request(&m))?;
+    let (regex_rules, _) = parse_regex_rules_input(&card);
+    // 状态字段：开场白（含多开场白）状态栏里出现的字段名。
+    let mut status_labels: Vec<String> = Vec::new();
+    for text in std::iter::once(&parsed.first_mes).chain(parsed.alternate_greetings.iter()) {
+        for (label, _) in strip_status_bar(text).1 {
+            if !status_labels.contains(&label) { status_labels.push(label); }
+        }
+        // 卡自带状态字段名不在内置白名单里：状态栏标题后的「字段: 值」行也认。
+        let mut in_block = false;
+        for line in text.lines() {
+            let line = line.trim().trim_matches('*');
+            if line.contains("状态栏") || line.eq_ignore_ascii_case("status") {
+                in_block = true; continue;
+            }
+            if in_block {
+                if line.is_empty() { continue; }
+                let parts: Vec<&str> = line.splitn(2, [':', '：']).collect();
+                if parts.len() == 2 {
+                    let label = parts[0].trim().trim_matches(['*', '[', ']', '【', '】']).trim().to_string();
+                    if !label.is_empty() && label.chars().count() <= 12
+                        && !status_labels.contains(&label) {
+                        status_labels.push(label);
+                    }
+                }
+            }
+        }
+    }
+    // 状态栏识别结果（0.1.1 定版）：识别成功用卡的；卡没有/识别不出走默认，
+    // 卡内状态段剥离不污染正文。确认页明说原因。
+    let has_status_marker = std::iter::once(&parsed.first_mes)
+        .chain(parsed.alternate_greetings.iter())
+        .any(|t| t.contains("【状态】") || t.contains("【状态栏】")
+            || t.contains("状态栏") || t.to_ascii_lowercase().contains("status"));
+    let (status_source, status_note) = if !status_labels.is_empty() {
+        ("card", format!("识别到卡自带状态栏（{}），演出时用卡的，默认状态栏不生效。",
+            status_labels.join("、")))
+    } else if has_status_marker {
+        ("unrecognized", "卡里有状态段但没识别出字段，演出时走默认状态栏，卡内状态段会剥离不进正文。".to_string())
+    } else {
+        ("none", "这张卡没有自带状态栏，演出时显示默认状态。".to_string())
+    };
+    // 去开关定版：用户自己的卡不遮蔽，确认页明示分级标注与依据即可，
+    // 卡内指令可勾选启用（由用户负责）。
+    let conn = state.conn()?;
+    let _ = &conn;
+    let theater_level_installed_flag = true;
+    let opening_level = classify_content_level(&parsed.first_mes);
+    let system_level = classify_content_level(&parsed.system_prompt);
+    let post_level = classify_content_level(&parsed.post_history_instructions);
+    let summary_level = classify_content_level(&parsed.summary);
+    // 整卡判定（标注诚实批）：人设/场景（description 合并段）+简介+开场+
+    // 备选开场+示例对话+卡内指令+世界书综合判；含蓄设定靠弱语境聚合。
+    let mut card_sections: Vec<&str> = vec![
+        &parsed.description, &parsed.summary, &parsed.first_mes,
+        &parsed.example_dialogue, &parsed.system_prompt,
+        &parsed.post_history_instructions,
+    ];
+    card_sections.extend(parsed.alternate_greetings.iter().map(|g| g.as_str()));
+    let card_entries: Vec<(String, String, Level)> = parsed.world_entries.iter()
+        .map(|e| (e.keywords.clone(), e.content.clone(), e.level)).collect();
+    let assessment = crate::domain::assess_card_level(&card_sections, &card_entries);
+    let status_l2_count = status_labels.iter()
+        .filter(|l| status_field_level(l, "") == Level::L2).count();
+    let has_theater_level_content = assessment.level == Level::L2 || status_l2_count > 0;
+    let theater_level_evidence = assessment.evidence + status_l2_count;
+    let mask = |text: &str, level: Level| -> String {
+        if !theater_level_installed_flag && level == Level::L2 && !text.trim().is_empty() {
+            "含剧场级内容".to_string()
+        } else {
+            text.to_string()
+        }
+    };
+    let visible_status_labels: Vec<String> = if theater_level_installed_flag {
+        status_labels.clone()
+    } else {
+        status_labels.iter()
+            .filter(|l| status_field_level(l, "") != Level::L2)
+            .cloned()
+            .collect()
+    };
+    let status_note = if !theater_level_installed_flag
+        && visible_status_labels.len() != status_labels.len()
+    {
+        if visible_status_labels.is_empty() {
+            "卡里含剧场级内容，演出时显示默认状态。".to_string()
+        } else {
+            format!(
+                "识别到卡自带状态栏（{}），另含剧场级内容。",
+                visible_status_labels.join("、")
+            )
+        }
+    } else {
+        status_note
+    };
+    Ok(ok_json(json!({
+        "name": parsed.name,
+        "summary": mask(&parsed.summary, summary_level),
+        "description_len": parsed.description.chars().count(),
+        "has_opening": !parsed.first_mes.trim().is_empty(),
+        "opening_preview": if !theater_level_installed_flag && opening_level == Level::L2 {
+            "含剧场级内容".to_string()
+        } else {
+            truncate_chars(strip_status_bar(&parsed.first_mes).0.trim(), 120)
+        },
+        "alternate_greetings": parsed.alternate_greetings.len(),
+        "world_entries": parsed.world_entries.len(),
+        "world_entry_levels": level_counts_json(assessment.entry_levels.iter().copied()),
+        "regex_rules": regex_rules.len(),
+        "status_fields": visible_status_labels,
+        "status_source": status_source,
+        "status_note": status_note,
+        "theater_level_installed": theater_level_installed_flag,
+        "has_theater_level_content": has_theater_level_content,
+        "theater_level_evidence": theater_level_evidence,
+        "system_prompt": mask(&parsed.system_prompt, system_level),
+        "system_prompt_len": parsed.system_prompt.chars().count(),
+        "system_prompt_warnings": if !theater_level_installed_flag && system_level == Level::L2 {
+            Vec::<String>::new()
+        } else {
+            card_instruction_warnings(&parsed.system_prompt)
+        },
+        "post_history_instructions": mask(&parsed.post_history_instructions, post_level),
+        "post_history_len": parsed.post_history_instructions.chars().count(),
+        "post_history_fills_theater_prompt": !parsed.post_history_instructions.trim().is_empty(),
+        "post_history_warnings": if !theater_level_installed_flag && post_level == Level::L2 {
+            Vec::<String>::new()
+        } else {
+            card_instruction_warnings(&parsed.post_history_instructions)
+        },
+    })))
+}
+
+async fn import_character(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    // 入口防护：card 缺失时若 body 本身像一张卡（name/data/spec 任一）直接用 body；
+    // card 为 JSON 字符串、字段类型怪异等由 parse_tavern_card 容错。
+    let card = match body.get("card") {
+        Some(c) if !c.is_null() => c.clone(),
+        _ if body.get("name").is_some() || body.get("data").is_some() || body.get("spec").is_some() => {
+            body.clone()
+        }
+        _ => {
+            app_log(&state.db_path, "WARN", "character.import", "角色卡导入缺少卡内容，已拒绝");
+            return Err(bad_request("缺少角色卡内容（card），请重新选择角色卡文件。"));
+        }
+    };
+    let parsed = parse_tavern_card(&card).map_err(|m| {
+        app_log(&state.db_path, "WARN", "character.import", &format!("角色卡导入校验失败：{m}"));
+        bad_request(&m)
+    })?;
+    let age = opt_age(&body).flatten();
+    check_age(age)?;
+    let relationship = opt_text(&body, "relationship")
+        .filter(|r| !r.trim().is_empty())
+        .unwrap_or_else(|| "陌生人".into());
+    let mut conn = state.conn()?;
+    // 导入即展开宏：description/summary/first_mes/世界书（user_name 空用「你」）。
+    let user_name = user_name_of(&conn);
+    let summary = expand_macros(&parsed.summary, &user_name, &parsed.name);
+    let description = expand_macros(&parsed.description, &user_name, &parsed.name);
+    // 0.0.6：开场白只进小剧场。first_mes 宏展开后原样存 theater_opening
+    // （保留状态栏，剧场开场时再剥离入 status），不写 daily opening 消息，
+    // 日常线不显示、不注入。
+    let first_mes = if parsed.first_mes.trim().is_empty() {
+        parsed.alternate_greetings.first().cloned().unwrap_or_default()
+    } else { parsed.first_mes.clone() };
+    // 多开场白存原文宏，选幕时按本场身份展开；主开场已展开存 theater_opening。
+    let alternate_json = serde_json::to_string(&parsed.alternate_greetings).unwrap_or_else(|_| "[]".into());
+    let theater_opening = expand_macros(&first_mes, &user_name, &parsed.name)
+        .trim()
+        .to_string();
+    let (regex_rules, _) = parse_regex_rules_input(&card);
+    if parsed.world_entries.len() > MAX_WORLD_ENTRIES_PER_CHARACTER
+        || regex_rules.len() > MAX_REGEX_RULES_PER_CHARACTER
+        || parsed.alternate_greetings.len() > MAX_ALTERNATE_GREETINGS
+    {
+        return Err(bad_request(
+            "这张角色卡附带的世界书/正则/多开场白太多，已取消导入（原有数据未改动）。",
+        ));
+    }
+    let imported_regex_rules = regex_rules.len();
+    let imported_world_entries = parsed.world_entries.len();
+    // 整卡导入一个事务：中途失败不留半个角色。
+    let id = {
+        let tx = conn
+            .transaction()
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+        let id = insert_character(
+            &tx,
+            &parsed.name,
+            age,
+            &summary,
+            &description,
+            &relationship,
+            &opt_text(&body, "gender").unwrap_or_else(|| "女".into()),
+            "tavern",
+            &theater_opening,
+        )?;
+        tx.execute("UPDATE characters SET alternate_greetings=?1 WHERE id=?2", params![alternate_json, id]).map_err(db_err)?;
+        // 卡内指令原文存档；系统提示词勾选才注入（原口径）。
+        // PHI 默认填入该角色剧场提示词（只在剧场注入），确认页可取消；
+        // 已有剧场提示词时不覆盖用户已编辑内容。
+        let existing_prompt: String = tx.query_row(
+            "SELECT COALESCE(CAST(theater_prompt AS TEXT),'') FROM characters WHERE id=?1",
+            [id], |r| r.get(0)).unwrap_or_default();
+        // PHI 三选一：theater_prompt（默认，只剧场）/ card_instruction
+        // （每轮生效，日常+剧场）/ none（不启用）。旧字段兼容映射。
+        let phi_placement = opt_str(&body, "phi_placement").unwrap_or_else(|| {
+            if opt_bool(&body, "use_card_post_history").unwrap_or(false) {
+                "card_instruction".to_string()
+            } else if opt_bool(&body, "fill_theater_prompt").unwrap_or(true) {
+                "theater_prompt".to_string()
+            } else {
+                "none".to_string()
+            }
+        });
+        let fill_theater = phi_placement == "theater_prompt"
+            && existing_prompt.trim().is_empty()
+            && !parsed.post_history_instructions.trim().is_empty();
+        tx.execute(
+            "UPDATE characters SET card_system_prompt=?1, card_post_history=?2, \
+             use_card_system_prompt=?3, use_card_post_history=?4, \
+             card_system_prompt_original=?1, card_post_history_original=?2, \
+             theater_prompt=?5 WHERE id=?6",
+            params![
+                parsed.system_prompt, parsed.post_history_instructions,
+                opt_bool(&body, "use_card_system_prompt").unwrap_or(false) as i64,
+                (phi_placement == "card_instruction") as i64,
+                if fill_theater {
+                    truncate_chars(parsed.post_history_instructions.trim(), 12_000)
+                } else { existing_prompt },
+                id
+            ],
+        ).map_err(db_err)?;
+        if let Some(md) = opt_str(&body, "met_date") {
+            if let Some((y, m, d)) = parse_met_date(&md) {
+                tx.execute("UPDATE characters SET met_date=?1 WHERE id=?2",
+                    params![format!("{y:04}-{m:02}-{d:02}"), id])
+                    .map_err(db_err)?;
+            }
+        }
+        // 整卡判定与预览同口径：条目默认随整卡抬升，明显日常保留。
+        let mut import_sections: Vec<String> = vec![
+            description.clone(), summary.clone(), theater_opening.clone(),
+            parsed.example_dialogue.clone(), parsed.system_prompt.clone(),
+            parsed.post_history_instructions.clone(),
+        ];
+        import_sections.extend(parsed.alternate_greetings.iter().cloned());
+        let import_section_refs: Vec<&str> =
+            import_sections.iter().map(|t| t.as_str()).collect();
+        let import_entries: Vec<(String, String, Level)> = parsed.world_entries.iter()
+            .map(|e| (e.keywords.clone(),
+                      expand_macros(&e.content, &user_name, &parsed.name), e.level))
+            .collect();
+        let import_assessment =
+            crate::domain::assess_card_level(&import_section_refs, &import_entries);
+        for (idx, e) in parsed.world_entries.iter().enumerate() {
+            let content = expand_macros(&e.content, &user_name, &parsed.name);
+            // 自动分级：整卡抬升与逐条判定取高（宏展开后再判一次）。
+            let level = import_assessment.entry_levels[idx]
+                .max(classify_world_entry_level(&e.keywords, &content));
+            tx.execute(
+                "INSERT INTO world_entries(character_id,keywords,content,level,enabled,secondary_keywords,is_constant,probability,depth) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![id, e.keywords, content, level.as_str(), e.enabled as i64, e.secondary_keywords, e.is_constant as i64, e.probability, e.depth],
+            )
+            .map_err(db_err)?;
+        }
+        // 酒馆卡正则脚本：data.extensions.regex_scripts + 顶层 regex_scripts。
+        for rule in &regex_rules {
+            insert_regex_rule(&tx, id, rule)?;
+        }
+        tx.commit().map_err(db_err)?;
+        id
+    };
+    let c = load_character(&conn, id)?.ok_or_else(|| {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "character.import",
+            &format!("角色卡导入后角色 id={id} 不可见"),
+        );
+        not_found("角色不存在。")
+    })?;
+    app_log(
+        &state.db_path,
+        "INFO",
+        "character.import",
+        &format!(
+            "角色卡导入成功 id={id} 世界书 {imported_world_entries} 条 正则 {imported_regex_rules} 条"
+        ),
+    );
+    let mut detail = character_detail(&c);
+    detail["imported_world_entries"] = json!(imported_world_entries);
+    detail["world_entry_levels"] = level_counts_json(
+        crate::domain::assess_card_level(
+            &[&description, &summary, &theater_opening, &parsed.example_dialogue,
+              &parsed.system_prompt, &parsed.post_history_instructions],
+            &parsed.world_entries.iter()
+                .map(|e| (e.keywords.clone(), e.content.clone(), e.level))
+                .collect::<Vec<_>>(),
+        ).entry_levels.into_iter(),
+    );
+    detail["imported_regex_rules"] = json!(imported_regex_rules);
+    Ok((StatusCode::CREATED, Json(detail)).into_response())
+}
+
+async fn get_character(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let mut detail = character_detail(&c);
+    if let Some(obj) = detail.as_object_mut() {
+        let user_name = user_name_of(&conn);
+        obj.insert("address_terms_auto".into(), json!((0..5)
+            .map(|s| auto_address_term(&c.relationship, s, c.closeness, &user_name))
+            .collect::<Vec<_>>()));
+        obj.insert("address_term".into(),
+            json!(resolved_address_term(&c, &user_name)));
+    }
+    Ok(ok_json(detail))
+}
+
+async fn update_character(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    // C 批预校验：称呼/备选开场白类型不对先 400，绝不半改其它字段。
+    // null 视为未提供（不改）；清空称呼请传空字符串，删光备选请传 []。
+    let address_term_input: Option<String> = match body.get("address_term") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(v)) => Some(v.clone()),
+        Some(_) => {
+            return Err(bad_request(
+                "称呼要写成文字，这次没有保存（原有数据未改动）。",
+            ))
+        }
+    };
+    let address_slots_input: Option<Vec<String>> = match body.get("address_terms_by_stage") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) if arr.len() <= 5
+            && arr.iter().all(|v| v.is_string()) => Some(
+            (0..5).map(|i| arr.get(i).and_then(|v| v.as_str())
+                .map(|s| truncate_chars(s.trim(), 20)).unwrap_or_default()).collect()),
+        Some(_) => return Err(bad_request(
+            "五阶段称呼要一条条写成文字，这次没有保存（原有数据未改动）。")),
+    };
+    let alternate_input: Option<Vec<String>> = match body.get("alternate_greetings") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => {
+            if arr.len() > MAX_ALTERNATE_GREETINGS {
+                return Err(bad_request(&format!(
+                    "备选开场白太多了（最多 {MAX_ALTERNATE_GREETINGS} 条），这次没有保存（原有数据未改动）。"
+                )));
+            }
+            let mut out: Vec<String> = Vec::new();
+            for v in arr {
+                let Some(text) = v.as_str() else {
+                    return Err(bad_request(
+                        "备选开场白要一条条写成文字，这次没有保存（原有数据未改动）。",
+                    ));
+                };
+                // 与备份口径一致：trim 后截 12000 字，空条过滤。
+                let text = truncate_chars(text.trim(), 12_000);
+                if !text.is_empty() {
+                    out.push(text);
+                }
+            }
+            Some(out)
+        }
+        Some(_) => {
+            return Err(bad_request(
+                "备选开场白要一条条写成文字，这次没有保存（原有数据未改动）。",
+            ))
+        }
+    };
+    // 只更新提供的字段；关系类型变更不重置三维（成长数据保留），
+    // 但手动把关系改深时三维抬到该关系初始下限（只升不降），
+    // 让阶段判定跟上用户亲手定的关系（如改成恋人直接进交心）。
+    for (field, column) in [
+        ("name", "name"),
+        ("summary", "summary"),
+        ("description", "description"),
+        ("relationship", "relationship"),
+        ("gender", "gender"),
+        ("avatar_path", "avatar_path"),
+        ("theater_opening", "theater_opening"),
+        ("city", "city"),
+    ] {
+        if let Some(v) = opt_str(&body, field) {
+            if field == "name" && v.trim().is_empty() {
+                return Err(bad_request("名字不能为空。"));
+            }
+            let value = if field == "gender" {
+                normalize_gender(&v).to_string()
+            } else if field == "theater_opening" {
+                truncate_chars(v.trim(), 12_000)
+            } else {
+                v.trim().to_string()
+            };
+            conn.execute(
+                &format!("UPDATE characters SET {column}=?1 WHERE id=?2"),
+                params![value, id],
+            )
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+        }
+    }
+    // 0.1.1：卡内指令可编辑（注入用编辑版，原版副本不动，可恢复）。
+    for (field, column) in [
+        ("card_system_prompt", "card_system_prompt"),
+        ("card_post_history", "card_post_history"),
+        ("theater_prompt", "theater_prompt"),
+    ] {
+        if let Some(v) = opt_str(&body, field) {
+            conn.execute(
+                &format!("UPDATE characters SET {column}=?1 WHERE id=?2"),
+                params![truncate_chars(&v, 12_000), id],
+            ).map_err(db_err)?;
+        }
+    }
+    if let Some(md) = opt_str(&body, "met_date") {
+        let value = match parse_met_date(&md) {
+            Some((y, m, d)) => format!("{y:04}-{m:02}-{d:02}"),
+            None if md.trim().is_empty() => String::new(),
+            None => return Err(bad_request("相识日期要写成 2025-06-01 这样的格式。")),
+        };
+        conn.execute("UPDATE characters SET met_date=?1 WHERE id=?2", params![value, id])
+            .map_err(db_err)?;
+    }
+    for (field, column) in [
+        ("use_card_system_prompt", "use_card_system_prompt"),
+        ("use_card_post_history", "use_card_post_history"),
+    ] {
+        if let Some(b) = opt_bool(&body, field) {
+            conn.execute(
+                &format!("UPDATE characters SET {column}=?1 WHERE id=?2"),
+                params![b as i64, id],
+            ).map_err(db_err)?;
+        }
+    }
+    if let Some(age) = opt_age(&body) {
+        check_age(age)?;
+        conn.execute("UPDATE characters SET age=?1 WHERE id=?2", params![age, id])
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    }
+    if let Some(rel) = opt_str(&body, "relationship") {
+        if !rel.trim().is_empty() {
+            let (fc, ft, fi, _) = relationship_init(rel.trim());
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO relationships(character_id) VALUES(?1)",
+                [id],
+            );
+            let _ = conn.execute(
+                "UPDATE relationships SET closeness=MAX(closeness,?1), \
+                 trust=MAX(trust,?2), initiative=MAX(initiative,?3) \
+                 WHERE character_id=?4",
+                params![fc, ft, fi, id],
+            );
+        }
+    }
+    // C 批 S3 称呼手动优先：非空写入并标记手动（提取/自动演化不再改）；
+    // 空字符串取消手动，按当前关系/有效阶段/名字自动重算写入。
+    if let Some(raw) = address_term_input {
+        conn.execute(
+            "INSERT OR IGNORE INTO relationships(character_id) VALUES(?1)",
+            [id],
+        )
+        .map_err(db_err)?;
+        let term = truncate_chars(raw.trim(), 20);
+        if term.is_empty() {
+            let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+            let auto = auto_address_term(
+                &c.relationship,
+                effective_stage(&c),
+                c.closeness,
+                &user_name_of(&conn),
+            );
+            conn.execute(
+                "UPDATE relationships SET address_term=?1, address_term_manual=0 \
+                 WHERE character_id=?2",
+                params![auto, id],
+            )
+            .map_err(db_err)?;
+        } else {
+            conn.execute(
+                "UPDATE relationships SET address_term=?1, address_term_manual=1 \
+                 WHERE character_id=?2",
+                params![term, id],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    // 0.1.7 五阶段称呼：全量写五栏；当前阶段填了即生效并标记手动，
+    // 没填按自动值。旧 address_term 单栏输入仍兼容（见上）。
+    if let Some(slots) = address_slots_input {
+        conn.execute("INSERT OR IGNORE INTO relationships(character_id) VALUES(?1)", [id])
+            .map_err(db_err)?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        let stage = effective_stage(&c) as usize;
+        let manual = !slots[stage].is_empty();
+        let term = if manual { slots[stage].clone() } else {
+            auto_address_term(&c.relationship, stage as i64, c.closeness, &user_name_of(&conn))
+        };
+        conn.execute(
+            "UPDATE relationships SET address_terms_by_stage=?1, address_term=?2, \
+             address_term_manual=?3 WHERE character_id=?4",
+            params![serde_json::to_string(&slots).unwrap_or_else(|_| "[]".into()),
+                    term, manual as i64, id],
+        ).map_err(db_err)?;
+    }
+    // C 批 S4 备选开场白全文写（已预校验/过滤/截断）。
+    if let Some(alternates) = alternate_input {
+        conn.execute(
+            "UPDATE characters SET alternate_greetings=?1 WHERE id=?2",
+            params![
+                serde_json::to_string(&alternates).unwrap_or_else(|_| "[]".into()),
+                id
+            ],
+        )
+        .map_err(db_err)?;
+    }
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    sync_stage(&conn, &c);
+    let mut c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    // 孤儿规范化：主开场为空且备选非空时，第一条备选提升为主开场
+    // 并从备选移除（只改备选/只改主开场/存量孤儿保存时都统一收口；
+    // 删光主+备选则保持全空，选幕页无卡片开场幕）。
+    if c.theater_opening.trim().is_empty() && !c.alternate_greetings.is_empty() {
+        let promoted = c.alternate_greetings[0].clone();
+        let rest: Vec<String> = c.alternate_greetings[1..].to_vec();
+        conn.execute(
+            "UPDATE characters SET theater_opening=?1, alternate_greetings=?2 WHERE id=?3",
+            params![
+                promoted,
+                serde_json::to_string(&rest).unwrap_or_else(|_| "[]".into()),
+                id
+            ],
+        )
+        .map_err(db_err)?;
+        c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    }
+    Ok(ok_json(character_detail(&c)))
+}
+
+async fn delete_character(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let n = conn
+        .execute("DELETE FROM characters WHERE id=?1", [id])
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    if n == 0 {
+        return Err(not_found("角色不存在。"));
+    }
+    // 用户自己删光全部角色：置标记，启动时的空库自动恢复不要把角色带回来。
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM characters", [], |r| r.get(0))
+        .unwrap_or(-1);
+    if remaining == 0 {
+        if let Err(e) = set_setting(&conn, crate::db::INTENTIONALLY_EMPTIED_KEY, "1") {
+            app_log(
+                &state.db_path,
+                "ERROR",
+                "characters.delete",
+                &format!("角色已删光但删光标记写入失败，重启可能自动恢复：{e}"),
+            );
+        }
+    }
+    Ok(ok_json(json!({"ok": true})))
+}
+
+// ---------- 消息与聊天 ----------
+
+async fn list_messages(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let session_id: Option<i64> = q.get("session_id").and_then(|s| s.parse().ok());
+    // 带 session_id 且没显式给 kind 时，只按场次过滤（剧场消息）。
+    let kind: Option<&str> = match q.get("kind") {
+        Some(k) => {
+            if k != "daily" && k != "theater" {
+                return Err(bad_request("kind 只能是 daily 或 theater。"));
+            }
+            Some(k.as_str())
+        }
+        None if session_id.is_some() => None,
+        None => Some("daily"),
+    };
+    let limit: i64 = q
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200)
+        .clamp(1, 1000);
+    // 分页游标（0.0.19 流畅度）：before_id 只取比它更早的消息，
+    // 聊天屏先取最近一窗、上滑再一页页往前取，不再一次全量下发。
+    let before_id: Option<i64> = q
+        .get("before_id")
+        .and_then(|s| s.parse().ok())
+        .filter(|v| *v > 0);
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let rows = fetch_messages(&conn, id, kind, session_id, limit, before_id)?;
+    Ok(ok_json(Value::Array(rows)))
+}
+
+/// 取一窗消息（最新在后）。before_id 为游标：只取 id 更小的更早消息。
+fn fetch_messages(
+    conn: &Connection,
+    id: i64,
+    kind: Option<&str>,
+    session_id: Option<i64>,
+    limit: i64,
+    before_id: Option<i64>,
+) -> Result<Vec<Value>, Response> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,kind,msg_type,role,content,level,session_id,created_at,status_json,\
+             COALESCE(quote_content,''),COALESCE(quote_role,'') FROM messages \
+             WHERE character_id=?1 \
+               AND NOT (kind='daily' AND msg_type='opening') \
+               AND (?2 IS NULL OR kind=?2) \
+               AND (?3 IS NULL OR session_id=?3) \
+               AND (?5 IS NULL OR id<?5) \
+             ORDER BY id DESC LIMIT ?4",
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    #[allow(clippy::type_complexity)]
+    let mut raw_rows: Vec<(
+        i64, String, String, String, String, String, Option<i64>, String,
+        Option<String>, String, String,
+    )> = Vec::new();
+    // 坏行跳过必须计数+日志，不能静默消失。
+    let mut skipped = 0usize;
+    for row in stmt
+        .query_map(params![id, kind, session_id, limit, before_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?
+    {
+        match row {
+            Ok(v) => raw_rows.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    drop(stmt);
+    if skipped > 0 {
+        log_conn_error(
+            conn,
+            "messages.load",
+            &format!("角色 id={id} 有 {skipped} 条消息读不出，列表已跳过"),
+        );
+    }
+    let mut rows: Vec<Value> = raw_rows
+        .into_iter()
+        .map(
+            |(
+                mid, mkind, msg_type, role, content, level, session_id, created_at,
+                status_json, quote_content, quote_role,
+            )| {
+                // 日常旧消息展示剥状态栏；剧场消息带 status 数组
+                // （旧剧场消息无 status_json 时现场解析正文里的状态块）。
+                let (content, status) = if mkind == "theater" && role == "assistant" {
+                    let stored = parse_status_json(status_json.as_deref());
+                    if stored.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+                        (content, stored)
+                    } else {
+                        let (clean, fields) = strip_status_bar(&content);
+                        if fields.is_empty() {
+                            (content, json!([]))
+                        } else {
+                            (clean, status_value(&fields))
+                        }
+                    }
+                } else if mkind == "daily" && role == "assistant" {
+                    (strip_status_bar(&content).0, json!([]))
+                } else {
+                    (content, json!([]))
+                };
+                json!({
+                    "id": mid,
+                    "kind": mkind,
+                    "msg_type": msg_type,
+                    "role": role,
+                    "content": content,
+                    "level": level,
+                    "session_id": session_id,
+                    "created_at": created_at,
+                    "status": status,
+                    "quote_content": quote_content,
+                    "quote_role": quote_role,
+                })
+            },
+        )
+        .collect();
+    rows.reverse();
+    Ok(rows)
+}
+
+/// 去开关定版：分级即门控，不再读全局/按角色开关（旧字段保留兼容
+/// 备份，界面与注入逻辑不再读）。恒返回可用，日常仍由
+/// daily_level_allowed 挡住剧场级内容。
+fn theater_level_flags(_conn: &Connection, _character_id: i64) -> (bool, bool) {
+    (true, true)
+}
+
+fn db_err(e: rusqlite::Error) -> Response {
+    err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string())
+}
+
+/// 坏行/整表读失败的 ERROR 日志：很多内部函数只有 Connection 没有
+/// db_path，从连接本身取库路径落盘；取不到（内存库等）退到 stderr。
+/// 绝不静默返回空表冒充「没有数据」。
+fn log_conn_error(conn: &Connection, event: &str, message: &str) {
+    match conn.path() {
+        Some(p) if !p.is_empty() => {
+            app_log(std::path::Path::new(p), "ERROR", event, message)
+        }
+        _ => eprintln!("tazai-server [{event}] {message}"),
+    }
+}
+
+/// settings.user_name（可为空，宏展开时空用「你」）。
+fn user_name_of(conn: &Connection) -> String {
+    get_setting(conn, "user_name")
+}
+
+/// 状态字段 -> JSON 数组 [{label, value}]。
+fn status_value(fields: &[(String, String)]) -> Value {
+    Value::Array(
+        fields
+            .iter()
+            .map(|(label, value)| json!({"label": label, "value": value}))
+            .collect(),
+    )
+}
+
+/// 状态字段 -> messages.status_json 存储串；无状态存 NULL。
+fn status_json_string(fields: &[(String, String)]) -> Option<String> {
+    if fields.is_empty() {
+        None
+    } else {
+        Some(status_value(fields).to_string())
+    }
+}
+
+/// messages.status_json -> JSON 数组；缺失/损坏一律 []。
+fn parse_status_json(raw: Option<&str>) -> Value {
+    raw.and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(|v| v.is_array())
+        .unwrap_or_else(|| json!([]))
+}
+
+/// 某角色全部正则规则（id 升序，应用时按此顺序）。
+/// 计数版：返回 (规则, 读不出的行数)；整表查询失败记 ERROR 日志并
+/// 计 1，绝不静默返回空表冒充「没有规则」（导出会把空表写进备份）。
+fn load_regex_rules_counted(
+    conn: &Connection,
+    character_id: i64,
+) -> (Vec<ParsedRegexRule>, usize) {
+    let mut stmt = match conn.prepare(
+        "SELECT COALESCE(CAST(name AS TEXT),''),COALESCE(CAST(find_regex AS TEXT),''),\
+         COALESCE(CAST(replace_string AS TEXT),''),COALESCE(CAST(placement AS TEXT),'2'),\
+         COALESCE(CAST(enabled AS INTEGER),1),COALESCE(CAST(level AS TEXT),'L0') \
+         FROM regex_rules WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "regex_rules.load",
+                &format!("角色 id={character_id} 正则规则整表查询失败：{e}"),
+            );
+            return (Vec::new(), 1);
+        }
+    };
+    let mapped = match stmt.query_map([character_id], |r| {
+        Ok(ParsedRegexRule {
+            name: r.get(0)?,
+            find_regex: r.get(1)?,
+            replace_string: r.get(2)?,
+            placement: r.get(3)?,
+            enabled: r.get::<_, i64>(4)? != 0,
+            level: Level::parse(&r.get::<_, String>(5)?).unwrap_or(Level::L0),
+        })
+    }) {
+        Ok(m) => m,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "regex_rules.load",
+                &format!("角色 id={character_id} 正则规则整表查询失败：{e}"),
+            );
+            return (Vec::new(), 1);
+        }
+    };
+    let mut rules = Vec::new();
+    let mut skipped = 0usize;
+    for row in mapped {
+        match row {
+            Ok(v) => rules.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        log_conn_error(
+            conn,
+            "regex_rules.load",
+            &format!("角色 id={character_id} 有 {skipped} 条正则规则读不出，已跳过"),
+        );
+    }
+    (rules, skipped)
+}
+
+fn load_regex_rules(conn: &Connection, character_id: i64) -> Vec<ParsedRegexRule> {
+    load_regex_rules_counted(conn, character_id).0
+}
+
+fn insert_regex_rule(
+    conn: &Connection,
+    character_id: i64,
+    rule: &ParsedRegexRule,
+) -> Result<i64, Response> {
+    conn.execute(
+        "INSERT INTO regex_rules(character_id,name,find_regex,replace_string,placement,enabled,level)          VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            character_id,
+            rule.name,
+            rule.find_regex,
+            rule.replace_string,
+            rule.placement,
+            rule.enabled as i64,
+            rule.level.as_str()
+        ],
+    )
+    .map_err(db_err)?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn regex_rule_json(id: i64, character_id: i64, rule: &ParsedRegexRule) -> Value {
+    json!({
+        "id": id,
+        "character_id": character_id,
+        "name": rule.name,
+        "find_regex": rule.find_regex,
+        "replace_string": rule.replace_string,
+        "placement": rule.placement,
+        "enabled": rule.enabled,
+        "level": rule.level.as_str(),
+    })
+}
+
+// ---------- 自定义状态字段（0.0.6） ----------
+
+#[derive(Clone)]
+struct StatusFieldRow {
+    id: i64,
+    character_id: i64,
+    label: String,
+    value: String,
+    enabled: bool,
+    level: Level,
+    sort_order: i64,
+    created_at: String,
+    updated_at: String,
+}
+
+fn status_field_json(f: &StatusFieldRow) -> Value {
+    json!({
+        "id": f.id,
+        "character_id": f.character_id,
+        "label": f.label,
+        "value": f.value,
+        "enabled": f.enabled,
+        "level": f.level.as_str(),
+        "sort_order": f.sort_order,
+        "created_at": f.created_at,
+        "updated_at": f.updated_at,
+    })
+}
+
+/// 某角色全部自定义状态字段（sort_order、id 升序）。
+/// 状态字段列（严格类型容错：NULL/数字/BLOB 先 CAST，不整行读不出）。
+const STATUS_FIELD_COLS: &str = "CAST(id AS INTEGER),CAST(character_id AS INTEGER),\
+    COALESCE(CAST(label AS TEXT),''),COALESCE(CAST(value AS TEXT),''),\
+    COALESCE(CAST(enabled AS INTEGER),1),COALESCE(CAST(level AS TEXT),'L0'),\
+    COALESCE(CAST(sort_order AS INTEGER),0),COALESCE(CAST(created_at AS TEXT),''),\
+    COALESCE(CAST(updated_at AS TEXT),'')";
+
+/// 计数版：整表失败记 ERROR 日志并计 1，坏行计数+日志，不静默空表。
+fn load_status_fields_counted(
+    conn: &Connection,
+    character_id: i64,
+) -> (Vec<StatusFieldRow>, usize) {
+    let mut stmt = match conn.prepare(&format!(
+        "SELECT {STATUS_FIELD_COLS} FROM status_fields \
+         WHERE CAST(character_id AS INTEGER)=?1 \
+         ORDER BY COALESCE(CAST(sort_order AS INTEGER),0) ASC, CAST(id AS INTEGER) ASC"
+    )) {
+        Ok(s) => s,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "status_fields.load",
+                &format!("角色 id={character_id} 状态字段整表查询失败：{e}"),
+            );
+            return (Vec::new(), 1);
+        }
+    };
+    let mapped = match stmt.query_map([character_id], |r| {
+        Ok(StatusFieldRow {
+            id: r.get(0)?,
+            character_id: r.get(1)?,
+            label: r.get(2)?,
+            value: r.get(3)?,
+            enabled: r.get::<_, i64>(4)? != 0,
+            level: Level::parse(&r.get::<_, String>(5)?).unwrap_or(Level::L0),
+            sort_order: r.get(6)?,
+            created_at: r.get(7)?,
+            updated_at: r.get(8)?,
+        })
+    }) {
+        Ok(m) => m,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "status_fields.load",
+                &format!("角色 id={character_id} 状态字段整表查询失败：{e}"),
+            );
+            return (Vec::new(), 1);
+        }
+    };
+    let mut fields = Vec::new();
+    let mut skipped = 0usize;
+    for row in mapped {
+        match row {
+            Ok(v) => fields.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        log_conn_error(
+            conn,
+            "status_fields.load",
+            &format!("角色 id={character_id} 有 {skipped} 条状态字段读不出，已跳过"),
+        );
+    }
+    drop(stmt);
+    // S2 存量重标只升不降：旧版种入时整批按种入幕定级，剧场级字段可能
+    // 错标 L0 串进日常。每次加载按 label+value 重新定级，高于存量才
+    // UPDATE 落库（确有升级才写，不每轮写库）；用户手动标高不降级。
+    // ensure/merge/日常注入都走这里加载，重标必然发生在过滤之前。
+    for f in fields.iter_mut() {
+        let classified = status_field_level(&f.label, &f.value);
+        if classified > f.level {
+            let _ = conn.execute(
+                "UPDATE status_fields SET level=?1 WHERE id=?2",
+                params![classified.as_str(), f.id],
+            );
+            f.level = classified;
+        }
+    }
+    (fields, skipped)
+}
+
+fn load_status_fields(conn: &Connection, character_id: i64) -> Vec<StatusFieldRow> {
+    load_status_fields_counted(conn, character_id).0
+}
+
+/// enabled 且分级允许的自定义字段 (label, value)，保持排序。
+fn enabled_status_pairs(
+    conn: &Connection,
+    character_id: i64,
+    allowed: &dyn Fn(Level) -> bool,
+) -> Vec<(String, String)> {
+    load_status_fields(conn, character_id)
+        .into_iter()
+        .filter(|f| f.enabled && allowed(f.level))
+        .map(|f| (f.label, f.value))
+        .collect()
+}
+
+/// 剧场状态合并落库：模型解析出的同 label 字段更新自定义字段 DB 值，
+/// 返回合并后的 status（自定义打底保序 + 模型独有字段追加）。
+/// 与已禁用/超分级自定义字段同名的解析项直接丢弃，防 L2 字段借模型输出
+/// 串到低分级场景；空值不覆盖。
+fn merge_and_apply_status(
+    conn: &Connection,
+    character_id: i64,
+    parsed: &[(String, String)],
+    allowed: &dyn Fn(Level) -> bool,
+) -> Vec<(String, String)> {
+    // load 时已完成存量重标（只升不降），超分级同名字段不会进 custom_pairs。
+    let all = load_status_fields(conn, character_id);
+    let mut custom_pairs: Vec<(String, String)> = Vec::new();
+    for f in all.iter().filter(|f| f.enabled && allowed(f.level)) {
+        let mut value = f.value.clone();
+        if let Some((_, new_value)) = parsed.iter().rev().find(|(label, v)| {
+            label.trim().eq_ignore_ascii_case(f.label.trim()) && !v.trim().is_empty()
+        }) {
+            // 新值本身超本幕分级（如日常幕心情字段被写成剧场级内容）不应用、
+            // 不落库，保留旧值，防借普通字段名把剧场级内容带上屏。
+            if allowed(status_field_level(&f.label, new_value)) {
+                value = truncate_chars(new_value.trim(), STATUS_FIELD_VALUE_MAX);
+                let _ = conn.execute(
+                    "UPDATE status_fields SET value=?1, updated_at=?2 WHERE id=?3",
+                    params![value, now_iso(), f.id],
+                );
+            }
+        }
+        custom_pairs.push((f.label.clone(), value));
+    }
+    let parsed_filtered: Vec<(String, String)> = parsed
+        .iter()
+        .filter(|(label, value)| {
+            // S2：模型自创字段（不在已存字段里）按 label+value 定级过滤，
+            // 超本幕分级不返回；同名已存字段已在 custom_pairs 里（允许的）
+            // 或应丢弃（禁用/重标后超分级）。
+            allowed(status_field_level(label, value))
+                && (!all.iter()
+                    .any(|f| f.label.trim().eq_ignore_ascii_case(label.trim()))
+                    || custom_pairs
+                        .iter()
+                        .any(|(l, _)| l.trim().eq_ignore_ascii_case(label.trim())))
+        })
+        .cloned()
+        .collect();
+    merge_status_fields(&custom_pairs, &parsed_filtered)
+}
+
+/// 日常 prompt 注入自定义状态：L0/L1 可进日常、L2 永不进日常；
+/// 措辞要求模糊带过，不要像报数据一样念出来。
+fn append_daily_status_fields(system: &mut String, conn: &Connection, c: &CharacterRow) {
+    let allowed = |l: Level| daily_level_allowed(l);
+    let pairs = enabled_status_pairs(conn, c.id, &allowed);
+    if pairs.is_empty() {
+        return;
+    }
+    system.push_str(&format!("【{}现在的状态（心里有数即可，日常聊天里自然带过，不要像报数据一样逐项念出来）】\n", pronoun_for_gender(&c.gender)));
+    for (label, value) in &pairs {
+        if value.trim().is_empty() {
+            system.push_str(&format!("- {label}\n"));
+        } else {
+            system.push_str(&format!("- {label}：{value}\n"));
+        }
+    }
+}
+
+fn status_label_taken(
+    conn: &Connection,
+    character_id: i64,
+    label: &str,
+    exclude_id: Option<i64>,
+) -> bool {
+    load_status_fields(conn, character_id).iter().any(|f| {
+        Some(f.id) != exclude_id && f.label.trim().eq_ignore_ascii_case(label.trim())
+    })
+}
+
+/// 从请求体解析状态字段（POST 全量 / PUT 在 existing 上局部更新）。
+/// label 非空 <=32 字、value <=200 字、level 只能 L0/L1/L2。
+fn status_field_from_body(
+    body: &Value,
+    existing: Option<&StatusFieldRow>,
+) -> Result<(String, String, bool, Level, Option<i64>), Response> {
+    let label_raw = match (body.get("label"), existing) {
+        (Some(_), _) => opt_text(body, "label").unwrap_or_default(),
+        (None, Some(f)) => f.label.clone(),
+        (None, None) => String::new(),
+    };
+    let value_raw = match (body.get("value"), existing) {
+        (Some(_), _) => opt_text(body, "value").unwrap_or_default(),
+        (None, Some(f)) => f.value.clone(),
+        (None, None) => String::new(),
+    };
+    let (label, value) =
+        validate_status_field(&label_raw, &value_raw).map_err(|m| bad_request(&m))?;
+    let enabled = opt_bool(body, "enabled")
+        .unwrap_or_else(|| existing.map(|f| f.enabled).unwrap_or(true));
+    let level = match opt_str(body, "level") {
+        Some(l) if !l.trim().is_empty() => {
+            Level::parse(&l).ok_or_else(|| bad_request("level 只能是 L0、L1 或 L2。"))?
+        }
+        _ => existing.map(|f| f.level).unwrap_or(Level::L0),
+    };
+    let sort_order = opt_i64(body, "sort_order").map(|n| n.clamp(-10_000, 10_000));
+    Ok((label, value, enabled, level, sort_order))
+}
+
+async fn list_status_fields(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    // 没装剧场级插件时剧场级状态字段不显示（已应用的保留在库里）。
+    let theater_level_available = crate::plugins::theater_level_available_for(&conn, id);
+    let rows: Vec<Value> = load_status_fields(&conn, id)
+        .iter()
+        .filter(|f| theater_level_available || f.level != Level::L2)
+        .map(status_field_json)
+        .collect();
+    Ok(ok_json(Value::Array(rows)))
+}
+
+async fn create_status_field(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let (label, value, enabled, level, sort_order) = status_field_from_body(&body, None)?;
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    if level == Level::L2 && !crate::plugins::theater_level_available_for(&conn, id) {
+        return Err(bad_request("含剧场级内容当前不可用。"));
+    }
+    if status_label_taken(&conn, id, &label, None) {
+        return Err(bad_request("已经有同名的状态字段了，换个名字或直接改那一条。"));
+    }
+    let sort_order = sort_order.unwrap_or_else(|| {
+        load_status_fields(&conn, id)
+            .iter()
+            .map(|f| f.sort_order)
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0)
+    });
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+        params![id, label, value, enabled as i64, level.as_str(), sort_order, now],
+    )
+    .map_err(db_err)?;
+    let fid = conn.last_insert_rowid();
+    let field = load_status_fields(&conn, id)
+        .into_iter()
+        .find(|f| f.id == fid)
+        .ok_or_else(|| not_found("状态字段不存在。"))?;
+    Ok((StatusCode::CREATED, Json(status_field_json(&field))).into_response())
+}
+
+fn load_status_field_by_id(conn: &Connection, id: i64) -> Option<StatusFieldRow> {
+    conn.query_row(
+        &format!(
+            "SELECT {STATUS_FIELD_COLS} FROM status_fields WHERE CAST(id AS INTEGER)=?1"
+        ),
+        [id],
+        |r| {
+            Ok(StatusFieldRow {
+                id: r.get(0)?,
+                character_id: r.get(1)?,
+                label: r.get(2)?,
+                value: r.get(3)?,
+                enabled: r.get::<_, i64>(4)? != 0,
+                level: Level::parse(&r.get::<_, String>(5)?).unwrap_or(Level::L0),
+                sort_order: r.get(6)?,
+                created_at: r.get(7)?,
+                updated_at: r.get(8)?,
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+async fn update_status_field(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let existing = load_status_field_by_id(&conn, id)
+        .ok_or_else(|| not_found("状态字段不存在。"))?;
+    let (label, value, enabled, level, sort_order) =
+        status_field_from_body(&body, Some(&existing))?;
+    if level == Level::L2
+        && !crate::plugins::theater_level_available_for(&conn, existing.character_id)
+    {
+        return Err(bad_request("含剧场级内容当前不可用。"));
+    }
+    if status_label_taken(&conn, existing.character_id, &label, Some(id)) {
+        return Err(bad_request("已经有同名的状态字段了，换个名字或直接改那一条。"));
+    }
+    let sort_order = sort_order.unwrap_or(existing.sort_order);
+    conn.execute(
+        "UPDATE status_fields SET label=?1,value=?2,enabled=?3,level=?4,sort_order=?5,updated_at=?6 \
+         WHERE id=?7",
+        params![
+            label,
+            value,
+            enabled as i64,
+            level.as_str(),
+            sort_order,
+            now_iso(),
+            id
+        ],
+    )
+    .map_err(db_err)?;
+    let field = load_status_field_by_id(&conn, id)
+        .ok_or_else(|| not_found("状态字段不存在。"))?;
+    Ok(ok_json(status_field_json(&field)))
+}
+
+async fn delete_status_field(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let n = conn
+        .execute("DELETE FROM status_fields WHERE id=?1", [id])
+        .map_err(db_err)?;
+    if n == 0 {
+        return Err(not_found("状态字段不存在。"));
+    }
+    Ok(ok_json(json!({"ok": true})))
+}
+
+// ---------- 模型多配置 ----------
+
+#[derive(Clone)]
+struct ModelProfile {
+    id: i64,
+    name: String,
+    base_url: String,
+    api_key: String,
+    model: String,
+    is_primary: bool,
+    is_fallback: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+fn profile_from_row(r: &rusqlite::Row) -> rusqlite::Result<ModelProfile> {
+    Ok(ModelProfile {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        base_url: normalize_base_url(&r.get::<_, String>(2)?),
+        api_key: r.get(3)?,
+        model: normalize_model(&r.get::<_, String>(4)?),
+        is_primary: r.get::<_, i64>(5)? != 0,
+        is_fallback: r.get::<_, i64>(6)? != 0,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+    })
+}
+
+/// 模型配置列（严格类型容错：NULL/数字/BLOB 先 CAST，不整行读不出）。
+const PROFILE_COLS: &str = "CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
+    COALESCE(CAST(base_url AS TEXT),''),COALESCE(CAST(api_key AS TEXT),''),\
+    COALESCE(CAST(model AS TEXT),''),COALESCE(CAST(is_primary AS INTEGER),0),\
+    COALESCE(CAST(is_fallback AS INTEGER),0),COALESCE(CAST(created_at AS TEXT),''),\
+    COALESCE(CAST(updated_at AS TEXT),'')";
+
+/// 全部模型配置：主配置在前、备用其次、其余按 id。
+/// 计数版：整表失败记 ERROR 日志并计 1，坏行计数+日志，不静默空表
+/// （导出把空表写进备份、导入整表替换会把配置全清掉）。
+fn load_model_profiles_counted(conn: &Connection) -> (Vec<ModelProfile>, usize) {
+    let mut stmt = match conn.prepare(&format!(
+        "SELECT {PROFILE_COLS} FROM model_profiles \
+         ORDER BY COALESCE(CAST(is_primary AS INTEGER),0) DESC, \
+         COALESCE(CAST(is_fallback AS INTEGER),0) DESC, CAST(id AS INTEGER) ASC"
+    )) {
+        Ok(s) => s,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "model_profiles.load",
+                &format!("模型配置整表查询失败：{e}"),
+            );
+            return (Vec::new(), 1);
+        }
+    };
+    let mapped = match stmt.query_map([], profile_from_row) {
+        Ok(m) => m,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "model_profiles.load",
+                &format!("模型配置整表查询失败：{e}"),
+            );
+            return (Vec::new(), 1);
+        }
+    };
+    let mut profiles = Vec::new();
+    let mut skipped = 0usize;
+    for row in mapped {
+        match row {
+            Ok(v) => profiles.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        log_conn_error(
+            conn,
+            "model_profiles.load",
+            &format!("有 {skipped} 条模型配置读不出，已跳过"),
+        );
+    }
+    (profiles, skipped)
+}
+
+fn load_model_profiles(conn: &Connection) -> Vec<ModelProfile> {
+    load_model_profiles_counted(conn).0
+}
+
+fn load_model_profile(conn: &Connection, id: i64) -> Option<ModelProfile> {
+    conn.query_row(
+        &format!("SELECT {PROFILE_COLS} FROM model_profiles WHERE CAST(id AS INTEGER)=?1"),
+        [id],
+        profile_from_row,
+    )
+    .ok()
+}
+
+/// 主配置（无标记时取第一条，迁移已保证恰好一条主配置）。
+fn primary_model_profile(conn: &Connection) -> Option<ModelProfile> {
+    let profiles = load_model_profiles(conn);
+    profiles
+        .iter()
+        .find(|p| p.is_primary)
+        .cloned()
+        .or_else(|| profiles.into_iter().next())
+}
+
+/// 本次调用的尝试顺序：主配置（有密钥时）-> 备用配置（有密钥且与主不同时）。
+/// 主配置没填密钥、备用有密钥时直接用备用。为空表示无可用密钥。
+fn model_attempt_profiles(conn: &Connection) -> Vec<ModelProfile> {
+    let profiles = load_model_profiles(conn);
+    let primary = profiles
+        .iter()
+        .find(|p| p.is_primary)
+        .cloned()
+        .or_else(|| profiles.first().cloned());
+    let fallback = profiles.iter().find(|p| p.is_fallback).cloned();
+    let mut attempts = Vec::new();
+    if let Some(p) = &primary {
+        if !p.api_key.trim().is_empty() {
+            attempts.push(p.clone());
+        }
+    }
+    if let Some(f) = fallback {
+        if !f.api_key.trim().is_empty()
+            && primary.as_ref().map(|p| p.id) != Some(f.id)
+        {
+            attempts.push(f);
+        }
+    }
+    attempts
+}
+
+/// 对外 JSON：api_key 只回掩码 + 是否已设置，绝不回明文。
+fn profile_json(p: &ModelProfile) -> Value {
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "base_url": p.base_url,
+        "api_key": mask_api_key(&p.api_key),
+        "api_key_set": !p.api_key.trim().is_empty(),
+        "model": p.model,
+        "is_primary": p.is_primary,
+        "is_fallback": p.is_fallback,
+        "created_at": p.created_at,
+        "updated_at": p.updated_at,
+    })
+}
+
+fn validate_base_url(raw: &str) -> Result<String, Response> {
+    let v = raw.trim();
+    if v.is_empty() {
+        return Ok(crate::db::DEFAULT_BASE_URL.to_string());
+    }
+    if !(v.starts_with("http://") || v.starts_with("https://")) {
+        return Err(bad_request(
+            "接口地址要以 http:// 或 https:// 开头，请检查后再保存。",
+        ));
+    }
+    Ok(normalize_base_url(v))
+}
+
+/// 确保有主配置（极端情况下从 settings 镜像重建），返回主配置。
+fn ensure_primary_profile(conn: &Connection) -> Result<ModelProfile, Response> {
+    if let Some(p) = primary_model_profile(conn) {
+        return Ok(p);
+    }
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,created_at,updated_at) \
+         VALUES('默认配置',?1,?2,?3,1,0,?4,?4)",
+        params![
+            normalize_base_url(&get_setting(conn, "base_url")),
+            get_setting(conn, "api_key"),
+            normalize_model(&get_setting(conn, "model")),
+            now
+        ],
+    )
+    .map_err(db_err)?;
+    primary_model_profile(conn)
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", "模型配置读取失败。"))
+}
+
+/// 更新主配置的 base/model/key（settings 兼容接口与备份导入共用），并同步镜像。
+fn update_primary_fields(
+    conn: &Connection,
+    base_url: Option<&str>,
+    model: Option<&str>,
+    api_key: Option<&str>,
+) -> Result<(), Response> {
+    let primary = ensure_primary_profile(conn)?;
+    conn.execute(
+        "UPDATE model_profiles SET base_url=?1, model=?2, api_key=?3, updated_at=?4 WHERE id=?5",
+        params![
+            base_url.map(normalize_base_url).unwrap_or(primary.base_url),
+            model.map(normalize_model).unwrap_or(primary.model),
+            api_key.unwrap_or(&primary.api_key),
+            now_iso(),
+            primary.id
+        ],
+    )
+    .map_err(db_err)?;
+    sync_settings_from_primary(conn)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))
+}
+
+fn no_api_key_err() -> Response {
+    err(
+        StatusCode::BAD_REQUEST,
+        "no_api_key",
+        "尚未配置模型密钥，请先到「我」里的设置填写 API Key，再回来聊天。",
+    )
+}
+
+/// 调上游模型。失败统一分类（0.0.6 兜底契约，中文可重试信息）：
+/// 超时 -> model_timeout(504)；连不上/非 2xx/响应解析失败 -> model_error(502)；
+/// 成功但空回复 -> model_empty(502)。调用方据此不落空助手消息。
+async fn call_model(
+    state: &AppState,
+    profile: &ModelProfile,
+    messages: Vec<Value>,
+) -> Result<String, ModelFailure> {
+    let url = format!("{}/chat/completions", profile.base_url);
+    let resp = state
+        .http
+        .post(&url)
+        .bearer_auth(profile.api_key.trim())
+        .json(&json!({"model": profile.model, "messages": messages, "stream": false}))
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                model_timeout_failure()
+            } else if e.is_builder() {
+                model_error_failure("接口地址不合法，请检查设置里的接口地址")
+            } else {
+                model_error_failure("连不上模型服务，请检查网络和接口地址")
+            }
+        })?;
+    let status = resp.status();
+    // 先读文本再解析：非 JSON 响应体也按分类走，不 panic 不透传长报文。
+    let body_text = resp.text().await.map_err(|e| {
+        if e.is_timeout() {
+            model_timeout_failure()
+        } else {
+            model_error_failure("读取模型响应失败")
+        }
+    })?;
+    let payload: Option<Value> = serde_json::from_str(&body_text).ok();
+    if !status.is_success() {
+        return Err(classify_model_http_failure(
+            status.as_u16(),
+            payload.as_ref(),
+        ));
+    }
+    let payload = payload.ok_or_else(|| model_error_failure("模型返回格式不对"))?;
+    classify_model_payload(&payload)
+}
+
+/// 主配置调用，失败（超时/非 2xx/空回复等）自动切备用配置重试一次；
+/// 仍失败返回友好中文错误（不含任何密钥）。
+async fn call_model_with_fallback(
+    state: &AppState,
+    attempts: &[ModelProfile],
+    messages: Vec<Value>,
+) -> Result<String, ModelFailure> {
+    let Some(primary) = attempts.first() else {
+        return Err(model_error_failure("尚未配置模型密钥"));
+    };
+    let primary_err = match call_model(state, primary, messages.clone()).await {
+        Ok(reply) => return Ok(reply),
+        Err(e) => e,
+    };
+    let Some(fallback) = attempts.get(1) else {
+        return Err(primary_err);
+    };
+    match call_model(state, fallback, messages).await {
+        Ok(reply) => Ok(reply),
+        Err((code, message)) => {
+            let clean = |m: &str, key: &str| {
+                let m = if key.trim().is_empty() {
+                    m.to_string()
+                } else {
+                    m.replace(key.trim(), "****")
+                };
+                m.trim().trim_end_matches('。').to_string()
+            };
+            Err((
+                code,
+                format!(
+                    "主配置和备用配置都调用失败。主配置「{}」：{}；备用配置「{}」：{}。请到模型设置里检查接口地址、API Key 和模型名后重试。",
+                    primary.name,
+                    clean(&primary_err.1, &primary.api_key),
+                    fallback.name,
+                    clean(&message, &fallback.api_key),
+                ),
+            ))
+        }
+    }
+}
+
+/// 上游错误详情：取 error.message/message，截断并抹掉密钥原文。
+fn upstream_error_detail(payload: Option<&Value>, api_key: &str) -> String {
+    let raw = payload
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .or_else(|| v.get("message").and_then(|m| m.as_str()))
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let raw = if api_key.trim().is_empty() {
+        raw
+    } else {
+        raw.replace(api_key.trim(), "****")
+    };
+    truncate_chars(&raw, 120)
+}
+
+/// GET {base}/models 拉模型列表，解析 data[].id（去重保序）。
+/// 失败返回中文原因（不含密钥）。
+async fn fetch_upstream_models(
+    state: &AppState,
+    profile: &ModelProfile,
+) -> Result<Vec<String>, String> {
+    let url = format!("{}/models", profile.base_url);
+    let resp = state
+        .http
+        .get(&url)
+        .bearer_auth(profile.api_key.trim())
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "连接超时，上游没有及时响应".to_string()
+            } else if e.is_builder() {
+                "接口地址不合法，请检查这条配置的接口地址".to_string()
+            } else {
+                "连不上模型服务，请检查网络和接口地址".to_string()
+            }
+        })?;
+    let status = resp.status();
+    let body_text = resp.text().await.map_err(|e| {
+        if e.is_timeout() {
+            "连接超时，读取上游响应失败".to_string()
+        } else {
+            "读取上游响应失败".to_string()
+        }
+    })?;
+    let payload: Option<Value> = serde_json::from_str(&body_text).ok();
+    if !status.is_success() {
+        let detail = upstream_error_detail(payload.as_ref(), &profile.api_key);
+        return Err(if detail.is_empty() {
+            format!("上游返回状态 {}", status.as_u16())
+        } else {
+            format!("上游返回状态 {}：{detail}", status.as_u16())
+        });
+    }
+    let data = payload
+        .as_ref()
+        .and_then(|v| v.get("data"))
+        .and_then(|d| d.as_array())
+        .ok_or_else(|| "上游返回的模型列表格式不对（没有 data 数组）".to_string())?;
+    let mut models: Vec<String> = Vec::new();
+    for item in data {
+        if let Some(id) = item.get("id").and_then(|x| x.as_str()) {
+            let id = id.trim();
+            if !id.is_empty() && !models.iter().any(|m| m == id) {
+                models.push(id.to_string());
+            }
+        }
+    }
+    Ok(models)
+}
+
+/// 距某个 ISO 时间过了多少天（解析失败按 0）。
+fn days_since(iso: &str) -> f64 {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|t| {
+            let secs = chrono::Utc::now()
+                .signed_duration_since(t.with_timezone(&chrono::Utc))
+                .num_seconds();
+            (secs as f64 / 86_400.0).max(0.0)
+        })
+        .unwrap_or(0.0)
+}
+
+/// 对该角色全部记忆施加遗忘衰减并落库（不刷新 last_touched，否则衰减永远重置）。
+fn apply_memory_decay(conn: &Connection, character_id: i64) {
+    let rows: Vec<(i64, f64, f64, String)> = conn
+        .prepare("SELECT id,importance,strength,last_touched FROM memories WHERE character_id=?1")
+        .and_then(|mut stmt| {
+            let mapped = stmt.query_map([character_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            Ok(mapped.filter_map(|r| r.ok()).collect())
+        })
+        .unwrap_or_default();
+    for (mid, importance, strength, last_touched) in rows {
+        let decayed = decayed_strength(strength, importance, days_since(&last_touched));
+        if (decayed - strength).abs() > 0.001 {
+            let _ = conn.execute(
+                "UPDATE memories SET strength=?1 WHERE id=?2",
+                params![decayed, mid],
+            );
+        }
+    }
+}
+
+struct PromptContext {
+    world_hits: Vec<String>,
+    memories: Vec<String>,
+}
+
+/// 收集注入 prompt 的世界书命中 + 相关记忆 top5。
+/// allowed 决定某 level 能否注入（日常/剧场各传自己的过滤，防串账核心）；
+/// 记忆先衰减再排序，被注入的触碰强化 +0.05 并刷新 last_touched。
+fn collect_context(
+    conn: &Connection,
+    character_id: i64,
+    query: &str,
+    hit_text: &str,
+    allowed: &dyn Fn(Level) -> bool,
+    user_name: &str,
+    char_name: &str,
+) -> Result<PromptContext, Response> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,keywords,content,level,COALESCE(secondary_keywords,''),COALESCE(is_constant,0),COALESCE(probability,100),COALESCE(depth,4) FROM world_entries \
+             WHERE character_id=?1 AND enabled=1 ORDER BY id ASC",
+        )
+        .map_err(db_err)?;
+    // 深触发（0.0.23）：常驻恒注入；主关键词命中且次级关键词（若有）也命中；
+    // depth 只看最近 depth 行文本；probability 按条目+文本确定性抽样（0 永不、100 必中）。
+    let world_hits: Vec<String> = stmt
+        .query_map([character_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?,
+                r.get::<_, f64>(6)?, r.get::<_, i64>(7)?))
+        })
+        .map_err(db_err)?
+        .filter_map(|r| r.ok())
+        .filter(|(wid, kw, _, level, secondary, is_const, probability, depth)| {
+            if !Level::parse(level).map(|l| allowed(l)).unwrap_or(false) { return false; }
+            let lines: Vec<&str> = hit_text.lines().collect();
+            let depth = (*depth).clamp(0, 50) as usize;
+            let scoped = if depth == 0 || lines.len() <= depth { hit_text.to_string() }
+                else { lines[lines.len()-depth..].join("\n") };
+            let triggered = *is_const != 0
+                || (keyword_hit(kw, &scoped)
+                    && (secondary.trim().is_empty() || keyword_hit(secondary, &scoped)));
+            if !triggered { return false; }
+            let probability = probability.clamp(0.0, 100.0);
+            if probability >= 100.0 { return true; }
+            if probability <= 0.0 { return false; }
+            let mut hash: u64 = 1469598103934665603;
+            for b in format!("{wid}:{scoped}").bytes() {
+                hash ^= b as u64; hash = hash.wrapping_mul(1099511628211);
+            }
+            (hash % 100) as f64 <= probability
+        })
+        .take(5)
+        .map(|(_, _, content, _, _, _, _, _)| truncate_chars(&expand_macros(&content, user_name, char_name), 800))
+        .collect();
+    drop(stmt);
+    // 插件世界书（地基批）：该角色启用的插件条目与自有世界书同口径
+    // 触发/分级/概率，自有优先、总量仍封顶 5 条，防提示词膨胀。
+    let mut world_hits = world_hits;
+    if world_hits.len() < 5 {
+        for plugin in crate::plugins::plugins_for_character(conn, character_id) {
+            for entry in crate::plugins::world_entries_of(&plugin) {
+                if world_hits.len() >= 5 { break; }
+                if !allowed(entry.level) { continue; }
+                let lines: Vec<&str> = hit_text.lines().collect();
+                let depth = entry.depth.clamp(0, 50) as usize;
+                let scoped = if depth == 0 || lines.len() <= depth {
+                    hit_text.to_string()
+                } else {
+                    lines[lines.len() - depth..].join("\n")
+                };
+                let triggered = entry.is_constant
+                    || (keyword_hit(&entry.keywords, &scoped)
+                        && (entry.secondary_keywords.trim().is_empty()
+                            || keyword_hit(&entry.secondary_keywords, &scoped)));
+                if !triggered { continue; }
+                let probability = entry.probability.clamp(0.0, 100.0);
+                if probability <= 0.0 { continue; }
+                if probability < 100.0 {
+                    let mut hash: u64 = 1469598103934665603;
+                    for b in format!("plugin:{}:{}:{}", entry.plugin_id, entry.entry_id, scoped).bytes() {
+                        hash ^= b as u64;
+                        hash = hash.wrapping_mul(1099511628211);
+                    }
+                    if (hash % 100) as f64 > probability { continue; }
+                }
+                world_hits.push(truncate_chars(
+                    &expand_macros(&entry.content, user_name, char_name), 800));
+            }
+            if world_hits.len() >= 5 { break; }
+        }
+    }
+
+    apply_memory_decay(conn, character_id);
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,content,importance,strength,level,created_at,last_touched \
+             FROM memories WHERE character_id=?1",
+        )
+        .map_err(db_err)?;
+    let mut memories: Vec<(i64, String, f64, usize)> = stmt
+        .query_map([character_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, f64>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(db_err)?
+        .filter_map(|r| r.ok())
+        .filter(|(_, _, _, _, level, _, _)| {
+            Level::parse(level).map(|l| allowed(l)).unwrap_or(false)
+        })
+        // 0.0.6 四层：prompt 只注入长期 + 淡忘，快忘/归档不注入。
+        .filter(|(_, _, importance, strength, _, created_at, last_touched)| {
+            let (layer, _) = memory_layer(
+                *importance,
+                *strength,
+                days_since(created_at),
+                days_since(last_touched),
+            );
+            memory_layer_injectable(layer)
+        })
+        .map(|(mid, content, importance, strength, _, _, _)| {
+            let rel = relevance_score(&content, query);
+            (mid, content, strength * importance, rel)
+        })
+        .collect();
+    drop(stmt);
+    memories.sort_by(|a, b| {
+        b.3.cmp(&a.3)
+            .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    memories.truncate(5);
+    // 被想起的记忆强化：strength +0.05（封顶 1）+ 刷新触碰时间
+    for (mid, _, _, _) in &memories {
+        let _ = conn.execute(
+            "UPDATE memories SET strength=MIN(1.0, strength+0.05), last_touched=?1 WHERE id=?2",
+            params![now_iso(), mid],
+        );
+    }
+    Ok(PromptContext {
+        world_hits,
+        memories: memories
+            .into_iter()
+            .map(|(_, content, _, _)| {
+                truncate_chars(&expand_macros(&content, user_name, char_name), 300)
+            })
+            .collect(),
+    })
+}
+
+/// system 公共部分：人设（宏展开）+ 关系三维人话 + 称呼 + 真实时间。
+/// daily=true 时再注入作息状态（剧场场景时间自成一体，不注入日常作息）。
+fn base_system(c: &CharacterRow, local_time: Option<&str>, user_name: &str, daily: bool) -> String {
+    let mut system = String::new();
+    system.push_str(&format!("你是{}，一个真实生活着的人。\n", c.name));
+    system.push_str(&format!(
+        "你的性别是{}，别人称呼你时用代词「{}」。\n",
+        c.gender,
+        pronoun_for_gender(&c.gender)
+    ));
+    if let Some(age) = c.age {
+        system.push_str(&format!("你今年{age}岁。\n"));
+    }
+    if !c.summary.is_empty() {
+        system.push_str(&format!(
+            "一句话的你：{}\n",
+            expand_macros(&c.summary, user_name, &c.name)
+        ));
+    }
+    if !c.description.is_empty() {
+        system.push_str(&format!(
+            "关于你：\n{}\n",
+            truncate_chars(&expand_macros(&c.description, user_name, &c.name), 4000)
+        ));
+    }
+    if !user_name.trim().is_empty() {
+        system.push_str(&format!("对方的名字是「{}」。\n", user_name.trim()));
+    }
+    system.push_str(&format!(
+        "你们的关系是「{}」，{}，{}，{}。你称呼对方为「{}」。\n",
+        c.relationship,
+        closeness_text(c.closeness),
+        trust_text(c.trust),
+        initiative_text(c.initiative),
+        c.address_term
+    ));
+    system.push_str(&stage_context_for(effective_stage(c), &c.gender));
+    system.push('\n');
+    system.push_str(&resolve_time_context(local_time));
+    system.push('\n');
+    if daily {
+        let hour = resolve_local_hour(local_time);
+        system.push_str(&format!(
+            "你现在{}，过着自己的日子。聊天时自然带过就好，不要像报备行程一样逐项汇报，也不要每句都提。\n",
+            routine_status(hour, c.id)
+        ));
+        if is_stranger_like(&c.relationship) && c.closeness < 0.30 {
+            system.push_str("你们还不熟：称呼和语气保持克制礼貌，不要过分亲昵。\n");
+        } else {
+            system.push_str("称呼对方时自然地用上面的称呼，不用每句都喊，偶尔带出来才像真人。\n");
+        }
+    }
+    // 0.1.0：卡内 system_prompt 仅用户在导入确认页勾选后注入，只对该角色。
+    if c.use_card_system_prompt && !c.card_system_prompt.trim().is_empty() {
+        system.push_str(&format!(
+            "【角色卡指令（用户已确认启用）】{}\n",
+            truncate_chars(&expand_macros(c.card_system_prompt.trim(), user_name, &c.name), 4000)
+        ));
+    }
+    system
+}
+
+/// 0.1.0：卡内 post_history_instructions 勾选后作为历史之后的系统指令追加。
+fn push_post_history(messages: &mut Vec<Value>, c: &CharacterRow, user_name: &str, theater: bool) {
+    if c.use_card_post_history && !c.card_post_history.trim().is_empty() {
+        messages.push(json!({
+            "role": "system",
+            "content": truncate_chars(
+                &expand_macros(c.card_post_history.trim(), user_name, &c.name), 4000),
+        }));
+    }
+    // 每角色剧场提示词（像酒馆 PHI）：默认空、无预置；写了只在该角色
+    // 剧场演出时于历史后注入，日常永不读，清空即关。
+    if theater && !c.theater_prompt.trim().is_empty() {
+        messages.push(json!({
+            "role": "system",
+            "content": format!("【剧场提示词】{}", truncate_chars(
+                &expand_macros(c.theater_prompt.trim(), user_name, &c.name), 4000)),
+        }));
+    }
+}
+
+fn append_context(system: &mut String, ctx: &PromptContext) {
+    if !ctx.world_hits.is_empty() {
+        system.push_str("【你知道的事】\n");
+        for w in &ctx.world_hits {
+            system.push_str(&format!("- {w}\n"));
+        }
+    }
+    if !ctx.memories.is_empty() {
+        system.push_str("【你记得的事】\n");
+        for m in &ctx.memories {
+            system.push_str(&format!("- {m}\n"));
+        }
+    }
+}
+
+/// 组装日常聊天 prompt（chat 与重新生成共用，保证分寸/记忆/引用注入一致）。
+/// before_id 给定时只取它之前的历史（重新生成任意一条 TA 消息时用）。
+fn build_daily_messages(
+    conn: &Connection,
+    c: &CharacterRow,
+    local_time: Option<&str>,
+    before_id: Option<i64>,
+    query_text: &str,
+) -> Result<(Vec<Value>, bool, String), Response> {
+    let id = c.id;
+    let user_name = user_name_of(conn);
+    let (tl_global, tl_char) = theater_level_flags(conn, id);
+    let age = c.age;
+    let l1_allowed = daily_level_allowed(Level::L1)
+        && (effective_stage(c) >= 2 || is_intimate_relationship(&c.relationship));
+    let allowed = |l: Level| daily_level_allowed(l);
+    let mut stmt = conn
+        .prepare(
+            "SELECT role,content,level,COALESCE(quote_content,''),COALESCE(quote_role,'') \
+             FROM messages \
+             WHERE character_id=?1 AND kind='daily' AND msg_type<>'opening' \
+               AND (?2 IS NULL OR id<?2) \
+             ORDER BY id DESC LIMIT 20",
+        )
+        .map_err(db_err)?;
+    let mut history: Vec<(String, String)> = stmt
+        .query_map(params![id, before_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })
+        .map_err(db_err)?
+        .filter_map(|r| r.ok())
+        .filter(|(_, _, level, _, _)| {
+            Level::parse(level).map(|l| allowed(l)).unwrap_or(false)
+        })
+        .map(|(role, content, _, quote_content, quote_role)| {
+            let injected = if role == "assistant" {
+                expand_macros(&strip_status_bar(&content).0, &user_name, &c.name)
+            } else {
+                expand_macros(&content, &user_name, &c.name)
+            };
+            // 引用回复：模型明确知道这句在回哪一句（原文标注，不改存储原文）。
+            let injected = if quote_content.trim().is_empty() {
+                injected
+            } else {
+                let who = if quote_role == "assistant" { "你" } else { "对方" };
+                format!(
+                    "（引用{who}刚才说的：「{}」）\n{}",
+                    expand_macros(quote_content.trim(), &user_name, &c.name),
+                    injected
+                )
+            };
+            (role, injected)
+        })
+        .collect();
+    drop(stmt);
+    history.reverse();
+    let expanded_text = expand_macros(query_text, &user_name, &c.name);
+    let hit_text = {
+        let mut t = expanded_text.clone();
+        for (_, content) in history.iter().rev().take(4) {
+            t.push('\n');
+            t.push_str(content);
+        }
+        t
+    };
+    let ctx = collect_context(conn, id, &expanded_text, &hit_text, &allowed, &user_name, &c.name)?;
+    let mut system = base_system(c, local_time, &user_name, true);
+    system.push_str("你正在和对方日常聊天。\n");
+    if l1_allowed {
+        system.push_str(
+            "这是日常聊天：可以暧昧、亲昵，程度跟着你们的关系走；但剧场级内容只属于小剧场，日常里自然带过、不要展开。\n",
+        );
+    } else {
+        system.push_str(
+            "这是日常聊天：保持日常分寸，不写超出日常分寸的内容；若对方往那个方向带，自然转移话题，不说教、不硬拒。\n",
+        );
+    }
+    system.push_str(
+        "像真人发消息那样说话：口语、自然、长短随心情，不要像客服或旁白，不要提自己是 AI 或模型。\n",
+    );
+    system.push_str(DAILY_STYLE_GUIDE);
+    system.push_str(&plugin_pack_context(conn, id, &allowed, false, &user_name, &c.name));
+    append_daily_status_fields(&mut system, conn, c);
+    system.push_str(&anniversary_context(conn, c, local_time));
+    system.push_str(&emotion_context(c));
+    system.push_str(&life_context(conn, c, local_time, "chat").0);
+    system.push_str(&weather_context(conn, c, &get_setting(conn, "user_city")));
+    append_context(&mut system, &ctx);
+    let mut messages = assemble_prompt(&system, &history);
+    push_post_history(&mut messages, c, &user_name, false);
+    Ok((messages, l1_allowed, user_name))
+}
+
+async fn chat(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let text = opt_str(&body, "text").unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err(bad_request("消息不能为空。"));
+    }
+    let text = text.trim().to_string();
+    let local_time = opt_str(&body, "local_time");
+    let quote_message_id = opt_i64(&body, "quote_message_id").filter(|v| *v > 0);
+    // S10：天气刷新放后台，本轮用旧缓存组装，不等网络（缓存过期时
+    // 双城市串行试变体最长十几秒，不能卡在发送前）。
+    {
+        let bg_state = state.clone();
+        tokio::spawn(async move { refresh_weather(&bg_state, id).await; });
+    }
+    // 同步块：查库 + 组装 prompt。块内 Statement/Connection 不跨 await，保证 future 为 Send。
+    let (messages, profiles, l1_allowed, user_name, char_name, user_message_id) = {
+        let conn = state.conn()?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+
+        // 引用回复（0.0.20）：引用必须是本角色日常消息，原文存 quote_*，
+        // 注入模型时标注；找不到引用就当普通发送，不挡聊天。
+        let (quote_content, quote_role): (String, String) = quote_message_id
+            .and_then(|mid| {
+                conn.query_row(
+                    "SELECT content,role FROM messages \
+                     WHERE id=?1 AND character_id=?2 AND kind='daily' AND msg_type<>'opening'",
+                    params![mid, id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            })
+            .map(|(content, role)| {
+                (strip_status_bar(&content).0.trim().to_string(), role)
+            })
+            .unwrap_or_default();
+
+        // 先存用户消息原文（日常线，L0；宏只在注入模型时展开，不改原文）
+        conn.execute(
+            "INSERT INTO messages(character_id,kind,role,content,level,quote_content,quote_role,created_at) \
+             VALUES(?1,'daily','user',?2,'L0',?3,?4,?5)",
+            params![id, text, quote_content, quote_role, now_iso()],
+        )
+        .map_err(db_err)?;
+        let user_message_id = conn.last_insert_rowid();
+
+        let profiles = model_attempt_profiles(&conn);
+        if profiles.is_empty() {
+            return Err(no_api_key_err());
+        }
+
+        let (messages, l1_allowed, user_name) =
+            build_daily_messages(&conn, &c, local_time.as_deref(), None, &text)?;
+        (messages, profiles, l1_allowed, user_name, c.name.clone(), user_message_id)
+    };
+    let raw_reply = call_model_with_fallback(&state, &profiles, messages)
+        .await
+        .map_err(model_err)?;
+    // 日常回复落库前：宏展开 + 状态栏剥离（状态不进日常）；正则日常永不应用。
+    let (reply, _) = strip_status_bar(&expand_macros(&raw_reply, &user_name, &char_name));
+    if reply.trim().is_empty() {
+        // 模型只回了状态栏/空内容：按 model_empty 报错，不落空助手消息。
+        return Err(model_err(model_empty_failure()));
+    }
+    let reply_level = if l1_allowed { "L1" } else { "L0" };
+    let (address_term, turns, reply_message_id) = {
+        let conn = state.conn()?;
+        conn.execute(
+            "INSERT INTO messages(character_id,kind,role,content,level,created_at) \
+             VALUES(?1,'daily','assistant',?2,?3,?4)",
+            params![id, reply, reply_level, now_iso()],
+        )
+        .map_err(db_err)?;
+        let reply_message_id = conn.last_insert_rowid();
+        // 记忆提取计数：攒满 6 轮后台提取，不阻塞聊天回复。
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO relationships(character_id) VALUES(?1)",
+            [id],
+        );
+        let _ = conn.execute(
+            "UPDATE relationships SET turns_since_extract=turns_since_extract+1 WHERE character_id=?1",
+            [id],
+        );
+        let turns: i64 = conn
+            .query_row(
+                "SELECT turns_since_extract FROM relationships WHERE character_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let address_term = load_character(&conn, id)?
+            .map(|c| c.address_term)
+            .unwrap_or_else(|| "你".to_string());
+        (address_term, turns, reply_message_id)
+    };
+    // 0.1.1：明确情绪事件（礼物/惊喜/委屈/吵架…）当轮就提取，
+    // 不等攒满 6 轮——说了买礼物，手账心情立刻要有反应。
+    if turns >= 6 || has_emotion_event(&text) {
+        let bg_state = state.clone();
+        tokio::spawn(async move {
+            // 提取失败不影响聊天：计数与游标保留，下次攒够再重试。
+            let _ = run_extraction(&bg_state, id).await;
+        });
+    }
+    // 生活事件按时段补生成（下午/晚上到点再补，早上不提前编）。
+    {
+        let bg_state = state.clone();
+        let lt = local_time.clone();
+        tokio::spawn(async move {
+            ensure_life_events_mode(&bg_state, lt.as_deref(), true).await;
+        });
+    }
+    Ok(ok_json(json!({
+        "reply": reply,
+        "address_term": address_term,
+        "user_message_id": user_message_id,
+        "reply_message_id": reply_message_id,
+    })))
+}
+
+// ---------- 消息长按菜单（0.0.20）：记住这句 / 删除 / 重新生成 / 手账已读 ----------
+
+fn load_daily_message(
+    conn: &Connection,
+    character_id: i64,
+    message_id: i64,
+) -> Result<Option<(String, String, String)>, Response> {
+    conn.query_row(
+        "SELECT role,content,level FROM messages \
+         WHERE id=?1 AND character_id=?2 AND kind='daily' AND msg_type<>'opening'",
+        params![message_id, character_id],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(db_err)
+}
+
+/// 让她记住这句：钉为重要记忆（importance/strength 拉满，衰减有下限不淡忘）。
+/// 同一句重复点不重复记。level 跟随原消息，日常分寸不串账。
+async fn remember_message(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, mid)): AxumPath<(i64, i64)>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let (role, content, level) =
+        load_daily_message(&conn, id, mid)?.ok_or_else(|| not_found("这条消息不存在。"))?;
+    let clean = strip_status_bar(&content).0.trim().to_string();
+    if clean.is_empty() {
+        return Err(bad_request("这条消息没有可记住的内容。"));
+    }
+    let memory_content = if role == "assistant" {
+        format!("{}说过：「{}」", c.name, clean)
+    } else {
+        format!("对方说过：「{}」", clean)
+    };
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE character_id=?1 AND content=?2",
+            params![id, memory_content],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if exists == 0 {
+        let now = now_iso();
+        conn.execute(
+            "INSERT INTO memories(character_id,content,importance,strength,level,last_touched,created_at) \
+             VALUES(?1,?2,1.0,1.0,?3,?4,?4)",
+            params![id, memory_content, level, now],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(ok_json(json!({"ok": true, "already": exists > 0})))
+}
+
+/// 删除一条日常消息（前端已确认）。只删本角色 daily 消息。
+async fn delete_message(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, mid)): AxumPath<(i64, i64)>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let changed = conn
+        .execute(
+            "DELETE FROM messages WHERE id=?1 AND character_id=?2 AND kind='daily' AND msg_type<>'opening'",
+            params![mid, id],
+        )
+        .map_err(db_err)?;
+    if changed == 0 {
+        return Err(not_found("这条消息不存在。"));
+    }
+    Ok(ok_json(json!({"ok": true})))
+}
+
+/// 重新生成任意一条 TA 的日常回复：用它之前的历史重组 prompt，
+/// 新回复原地替换旧内容（后面的对话保留）。失败时旧回复不动。
+async fn regenerate_message(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, mid)): AxumPath<(i64, i64)>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let local_time = opt_str(&body, "local_time");
+    let (messages, profiles, user_name, char_name) = {
+        let conn = state.conn()?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        let (role, _, _) =
+            load_daily_message(&conn, id, mid)?.ok_or_else(|| not_found("这条消息不存在。"))?;
+        if role != "assistant" {
+            return Err(bad_request("只能重新生成TA的回复。"));
+        }
+        let profiles = model_attempt_profiles(&conn);
+        if profiles.is_empty() {
+            return Err(no_api_key_err());
+        }
+        // 查询文本用它前面最近一条用户消息，世界书/记忆触发贴合原语境。
+        let query_text: String = conn
+            .query_row(
+                "SELECT content FROM messages WHERE character_id=?1 AND kind='daily' \
+                 AND msg_type<>'opening' AND role='user' AND id<?2 ORDER BY id DESC LIMIT 1",
+                params![id, mid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .flatten()
+            .unwrap_or_default();
+        let (messages, _, user_name) =
+            build_daily_messages(&conn, &c, local_time.as_deref(), Some(mid), &query_text)?;
+        (messages, profiles, user_name, c.name.clone())
+    };
+    let raw_reply = call_model_with_fallback(&state, &profiles, messages)
+        .await
+        .map_err(model_err)?;
+    let (reply, _) = strip_status_bar(&expand_macros(&raw_reply, &user_name, &char_name));
+    if reply.trim().is_empty() {
+        return Err(model_err(model_empty_failure()));
+    }
+    let conn = state.conn()?;
+    let changed = conn
+        .execute(
+            "UPDATE messages SET content=?1 WHERE id=?2 AND character_id=?3 AND kind='daily'",
+            params![reply, mid, id],
+        )
+        .map_err(db_err)?;
+    if changed == 0 {
+        return Err(not_found("这条消息不存在。"));
+    }
+    Ok(ok_json(json!({"reply": reply, "message_id": mid})))
+}
+
+/// 手账已读：点进手账后把日记/记忆游标推到最新，更新提示与红点消失。
+async fn journal_seen(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO character_prefs(character_id) VALUES(?1)",
+        [id],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "UPDATE character_prefs SET \
+         journal_seen_diary_id=COALESCE((SELECT MAX(id) FROM diaries WHERE character_id=?1),0),\
+         journal_seen_memory_id=COALESCE((SELECT MAX(id) FROM memories WHERE character_id=?1),0) \
+         WHERE character_id=?1",
+        [id],
+    )
+    .map_err(db_err)?;
+    Ok(ok_json(json!({"ok": true})))
+}
+
+// ---------- 模型配置 CRUD ----------
+
+async fn list_model_profiles(State(state): State<Arc<AppState>>) -> ApiResult {
+    let conn = state.conn()?;
+    let profiles: Vec<Value> = load_model_profiles(&conn).iter().map(profile_json).collect();
+    Ok(ok_json(Value::Array(profiles)))
+}
+
+async fn get_model_profile(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let profile = load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?;
+    Ok(ok_json(profile_json(&profile)))
+}
+
+/// 新建配置。首条自动成为主配置；is_primary=true 时顶替原主配置
+/// （且不能同时是备用）；is_fallback=true 时顶替原备用。
+/// api_key 传掩码（含 ****）视为未填。
+async fn create_model_profile(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let name = opt_str(&body, "name")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "未命名配置".to_string());
+    let base_url = validate_base_url(&opt_str(&body, "base_url").unwrap_or_default())?;
+    let model = normalize_model(&opt_str(&body, "model").unwrap_or_default());
+    let api_key = opt_str(&body, "api_key")
+        .filter(|v| !v.contains("****"))
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default();
+    let existing = load_model_profiles(&conn);
+    let is_primary = opt_bool(&body, "is_primary").unwrap_or(false) || existing.is_empty();
+    let is_fallback = !is_primary && opt_bool(&body, "is_fallback").unwrap_or(false);
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+        params![
+            name,
+            base_url,
+            api_key,
+            model,
+            is_primary as i64,
+            is_fallback as i64,
+            now
+        ],
+    )
+    .map_err(db_err)?;
+    let id = conn.last_insert_rowid();
+    if is_primary {
+        conn.execute(
+            "UPDATE model_profiles SET is_primary=0 WHERE id<>?1",
+            [id],
+        )
+        .map_err(db_err)?;
+    }
+    if is_fallback {
+        conn.execute(
+            "UPDATE model_profiles SET is_fallback=0 WHERE id<>?1",
+            [id],
+        )
+        .map_err(db_err)?;
+    }
+    sync_settings_from_primary(&conn)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    let profile = load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?;
+    Ok(ok_json(profile_json(&profile)))
+}
+
+/// 部分更新：未传字段不改。api_key 掩码回传不改、空字符串清除。
+/// 主配置不能直接取消（先把另一条设为主）；主配置不能同时设为备用。
+async fn update_model_profile(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let existing = load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?;
+    let want_primary = opt_bool(&body, "is_primary");
+    let want_fallback = opt_bool(&body, "is_fallback");
+    if want_primary == Some(false) && existing.is_primary {
+        return Err(bad_request(
+            "主配置不能直接取消，请先把另一条配置设为主配置。",
+        ));
+    }
+    if want_fallback == Some(true) && existing.is_primary && want_primary != Some(true) {
+        return Err(bad_request(
+            "主配置不能同时设为备用，请选其它配置做备用。",
+        ));
+    }
+    let name = opt_str(&body, "name")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(existing.name.clone());
+    let base_url = match opt_str(&body, "base_url") {
+        Some(v) => validate_base_url(&v)?,
+        None => existing.base_url.clone(),
+    };
+    let model = match opt_str(&body, "model") {
+        Some(v) => normalize_model(&v),
+        None => existing.model.clone(),
+    };
+    let api_key = match opt_str(&body, "api_key") {
+        Some(v) if !v.contains("****") => v.trim().to_string(),
+        _ => existing.api_key.clone(),
+    };
+    conn.execute(
+        "UPDATE model_profiles SET name=?1,base_url=?2,api_key=?3,model=?4,updated_at=?5 WHERE id=?6",
+        params![name, base_url, api_key, model, now_iso(), id],
+    )
+    .map_err(db_err)?;
+    if want_primary == Some(true) {
+        conn.execute(
+            "UPDATE model_profiles SET is_primary=CASE WHEN id=?1 THEN 1 ELSE 0 END",
+            [id],
+        )
+        .map_err(db_err)?;
+        conn.execute("UPDATE model_profiles SET is_fallback=0 WHERE id=?1", [id])
+            .map_err(db_err)?;
+    } else if want_fallback == Some(true) {
+        conn.execute(
+            "UPDATE model_profiles SET is_fallback=CASE WHEN id=?1 THEN 1 ELSE 0 END",
+            [id],
+        )
+        .map_err(db_err)?;
+    } else if want_fallback == Some(false) {
+        conn.execute("UPDATE model_profiles SET is_fallback=0 WHERE id=?1", [id])
+            .map_err(db_err)?;
+    }
+    sync_settings_from_primary(&conn)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    let profile = load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?;
+    Ok(ok_json(profile_json(&profile)))
+}
+
+/// 删除配置：至少保留一条；删主配置时自动提升最早的剩余配置为主。
+async fn delete_model_profile(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let existing = load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?;
+    if load_model_profiles(&conn).len() <= 1 {
+        return Err(bad_request("至少保留一条模型配置，不能删掉最后一条。"));
+    }
+    conn.execute("DELETE FROM model_profiles WHERE id=?1", [id])
+        .map_err(db_err)?;
+    if existing.is_primary {
+        if let Some(next) = load_model_profiles(&conn)
+            .into_iter()
+            .min_by_key(|p| p.id)
+        {
+            conn.execute(
+                "UPDATE model_profiles SET is_primary=1,is_fallback=0,updated_at=?1 WHERE id=?2",
+                params![now_iso(), next.id],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    sync_settings_from_primary(&conn)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    Ok(ok_json(json!({"ok": true})))
+}
+
+/// 测试连接：先调 GET {base}/models，不通再发一条最小对话。
+/// 始终 200 返回 {ok, message}（配置不存在 404），message 中文、不含密钥。
+async fn test_model_profile(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let profile = {
+        let conn = state.conn()?;
+        load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?
+    };
+    let (ok, message) = if profile.api_key.trim().is_empty() {
+        (
+            false,
+            "这条配置还没有填写 API Key，请先填写后再测试。".to_string(),
+        )
+    } else {
+        match fetch_upstream_models(&state, &profile).await {
+            Ok(models) if models.is_empty() => (
+                true,
+                "连接成功，接口可用，但上游没有返回模型列表。".to_string(),
+            ),
+            Ok(models) => (
+                true,
+                format!("连接成功，接口可用，共发现 {} 个模型。", models.len()),
+            ),
+            Err(models_err) => {
+                let ping = vec![json!({"role": "user", "content": "ping"})];
+                match call_model(&state, &profile, ping).await {
+                    Ok(_) => (
+                        true,
+                        "连接成功，接口可用（模型列表接口不可用，但对话接口正常）。".to_string(),
+                    ),
+                    Err((code, _)) if code == "model_empty" => (
+                        true,
+                        "连接成功，接口可用（模型回复为空，但接口能通）。".to_string(),
+                    ),
+                    Err((_, msg)) => {
+                        let msg = msg.replace(profile.api_key.trim(), "****");
+                        (
+                            false,
+                            format!(
+                                "连接失败：{models_err}；对话测试也失败：{}。请检查接口地址、API Key 和模型名。",
+                                msg.trim().trim_end_matches('。')
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    };
+    Ok(ok_json(json!({
+        "ok": ok,
+        "message": message,
+        "profile_id": profile.id,
+        "model": profile.model,
+    })))
+}
+
+/// 拉取上游模型列表：成功 {models:[id...]}；无密钥 400；
+/// 上游失败 502 model_error，中文原因、不含密钥。
+async fn list_profile_models(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let profile = {
+        let conn = state.conn()?;
+        load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?
+    };
+    if profile.api_key.trim().is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "no_api_key",
+            "这条配置还没有填写 API Key，填好后才能拉取模型列表。",
+        ));
+    }
+    match fetch_upstream_models(&state, &profile).await {
+        Ok(models) => Ok(ok_json(json!({"models": models}))),
+        Err(reason) => Err(err(
+            StatusCode::BAD_GATEWAY,
+            "model_error",
+            &format!("拉取模型列表失败：{reason}。请检查接口地址和 API Key 后重试。"),
+        )),
+    }
+}
+
+// ---------- 设置 ----------
+
+/// 剧场选项开关：默认开（没存过就是开），关掉后不显示选项、
+/// 后端也不再要求模型生成选项。
+fn theater_choices_enabled(conn: &Connection) -> bool {
+    get_setting(conn, "theater_choices_enabled") != "0"
+}
+
+/// settings 兼容视图：base_url/model/api_key 掩码来自主配置。
+fn settings_json(conn: &Connection) -> Value {
+    let primary = primary_model_profile(conn);
+    let (base_url, api_key, model) = match &primary {
+        Some(p) => (p.base_url.clone(), p.api_key.clone(), p.model.clone()),
+        None => (
+            normalize_base_url(&get_setting(conn, "base_url")),
+            get_setting(conn, "api_key"),
+            normalize_model(&get_setting(conn, "model")),
+        ),
+    };
+    // 剧场级词包唯一来源是已装插件的 L2 词包；没装时返回空（settings 旧文本仅待迁入）。
+    let theater_level_installed_flag = crate::plugins::theater_level_installed(conn);
+    let prompt_pack = if theater_level_installed_flag {
+        crate::plugins::theater_level_prompt_pack(conn).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    json!({
+        "base_url": base_url,
+        "api_key": mask_api_key(&api_key),
+        "api_key_set": !api_key.trim().is_empty(),
+        "model": model,
+        "theater_level_installed": theater_level_installed_flag,
+        "theater_level_global": get_setting(conn, "theater_level_global") == "1",
+        "theater_choices_enabled": theater_choices_enabled(conn),
+        "prompt_pack": prompt_pack,
+        // 自写指令词包：默认空、无预置，与插件包词包共存互不覆盖。
+        "custom_prompt_pack": get_setting(conn, "custom_prompt_pack"),
+        "user_name": get_setting(conn, "user_name"),
+        "user_city": get_setting(conn, "user_city"),
+        "weather_status": weather_status_json(conn),
+    })
+}
+
+/// 最近天气查询结果（设置页可验证）：[{city, ok, text, error, at}]。
+fn weather_status_json(conn: &Connection) -> Value {
+    serde_json::from_str::<Value>(&get_setting(conn, "weather_last_results"))
+        .ok().filter(|v| v.is_array()).unwrap_or_else(|| json!([]))
+}
+
+fn record_weather_result(conn: &Connection, city: &str, ok: bool, text: &str, error: &str) {
+    let mut arr = weather_status_json(conn).as_array().cloned().unwrap_or_default();
+    arr.retain(|v| v.get("city").and_then(|c| c.as_str()) != Some(city));
+    arr.push(json!({
+        "city": city, "ok": ok, "text": text, "error": error, "at": now_iso(),
+    }));
+    let _ = set_setting(conn, "weather_last_results",
+        &Value::Array(arr).to_string());
+}
+
+/// 手动查天气（设置页「查一下天气」）：双城市都查，结果回设置页可见。
+async fn weather_refresh(State(state): State<Arc<AppState>>) -> ApiResult {
+    let cities: Vec<String> = {
+        let conn = state.conn()?;
+        let mut out: Vec<String> = Vec::new();
+        let user_city = get_setting(&conn, "user_city");
+        if !user_city.trim().is_empty() { out.push(user_city.trim().to_string()); }
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT COALESCE(CAST(city AS TEXT),'') FROM characters") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for city in rows.flatten() {
+                    let city = city.trim().to_string();
+                    if !city.is_empty() && !out.contains(&city) { out.push(city); }
+                }
+            }
+        }
+        out
+    };
+    for city in &cities {
+        refresh_weather_city(&state, city, true).await;
+    }
+    let conn = state.conn()?;
+    Ok(ok_json(json!({ "weather_status": weather_status_json(&conn) })))
+}
+
+async fn get_settings(State(state): State<Arc<AppState>>) -> ApiResult {
+    let conn = state.conn()?;
+    Ok(ok_json(settings_json(&conn)))
+}
+
+/// settings 兼容写入：base_url/model/api_key 写到主配置（并同步镜像），
+/// 其余字段仍存 settings。api_key 掩码回传不改、空字符串清除；
+/// model 传旧名 deepseek-chat 或空时归一为 deepseek-flash。
+async fn put_settings(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let base_url = match opt_str(&body, "base_url") {
+        Some(v) => Some(validate_base_url(&v)?),
+        None => None,
+    };
+    let model = opt_str(&body, "model").map(|v| normalize_model(&v));
+    // api_key：掩码回传（含 ****）视为不修改；空字符串表示清除。
+    let api_key = match opt_str(&body, "api_key") {
+        Some(v) if !v.contains("****") => Some(v.trim().to_string()),
+        _ => None,
+    };
+    if base_url.is_some() || model.is_some() || api_key.is_some() {
+        update_primary_fields(
+            &conn,
+            base_url.as_deref(),
+            model.as_deref(),
+            api_key.as_deref(),
+        )?;
+    }
+    if let Some(v) = opt_str(&body, "user_name") {
+        set_setting(&conn, "user_name", v.trim())
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    if let Some(v) = opt_str(&body, "user_city") {
+        set_setting(&conn, "user_city", &truncate_chars(v.trim(), 40))
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    // 入口常驻：总开关与自写词包随时可写；插件包词包仍需已装才可写。
+    if opt_str(&body, "prompt_pack").is_some()
+        && !crate::plugins::theater_level_installed(&conn)
+    {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "theater_level_unavailable",
+            "还没有装含剧场级词包的插件包。",
+        ));
+    }
+    if let Some(v) = opt_str(&body, "custom_prompt_pack") {
+        if v.chars().count() > 20000 {
+            return Err(bad_request("自写词包太长了（上限 20000 字），请删减后再保存。"));
+        }
+        set_setting(&conn, "custom_prompt_pack", v.trim())
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    // prompt_pack 写回已装剧场级词包并勾选生效；清空即清空。
+    if let Some(v) = opt_str(&body, "prompt_pack") {
+        let content = if v.chars().count() > 20000 {
+            return Err(bad_request("剧场级词包太长了（上限 20000 字），请删减后再保存。"));
+        } else {
+            v.trim().to_string()
+        };
+        crate::plugins::set_theater_level_prompt_pack(&conn, &content)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    // 旧字段名只读兼容（旧客户端/旧备份），写入一律新名。
+    if let Some(b) = opt_bool(&body, "theater_level_global")
+        .or_else(|| opt_bool(&body, "nsfw_global"))
+    {
+        set_setting(&conn, "theater_level_global", if b { "1" } else { "0" })
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    if let Some(b) = opt_bool(&body, "theater_choices_enabled") {
+        set_setting(&conn, "theater_choices_enabled", if b { "1" } else { "0" })
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    Ok(ok_json(settings_json(&conn)))
+}
+
+// ---------- 角色偏好 ----------
+
+fn prefs_json(conn: &Connection, character_id: i64) -> Value {
+    let (tl_on, freq, last_proactive_at, seen_diary, seen_memory): (
+        i64, String, Option<String>, i64, i64,
+    ) = conn
+        .query_row(
+            "SELECT COALESCE(CAST(theater_level_enabled AS INTEGER),0),\
+             COALESCE(CAST(proactive_freq AS TEXT),'normal'),CAST(last_proactive_at AS TEXT),\
+             COALESCE(CAST(journal_seen_diary_id AS INTEGER),0),\
+             COALESCE(CAST(journal_seen_memory_id AS INTEGER),0) \
+             FROM character_prefs WHERE CAST(character_id AS INTEGER)=?1",
+            [character_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap_or((0, "normal".to_string(), None, 0, 0));
+    let theater_level_available = crate::plugins::theater_level_available_for(conn, character_id);
+    json!({
+        "character_id": character_id,
+        "theater_level_available": theater_level_available,
+        "theater_level_enabled": tl_on != 0,
+        "proactive_freq": freq,
+        "last_proactive_at": last_proactive_at,
+        "journal_seen_diary_id": seen_diary,
+        "journal_seen_memory_id": seen_memory,
+        "theater_level_global": get_setting(conn, "theater_level_global") == "1",
+    })
+}
+
+async fn get_prefs(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    Ok(ok_json(prefs_json(&conn, id)))
+}
+
+async fn put_prefs(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO character_prefs(character_id,theater_level_enabled,proactive_freq,level) \
+         VALUES(?1,0,'normal','L0')",
+        [id],
+    )
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    if let Some(b) = opt_bool(&body, "theater_level_enabled")
+        .or_else(|| opt_bool(&body, "nsfw_enabled"))
+    {
+        conn.execute(
+            "UPDATE character_prefs SET theater_level_enabled=?1, level=?2 WHERE character_id=?3",
+            params![b as i64, if b { "L1" } else { "L0" }, id],
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+        // 单角色开剧场级自动开总开关，省得用户再去设置里开一次。
+        if b {
+            set_setting(&conn, "theater_level_global", "1")
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+    }
+    if let Some(freq) = opt_str(&body, "proactive_freq") {
+        if freq.trim().is_empty() {
+            return Err(bad_request("主动频率不能为空。"));
+        }
+        conn.execute(
+            "UPDATE character_prefs SET proactive_freq=?1 WHERE character_id=?2",
+            params![freq.trim(), id],
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    }
+    Ok(ok_json(prefs_json(&conn, id)))
+}
+
+// ---------- 世界书 ----------
+
+fn level_counts_json(levels: impl Iterator<Item = Level>) -> Value {
+    let (mut l0, mut l1, mut l2) = (0usize, 0usize, 0usize);
+    for l in levels {
+        match l {
+            Level::L0 => l0 += 1,
+            Level::L1 => l1 += 1,
+            Level::L2 => l2 += 1,
+        }
+    }
+    json!({"L0": l0, "L1": l1, "L2": l2})
+}
+
+/// 世界书列（严格类型容错：NULL/数字/BLOB 先 CAST，不整行/整表读不出）。
+const WORLD_ENTRY_COLS: &str = "CAST(id AS INTEGER),CAST(character_id AS INTEGER),\
+    COALESCE(CAST(keywords AS TEXT),''),COALESCE(CAST(content AS TEXT),''),\
+    COALESCE(CAST(level AS TEXT),'L0'),COALESCE(CAST(enabled AS INTEGER),1),\
+    COALESCE(CAST(secondary_keywords AS TEXT),''),COALESCE(CAST(is_constant AS INTEGER),0),\
+    COALESCE(CAST(probability AS REAL),100),COALESCE(CAST(depth AS INTEGER),4)";
+
+#[allow(clippy::too_many_arguments)]
+fn world_entry_json(
+    id: i64, character_id: i64, keywords: &str, content: &str, level: &str, enabled: i64,
+    secondary_keywords: &str, is_constant: i64, probability: f64, depth: i64,
+) -> Value {
+    json!({
+        "id": id, "character_id": character_id, "keywords": keywords, "content": content,
+        "level": level, "enabled": enabled != 0,
+        "secondary_keywords": secondary_keywords, "is_constant": is_constant != 0,
+        "probability": probability.clamp(0.0, 100.0), "depth": depth.clamp(0, 50),
+    })
+}
+fn world_deep_from_body(body: &Value) -> (String, i64, f64, i64) {
+    let secondary = opt_str(body, "secondary_keywords").unwrap_or_default();
+    let is_constant = opt_bool(body, "is_constant").unwrap_or(false) as i64;
+    let probability = body.get("probability").and_then(|v| v.as_f64()).unwrap_or(100.0).clamp(0.0, 100.0);
+    let depth = body.get("depth").and_then(|v| v.as_i64()).unwrap_or(4).clamp(0, 50);
+    (secondary, is_constant, probability, depth)
+}
+
+fn keywords_from(body: &Value) -> Option<String> {
+    match body.get("keywords") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Array(arr)) => Some(
+            arr.iter()
+                .filter_map(|k| k.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        _ => None,
+    }
+}
+
+async fn list_world_entries(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {WORLD_ENTRY_COLS} FROM world_entries \
+             WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC"
+        ))
+        .map_err(|e| {
+            app_log(&state.db_path, "ERROR", "world_entries.load", &format!("世界书列表查询失败：{e}"));
+            err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string())
+        })?;
+    let mut rows: Vec<Value> = Vec::new();
+    let mut unreadable = 0usize;
+    for row in stmt
+        .query_map([id], |r| {
+            Ok(world_entry_json(
+                r.get(0)?, r.get(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?,
+                &r.get::<_, String>(4)?, r.get(5)?, &r.get::<_, String>(6)?,
+                r.get(7)?, r.get(8)?, r.get(9)?,
+            ))
+        })
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?
+    {
+        match row {
+            Ok(v) => rows.push(v),
+            Err(_) => unreadable += 1,
+        }
+    }
+    if unreadable > 0 {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "world_entries.load",
+            &format!("角色 id={id} 有 {unreadable} 条世界书读不出，已跳过"),
+        );
+    }
+    Ok(ok_json(Value::Array(rows)))
+}
+
+/// 独立导入酒馆世界书：body 为 {book: <世界书JSON>, level?: "L1"}，
+/// 也可直接传世界书 JSON 本体。默认逐条自动分级（剧场级 L2 只剧场、
+/// 暧昧 L1、其余 L0）；显式 level 只作下限，不能把剧场级条目压回日常。
+/// 与已有条目完全重复（关键词+内容相同）的跳过。
+async fn import_world_book(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let floor = match opt_str(&body, "level") {
+        Some(l) if !l.trim().is_empty() => {
+            Some(Level::parse(&l).ok_or_else(|| bad_request("level 只能是 L0、L1 或 L2。"))?)
+        }
+        _ => None,
+    };
+    let book = body.get("book").cloned().unwrap_or_else(|| body.clone());
+    let parsed = parse_world_book(&book).map_err(|m| {
+        app_log(&state.db_path, "WARN", "world_entries.import", &format!("世界书导入校验失败：{m}"));
+        bad_request(&m)
+    })?;
+    if parsed.len() > MAX_WORLD_ENTRIES_PER_CHARACTER {
+        return Err(bad_request(&format!(
+            "这本世界书条目太多（超过 {MAX_WORLD_ENTRIES_PER_CHARACTER} 条），已取消导入（原有数据未改动）。"
+        )));
+    }
+    let mut conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let user_name = user_name_of(&conn);
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    let mut imported_levels: Vec<Level> = Vec::new();
+    // 整包一个事务：中途失败回滚，不留半成品（M7）。
+    let tx = conn
+        .transaction()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    // 整包判定：含蓄条目跨条聚合，默认随整包抬升（明显日常保留）。
+    let book_entries: Vec<(String, String, Level)> = parsed.iter()
+        .map(|e| (e.keywords.clone(),
+                  expand_macros(&e.content, &user_name, &c.name), e.level))
+        .collect();
+    let book_assessment = crate::domain::assess_card_level(&[], &book_entries);
+    for (idx, e) in parsed.iter().enumerate() {
+        let content = expand_macros(&e.content, &user_name, &c.name);
+        let level = book_assessment.entry_levels[idx]
+            .max(classify_world_entry_level(&e.keywords, &content))
+            .max(floor.unwrap_or(Level::L0));
+        let dup: bool = tx
+            .query_row(
+                "SELECT 1 FROM world_entries WHERE character_id=?1 AND keywords=?2 AND content=?3",
+                params![id, e.keywords, content],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if dup {
+            skipped += 1;
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO world_entries(character_id,keywords,content,level,enabled,secondary_keywords,is_constant,probability,depth) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![id, e.keywords, content, level.as_str(), e.enabled as i64, e.secondary_keywords, e.is_constant as i64, e.probability, e.depth],
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+        imported += 1;
+        imported_levels.push(level);
+    }
+    tx.commit()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    app_log(
+        &state.db_path,
+        "INFO",
+        "world_entries.import",
+        &format!("角色 id={id} 世界书导入 {imported} 条，跳过重复 {skipped} 条"),
+    );
+    Ok(ok_json(json!({
+        "imported": imported,
+        "skipped": skipped,
+        "total": parsed.len(),
+        // 兼容旧前端：显式传了 level 回显它，没传为 "auto"（逐条自动分级）。
+        "level": floor.map(|l| l.as_str()).unwrap_or("auto"),
+        "level_counts": level_counts_json(imported_levels.into_iter()),
+    })))
+}
+
+async fn create_world_entry(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let content = opt_str(&body, "content").unwrap_or_default();
+    if content.trim().is_empty() {
+        return Err(bad_request("世界书内容不能为空。"));
+    }
+    let explicit_level = match opt_str(&body, "level") {
+        Some(l) if !l.trim().is_empty() => {
+            Some(Level::parse(&l).ok_or_else(|| bad_request("level 只能是 L0、L1 或 L2。"))?)
+        }
+        _ => None,
+    };
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let keywords = keywords_from(&body).unwrap_or_default();
+    let level = explicit_level
+        .unwrap_or_else(|| classify_world_entry_level(&keywords, content.trim()));
+    let enabled = opt_bool(&body, "enabled").unwrap_or(true);
+    let (secondary, is_constant, probability, depth) = world_deep_from_body(&body);
+    conn.execute(
+        "INSERT INTO world_entries(character_id,keywords,content,level,enabled,secondary_keywords,is_constant,probability,depth) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![id, keywords, content.trim(), level.as_str(), enabled as i64, secondary, is_constant, probability, depth],
+    )
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let wid = conn.last_insert_rowid();
+    Ok((
+        StatusCode::CREATED,
+        Json(world_entry_json(wid, id, &keywords, content.trim(), level.as_str(), enabled as i64, &secondary, is_constant, probability, depth)),
+    )
+        .into_response())
+}
+
+async fn update_world_entry(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let existing: Option<(i64, String, String, String, i64, String, i64, f64, i64)> = conn
+        .query_row(
+            "SELECT CAST(character_id AS INTEGER),COALESCE(CAST(keywords AS TEXT),''),\
+             COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(level AS TEXT),'L0'),\
+             COALESCE(CAST(enabled AS INTEGER),1),COALESCE(CAST(secondary_keywords AS TEXT),''),\
+             COALESCE(CAST(is_constant AS INTEGER),0),COALESCE(CAST(probability AS REAL),100),\
+             COALESCE(CAST(depth AS INTEGER),4) FROM world_entries \
+             WHERE CAST(id AS INTEGER)=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+        )
+        .optional()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let (character_id, mut keywords, mut content, mut level, mut enabled,
+         mut secondary, mut is_constant, mut probability, mut depth) =
+        existing.ok_or_else(|| not_found("世界书条目不存在。"))?;
+    if let Some(kw) = keywords_from(&body) {
+        keywords = kw;
+    }
+    if let Some(c) = opt_str(&body, "content") {
+        if c.trim().is_empty() {
+            return Err(bad_request("世界书内容不能为空。"));
+        }
+        content = c.trim().to_string();
+    }
+    let mut level_manual: Option<i64> = None;
+    if let Some(l) = opt_str(&body, "level") {
+        level = Level::parse(&l)
+            .ok_or_else(|| bad_request("level 只能是 L0、L1 或 L2。"))?
+            .as_str()
+            .to_string();
+        level_manual = Some(1);
+    } else if keywords_from(&body).is_some() || opt_str(&body, "content").is_some() {
+        let auto = classify_world_entry_level(&keywords, &content);
+        let current = Level::parse(&level).unwrap_or(Level::L0);
+        level = current.max(auto).as_str().to_string();
+    }
+    if let Some(b) = opt_bool(&body, "enabled") { enabled = b as i64; }
+    if let Some(v) = opt_str(&body, "secondary_keywords") { secondary = v; }
+    if let Some(b) = opt_bool(&body, "is_constant") { is_constant = b as i64; }
+    if let Some(v) = body.get("probability").and_then(|v| v.as_f64()) { probability = v.clamp(0.0, 100.0); }
+    if let Some(v) = body.get("depth").and_then(|v| v.as_i64()) { depth = v.clamp(0, 50); }
+    conn.execute(
+        "UPDATE world_entries SET keywords=?1,content=?2,level=?3,enabled=?4,secondary_keywords=?5,is_constant=?6,probability=?7,depth=?8,level_manual=COALESCE(?10,level_manual) WHERE id=?9",
+        params![keywords, content, level, enabled, secondary, is_constant, probability, depth, id, level_manual],
+    )
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    Ok(ok_json(world_entry_json(
+        id, character_id, &keywords, &content, &level, enabled,
+        &secondary, is_constant, probability, depth,
+    )))
+}
+
+async fn delete_world_entry(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let n = conn
+        .execute("DELETE FROM world_entries WHERE id=?1", [id])
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    if n == 0 {
+        return Err(not_found("世界书条目不存在。"));
+    }
+    Ok(ok_json(json!({"ok": true})))
+}
+
+/// 存量世界书迁移重标：逐条按内容自动分级，只升不降
+/// （手动标高的不降回日常，标低的剧场级/暧昧档条目升到应有分级）。
+/// 返回 {total, changed, level_counts}。
+async fn reclassify_world_entries(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let character = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT CAST(id AS INTEGER),COALESCE(CAST(keywords AS TEXT),''),\
+             COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(level AS TEXT),'L0'),\
+             COALESCE(CAST(level_manual AS INTEGER),0) \
+             FROM world_entries WHERE CAST(character_id AS INTEGER)=?1 \
+             ORDER BY CAST(id AS INTEGER) ASC",
+        )
+        .map_err(|e| {
+            app_log(&state.db_path, "ERROR", "world_entries.reclassify", &format!("世界书重标查询失败：{e}"));
+            db_err(e)
+        })?;
+    let mut rows: Vec<(i64, String, String, String, i64)> = Vec::new();
+    let mut skipped = 0usize;
+    for row in stmt
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .map_err(db_err)?
+    {
+        match row {
+            Ok(row) => rows.push(row),
+            Err(_) => skipped += 1,
+        }
+    }
+    drop(stmt);
+    // 整角色判定（标注诚实批）：存量含蓄卡靠聚合抬升；手动改过的不覆盖。
+    let assessment = crate::domain::assess_card_level(
+        &[&character.description, &character.summary, &character.theater_opening,
+          &character.card_system_prompt, &character.card_post_history],
+        &rows.iter().map(|(_, k, c, l, _)| {
+            (k.clone(), c.clone(), Level::parse(l).unwrap_or(Level::L0))
+        }).collect::<Vec<_>>(),
+    );
+    let mut changed = 0usize;
+    let mut levels: Vec<Level> = Vec::new();
+    for (idx, (wid, keywords, content, level, manual)) in rows.iter().enumerate() {
+        let current = Level::parse(level).unwrap_or(Level::L0);
+        let next = if *manual != 0 {
+            current
+        } else {
+            current
+                .max(classify_world_entry_level(keywords, content))
+                .max(assessment.entry_levels[idx])
+        };
+        if next != current {
+            match conn.execute(
+                "UPDATE world_entries SET level=?1 WHERE CAST(id AS INTEGER)=?2",
+                params![next.as_str(), wid],
+            ) {
+                Ok(_) => changed += 1,
+                Err(e) => {
+                    // 单行写失败只跳过这一行，不让整表重标失败。
+                    skipped += 1;
+                    app_log(
+                        &state.db_path,
+                        "ERROR",
+                        "world_entries.reclassify",
+                        &format!("世界书 id={wid} 重标写入失败，保留原分级：{e}"),
+                    );
+                    levels.push(current);
+                    continue;
+                }
+            }
+        }
+        levels.push(next);
+    }
+    if skipped > 0 {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "world_entries.reclassify",
+            &format!("角色 id={id} 世界书重标跳过 {skipped} 条读不出/写失败的条目"),
+        );
+    }
+    Ok(ok_json(json!({
+        "total": rows.len() + skipped,
+        "changed": changed,
+        "skipped": skipped,
+        "level_counts": level_counts_json(levels.into_iter()),
+    })))
+}
+
+// ---------- 记忆 ----------
+
+
+/// 记忆纠正（0.1.0）：改内容/重要程度。改完刷新触碰时间，后续对话按新记忆走；
+/// 重要程度调高同时把强度抬到至少同等水平，避免改了还被当快忘不注入。
+async fn update_memory(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let exists: bool = conn.query_row(
+        "SELECT 1 FROM memories WHERE CAST(id AS INTEGER)=?1", [id], |_| Ok(true),
+    ).unwrap_or(false);
+    if !exists { return Err(not_found("这条记忆不存在了。")); }
+    if let Some(content) = opt_str(&body, "content") {
+        let content = truncate_chars(content.trim(), 500);
+        if content.is_empty() { return Err(bad_request("记忆内容不能为空。")); }
+        conn.execute(
+            "UPDATE memories SET content=?1, last_touched=?2 WHERE CAST(id AS INTEGER)=?3",
+            params![content, now_iso(), id],
+        ).map_err(db_err)?;
+    }
+    if let Some(imp) = body.get("importance").and_then(|v| v.as_f64()).filter(|v| v.is_finite()) {
+        let imp = clamp01(imp);
+        conn.execute(
+            "UPDATE memories SET importance=?1, strength=MAX(strength, ?1), last_touched=?2 \
+             WHERE CAST(id AS INTEGER)=?3",
+            params![imp, now_iso(), id],
+        ).map_err(db_err)?;
+    }
+    Ok(ok_json(json!({"ok": true, "id": id})))
+}
+
+/// 记忆删除（0.1.0）：前端二次确认后调用，删掉就不再注入、也不再出现在手账。
+async fn delete_memory(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let n = conn.execute("DELETE FROM memories WHERE CAST(id AS INTEGER)=?1", [id])
+        .map_err(db_err)?;
+    if n == 0 { return Err(not_found("这条记忆不存在了。")); }
+    Ok(ok_json(json!({"ok": true})))
+}
+
+async fn list_memories(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    // 读记忆前先施加遗忘衰减，分层才反映真实强度。
+    apply_memory_decay(&conn, id);
+    let mut stmt = conn
+        .prepare(
+            "SELECT CAST(id AS INTEGER),COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(importance AS REAL),0.5),COALESCE(CAST(strength AS REAL),0.8),COALESCE(CAST(level AS TEXT),'L0'),COALESCE(CAST(last_touched AS TEXT),''),COALESCE(CAST(created_at AS TEXT),'') FROM memories \
+             WHERE character_id=?1 ORDER BY strength DESC, id DESC",
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let mut rows: Vec<(i64, String, f64, f64, String, String, String)> = Vec::new();
+    let mut skipped = 0usize;
+    for row in stmt
+        .query_map([id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?
+    {
+        match row {
+            Ok(v) => rows.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    drop(stmt);
+    if skipped > 0 {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "memories.load",
+            &format!("角色 id={id} 有 {skipped} 条记忆读不出，列表已跳过"),
+        );
+    }
+    // 0.0.6 四层：quick 快忘 / long_term 长期 / fading 淡忘 / archived 归档；
+    // strong=long_term、forgotten=archived 为兼容别名（同一批条目）。
+    let mut quick = Vec::new();
+    let mut long_term = Vec::new();
+    let mut fading = Vec::new();
+    let mut archived = Vec::new();
+    for (mid, content, importance, strength, level, last_touched, created_at) in rows {
+        let age_days = days_since(&created_at);
+        let idle_days = days_since(&last_touched);
+        let (layer, layer_label) = memory_layer(importance, strength, age_days, idle_days);
+        let (legacy_group, legacy_group_label) = memory_group(strength);
+        let item = json!({
+            "id": mid,
+            "character_id": id,
+            "content": content,
+            "importance": importance,
+            "strength": strength,
+            "level": level,
+            "layer": layer,
+            "layer_label": layer_label,
+            "group": layer,
+            "group_label": layer_label,
+            "legacy_group": legacy_group,
+            "legacy_group_label": legacy_group_label,
+            "age_days": (age_days * 10.0).round() / 10.0,
+            "last_touched": last_touched,
+            "created_at": created_at,
+        });
+        match layer {
+            "quick" => quick.push(item),
+            "long_term" => long_term.push(item),
+            "archived" => archived.push(item),
+            _ => fading.push(item),
+        }
+    }
+    let counts = json!({
+        "quick": quick.len(),
+        "long_term": long_term.len(),
+        "fading": fading.len(),
+        "archived": archived.len(),
+    });
+    Ok(ok_json(json!({
+        "quick": quick,
+        "long_term": long_term.clone(),
+        "fading": fading,
+        "archived": archived.clone(),
+        "strong": long_term,
+        "forgotten": archived,
+        "counts": counts,
+    })))
+}
+
+// ---------- 小剧场 ----------
+
+struct TheaterSession {
+    character_id: i64,
+    title: String,
+    scene_prompt: String,
+    level: Level,
+    status: String,
+    persona_name: String,
+    persona_desc: String,
+    summary: String,
+    summary_upto_id: i64,
+}
+
+fn load_session(conn: &Connection, session_id: i64) -> Result<Option<TheaterSession>, Response> {
+    conn.query_row(
+        "SELECT character_id,title,scene_prompt,level,status,COALESCE(persona_name,''),COALESCE(persona_desc,''),COALESCE(summary,''),COALESCE(summary_upto_id,0) FROM theater_sessions WHERE id=?1",
+        [session_id],
+        |r| {
+            Ok(TheaterSession {
+                character_id: r.get(0)?,
+                title: r.get(1)?,
+                scene_prompt: r.get(2)?,
+                level: Level::parse(&r.get::<_, String>(3)?).unwrap_or(Level::L0),
+                status: r.get(4)?,
+                persona_name: r.get(5)?,
+                persona_desc: r.get(6)?,
+                summary: r.get(7)?,
+                summary_upto_id: r.get(8)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(db_err)
+}
+
+/// 分级校验：L2 需剧场级插件可用+双开关，不满足 403 theater_level_locked + 中文原因。
+fn check_level_unlocked(
+    conn: &Connection,
+    c: &CharacterRow,
+    level: Level,
+) -> Result<(), Response> {
+    let (tl_global, tl_char) = theater_level_flags(conn, c.id);
+    let theater_level_available = crate::plugins::theater_level_available_for(conn, c.id);
+    match level_lock_reason_for(level, tl_global, tl_char, theater_level_available) {
+        Some(reason) => Err(err(StatusCode::FORBIDDEN, "theater_level_locked", &reason)),
+        None => Ok(()),
+    }
+}
+
+/// 已删除预设幕的 settings 键：存 scene id 的 JSON 数组（全局，不分角色）。
+/// 删掉不可恢复，升级/重启/导入备份都不复活。
+const HIDDEN_PRESETS_KEY: &str = "hidden_preset_scenes";
+
+/// 读已删除预设幕 id 列表；缺失按空表，损坏记 ERROR 日志后按空表，
+/// 绝不拖死选幕页，也不能静默当成「没删过」。
+fn hidden_preset_ids(conn: &Connection) -> Vec<String> {
+    let raw = get_setting(conn, HIDDEN_PRESETS_KEY);
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    match serde_json::from_str::<Vec<String>>(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "theater.presets",
+                &format!("已删除预设幕清单不是合法 JSON 数组，已按空处理：{e}"),
+            );
+            Vec::new()
+        }
+    }
+}
+
+fn set_hidden_preset_ids(conn: &Connection, ids: &[String]) -> Result<(), Response> {
+    let raw = serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string());
+    set_setting(conn, HIDDEN_PRESETS_KEY, &raw)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))
+}
+
+/// 选幕页可见的幕：只过滤 category=preset 的已删幕，
+/// 约会（date）与解锁（unlocked）场景永远不受删除影响。
+fn visible_theater_scenes(hidden: &[String]) -> Vec<crate::domain::TheaterScene> {
+    theater_scenes()
+        .into_iter()
+        .filter(|s| s.category != "preset" || !hidden.iter().any(|h| h == s.id))
+        .collect()
+}
+
+/// 删除一幕预设（0.0.19）：只许删 category=preset，约会/解锁幕拒绝。
+async fn theater_preset_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let scene_id = opt_str(&body, "scene_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad_request("缺少 scene_id。"))?;
+    let conn = state.conn()?;
+    // 预设幕与插件幕都可删（hidden 清单，升级/重装不复活）；
+    // 约会/解锁幕不可删。插件幕用完整 id，旧清单的幕内 id 兼容。
+    let plugin_scene = scene_id.starts_with("plugin:")
+        && crate::plugins::parse_scene_full_id(&scene_id)
+            .map(|(pid, key)| {
+                crate::plugins::get_plugin(&conn, &pid)
+                    .map(|pl| {
+                        crate::plugins::scenes_of(&pl)
+                            .iter()
+                            .any(|sc| sc.scene_id == key)
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+    if !plugin_scene {
+        let scene = find_scene(&scene_id)
+            .ok_or_else(|| bad_request("没有这一幕，换一幕试试。"))?;
+        if scene.category != "preset" {
+            return Err(bad_request(
+                "只有预设幕和插件幕可以删除，约会和关系解锁的幕不受影响。",
+            ));
+        }
+    }
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let mut hidden = hidden_preset_ids(&conn);
+    if !hidden.iter().any(|h| h == &scene_id) {
+        hidden.push(scene_id);
+        set_hidden_preset_ids(&conn, &hidden)?;
+    }
+    Ok(ok_json(json!({
+        "ok": true,
+        "hidden_preset_count": hidden.len(),
+    })))
+}
+
+
+
+/// 已保存的剧场身份（全局复用）。UI 列表只取最近 20 个；
+/// 备份导出走 export_personas 全量，绝不能复用这里的 LIMIT（M2：
+/// 身份超 20 个时备份会静默少人）。
+fn list_personas(conn: &Connection) -> Vec<Value> {
+    personas_query(conn, Some(20)).0
+}
+
+/// 备份导出专用：全部剧场身份无 LIMIT，返回 (身份, 读不出的行数)；
+/// 整表失败记 ERROR 日志并计 1，不静默返回空表写进备份。
+fn export_personas(conn: &Connection) -> (Vec<Value>, usize) {
+    personas_query(conn, None)
+}
+
+fn personas_query(conn: &Connection, limit: Option<i64>) -> (Vec<Value>, usize) {
+    let sql = match limit {
+        Some(n) => format!(
+            "SELECT CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
+             COALESCE(CAST(description AS TEXT),'') FROM theater_personas \
+             ORDER BY last_used_at DESC, CAST(id AS INTEGER) DESC LIMIT {n}"
+        ),
+        None => "SELECT CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
+             COALESCE(CAST(description AS TEXT),'') FROM theater_personas \
+             ORDER BY last_used_at DESC, CAST(id AS INTEGER) DESC"
+            .to_string(),
+    };
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(s) => s,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "theater_personas.load",
+                &format!("剧场身份整表查询失败：{e}"),
+            );
+            return (Vec::new(), 1);
+        }
+    };
+    let mapped = match stmt.query_map([], |r| {
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?,
+            "description": r.get::<_, String>(2)?,
+        }))
+    }) {
+        Ok(m) => m,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "theater_personas.load",
+                &format!("剧场身份整表查询失败：{e}"),
+            );
+            return (Vec::new(), 1);
+        }
+    };
+    let mut personas = Vec::new();
+    let mut skipped = 0usize;
+    for row in mapped {
+        match row {
+            Ok(v) => personas.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        log_conn_error(
+            conn,
+            "theater_personas.load",
+            &format!("有 {skipped} 条剧场身份读不出，已跳过"),
+        );
+    }
+    (personas, skipped)
+}
+
+/// 解析本场身份：persona_id 优先，其次 persona_name/desc 新建并保存；空=我自己。
+fn resolve_persona(conn: &Connection, body: &Value) -> (String, String) {
+    if let Some(pid) = body.get("persona_id").and_then(|v| v.as_i64()) {
+        if let Ok((name, desc)) = conn.query_row(
+            "SELECT name,description FROM theater_personas WHERE id=?1", [pid],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            let _ = conn.execute("UPDATE theater_personas SET last_used_at=?1 WHERE id=?2", params![now_iso(), pid]);
+            return (name, desc);
+        }
+    }
+    let name = opt_str(body, "persona_name").unwrap_or_default().trim().to_string();
+    if name.is_empty() { return (String::new(), String::new()); }
+    let name = truncate_chars(&name, 40);
+    let desc = truncate_chars(opt_str(body, "persona_desc").unwrap_or_default().trim(), 300);
+    let existing: Option<i64> = conn.query_row(
+        "SELECT id FROM theater_personas WHERE name=?1 AND description=?2",
+        params![name, desc], |r| r.get(0)).optional().ok().flatten();
+    match existing {
+        Some(pid) => { let _ = conn.execute("UPDATE theater_personas SET last_used_at=?1 WHERE id=?2", params![now_iso(), pid]); }
+        None => { let _ = conn.execute(
+            "INSERT INTO theater_personas(name,description,created_at,last_used_at) VALUES(?1,?2,?3,?3)",
+            params![name, desc, now_iso()]); }
+    }
+    (name, desc)
+}
+
+/// 卡自带状态字段（开场白+备选开场识别出的字段，保序去重）。
+fn card_status_fields(c: &CharacterRow) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for text in std::iter::once(&c.theater_opening).chain(c.alternate_greetings.iter()) {
+        for (label, value) in strip_status_bar(text).1 {
+            if !out.iter().any(|(l, _)| l == &label) {
+                out.push((label, value));
+            }
+        }
+    }
+    out
+}
+
+const DEFAULT_STATUS_LABELS: &[&str] = &["心情", "亲近", "场景", "衣着", "情绪", "亲密程度"];
+
+/// 状态栏定版（0.1.1）：卡自带且识别成功用卡的、默认不生效；
+/// 卡没有/识别不出显示默认。存量已种默认集的角色，识别到卡字段后
+/// 撤掉默认集换卡的（只撤纯默认集，用户自建字段不动）。
+/// 卡自带字段逐字段按 label+value 定级种入（S2），不再整批按种入幕 level。
+fn ensure_default_status_fields(conn: &Connection, c: &CharacterRow, level: Level, title: &str) {
+    let key = format!("default_status_seeded_{}", c.id);
+    let existing = load_status_fields(conn, c.id);
+    let card_fields = card_status_fields(c);
+    // 剧场级状态字段只在剧场级内容对该角色可用时生成；没装时卡内 L2 字段
+    // 不种入（记录在卡里，装回后进 L2 幕再补），默认集也不带剧场级字段。
+    let theater_level_available = crate::plugins::theater_level_available_for(conn, c.id);
+    let seedable_card_fields: Vec<(String, String)> = card_fields
+        .iter()
+        .filter(|(label, value)| {
+            theater_level_available || status_field_level(label, value) != Level::L2
+        })
+        .cloned()
+        .collect();
+    if theater_level_available && level == Level::L2 && card_fields.is_empty() && !existing.is_empty() {
+        // 装后进 L2 幕：按已装插件的剧场级状态模板补种缺失字段（已有不重复）。
+        for plugin in crate::plugins::plugins_for_character(conn, c.id) {
+            for template in crate::plugins::status_templates_of(&plugin) {
+                for (label, value, lv) in &template.fields {
+                    if *lv == Level::L2
+                        && !existing.iter().any(|f| f.label.trim() == label.trim())
+                    {
+                        let _ = conn.execute(
+                            "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) VALUES(?1,?2,?3,1,?4,?5,?6,?6)",
+                            params![c.id, label, truncate_chars(value, STATUS_FIELD_VALUE_MAX),
+                                lv.as_str(), existing.len() as i64, now_iso()]);
+                    }
+                }
+            }
+        }
+    }
+    if !existing.is_empty() {
+        let pure_default = existing.iter()
+            .all(|f| DEFAULT_STATUS_LABELS.contains(&f.label.trim()));
+        let has_card_label = card_fields.iter()
+            .any(|(l, _)| !DEFAULT_STATUS_LABELS.contains(&l.trim()));
+        if pure_default && has_card_label && !seedable_card_fields.is_empty() {
+            // 撤默认集，换卡自带字段（没装剧场级插件时 L2 卡字段不种）。
+            let _ = conn.execute("DELETE FROM status_fields WHERE character_id=?1", [c.id]);
+            for (i, (label, value)) in seedable_card_fields.iter().enumerate() {
+                let _ = conn.execute(
+                    "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) VALUES(?1,?2,?3,1,?4,?5,?6,?6)",
+                    params![c.id, label, truncate_chars(value, STATUS_FIELD_VALUE_MAX),
+                        status_field_level(label, value).as_str(), i as i64, now_iso()]);
+            }
+        }
+        let _ = set_setting(conn, &key, "1");
+        return;
+    }
+    if !seedable_card_fields.is_empty() {
+        for (i, (label, value)) in seedable_card_fields.iter().enumerate() {
+            let _ = conn.execute(
+                "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) VALUES(?1,?2,?3,1,?4,?5,?6,?6)",
+                params![c.id, label, truncate_chars(value, STATUS_FIELD_VALUE_MAX),
+                    status_field_level(label, value).as_str(), i as i64, now_iso()]);
+        }
+        let _ = set_setting(conn, &key, "1");
+        return;
+    }
+    if get_setting(conn, &key) == "1" { return; }
+    let stage = effective_stage(c);
+    let mood = if c.description.contains("开朗") || c.summary.contains("开朗") { "明亮，笑意藏不住" }
+        else if c.description.contains("清冷") { "平静，带一点疏离" }
+        else if stage >= 3 { "放松，在你面前不设防" } else { "有点紧张，又忍不住期待" };
+    let closeness = format!("{}/100", (c.closeness * 100.0).round() as i64);
+    let scene = if title.trim().is_empty() { "这一幕的场景里".to_string() } else { format!("《{}》里", title.trim()) };
+    let emotion = match level { Level::L2 => "心跳很快，呼吸发烫", Level::L1 => "心跳漏了一拍", Level::L0 => "自在，话比平时多" };
+    let mut fields: Vec<(String, String, Level)> = vec![
+        ("心情".to_string(), mood.to_string(), Level::L0),
+        ("亲近".to_string(), closeness, Level::L0),
+        ("场景".to_string(), scene, Level::L0),
+        ("衣着".to_string(), "合身得体，和这一幕相衬".to_string(), Level::L0),
+        ("情绪".to_string(), emotion.to_string(), Level::L0),
+    ];
+    if level == Level::L2 && theater_level_available {
+        // 剧场级字段来自已装插件的状态模板；无模板就不加，不内置兜底字段。
+        for plugin in crate::plugins::plugins_for_character(conn, c.id) {
+            for template in crate::plugins::status_templates_of(&plugin) {
+                for (label, value, lv) in &template.fields {
+                    if *lv == Level::L2
+                        && !fields.iter().any(|(l, _, _)| l.trim() == label.trim())
+                    {
+                        fields.push((label.clone(), value.clone(), Level::L2));
+                    }
+                }
+            }
+        }
+    }
+    for (i, (label, value, lv)) in fields.iter().enumerate() {
+        let _ = conn.execute(
+            "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) VALUES(?1,?2,?3,1,?4,?5,?6,?6)",
+            params![c.id, label, value,
+                (*lv).max(status_field_level(label, value)).as_str(), i as i64, now_iso()]);
+    }
+    let _ = set_setting(conn, &key, "1");
+}
+
+/// 本场全部台词（续演/摘要用），坏行跳过并计数记日志。
+fn theater_lines(conn: &Connection, character_id: i64, session_id: i64) -> Vec<(i64, String, String, String)> {
+    let mut stmt = match conn.prepare(
+        "SELECT id,role,content,created_at FROM messages WHERE character_id=?1 AND kind='theater' AND session_id=?2 ORDER BY id ASC",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "messages.load",
+                &format!("剧场场次 id={session_id} 台词整表查询失败：{e}"),
+            );
+            return Vec::new();
+        }
+    };
+    let mapped = match stmt.query_map(params![character_id, session_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    }) {
+        Ok(m) => m,
+        Err(e) => {
+            log_conn_error(
+                conn,
+                "messages.load",
+                &format!("剧场场次 id={session_id} 台词整表查询失败：{e}"),
+            );
+            return Vec::new();
+        }
+    };
+    let mut lines = Vec::new();
+    let mut skipped = 0usize;
+    for row in mapped {
+        match row {
+            Ok(v) => lines.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        log_conn_error(
+            conn,
+            "messages.load",
+            &format!("剧场场次 id={session_id} 有 {skipped} 条台词读不出，已跳过"),
+        );
+    }
+    lines
+}
+
+/// 长场摘要：超过 24 条时把早期剧情压成摘要存档，后续只带摘要+最近台词。
+fn refresh_theater_summary(conn: &Connection, character_id: i64, session_id: i64) -> (String, i64) {
+    let lines = theater_lines(conn, character_id, session_id);
+    let (mut summary, mut upto) = conn.query_row(
+        "SELECT COALESCE(summary,''),COALESCE(summary_upto_id,0) FROM theater_sessions WHERE id=?1",
+        [session_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .unwrap_or_default();
+    if lines.len() > 24 {
+        let cut = lines.len() - 16;
+        let target_upto = lines[cut - 1].0;
+        if target_upto > upto {
+            let early: Vec<String> = lines.iter().filter(|(id, _, _, _)| *id > upto && *id <= target_upto)
+                .map(|(_, role, content, _)| {
+                    let who = if role == "user" { "对方" } else { "她" };
+                    format!("{who}：{}", truncate_chars(&strip_status_bar(content).0.replace('\n', " "), 120))
+                }).collect();
+            if !early.is_empty() {
+                if !summary.is_empty() { summary.push('\n'); }
+                summary.push_str(&early.join("\n"));
+                summary = truncate_chars(&summary, 2000);
+                upto = target_upto;
+                let _ = conn.execute("UPDATE theater_sessions SET summary=?1, summary_upto_id=?2 WHERE id=?3",
+                    params![summary, upto, session_id]);
+            }
+        }
+    }
+    (summary, upto)
+}
+
+/// 单个开场白的选幕预览（S6）：按原文内容定级，level_lock_reason_for
+/// 判定锁定时 preview 遮蔽为解锁提示并标 locked:true，否则明文预览
+/// （剥状态段、展开宏、截 60 字）locked:false。主开场与备选同理。
+#[allow(clippy::too_many_arguments)]
+fn greeting_preview_value(
+    index: usize,
+    raw: &str,
+    user_name: &str,
+    char_name: &str,
+    tl_global: bool,
+    tl_char: bool,
+    theater_level_available: bool,
+) -> Value {
+    let level = classify_content_level(raw);
+    let locked = level_lock_reason_for(
+        level, tl_global, tl_char, theater_level_available,
+    )
+    .is_some();
+    let preview = if locked {
+        if theater_level_available {
+            "开场白含剧场级内容，解锁后可见".to_string()
+        } else {
+            "含剧场级内容".to_string()
+        }
+    } else {
+        truncate_chars(
+            strip_status_bar(&expand_macros(raw, user_name, char_name)).0.trim(),
+            60,
+        )
+    };
+    json!({"index": index, "preview": preview, "locked": locked})
+}
+
+
+/// 已勾选生效的插件词包注入文本：按词包声明的分级过滤，
+/// 与世界书同口径（L2 词包只进剧场级幕，日常永不注入）。
+fn plugin_pack_context(
+    conn: &Connection,
+    character_id: i64,
+    allowed: &dyn Fn(Level) -> bool,
+    theater: bool,
+    user_name: &str,
+    char_name: &str,
+) -> String {
+    let mut out = String::new();
+    for plugin in crate::plugins::plugins_for_character(conn, character_id) {
+        for pack in crate::plugins::enabled_packs_of(&plugin) {
+            if !allowed(pack.level) { continue; }
+            if pack.level == Level::L2 && !theater { continue; }
+            if pack.kind != "instruction" && pack.kind != "style" { continue; }
+            out.push_str(&format!(
+                "【插件词包·{}】{}\n",
+                pack.name,
+                truncate_chars(&expand_macros(pack.content.trim(), user_name, char_name), 4000)
+            ));
+        }
+    }
+    out
+}
+
+fn plugin_summary_json(conn: &Connection, p: &crate::plugins::InstalledPlugin) -> Value {
+    // 全部角色 + 该插件对每位角色的启用状态（管理页逐角色开关）。
+    let mut characters = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),'') FROM characters ORDER BY CAST(id AS INTEGER) ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for (cid, name) in rows.flatten() {
+                characters.push(json!({
+                    "character_id": cid,
+                    "name": name,
+                    "enabled": crate::plugins::plugin_enabled_for(conn, &p.id, cid),
+                }));
+            }
+        }
+    }
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "version": p.version,
+        "author": p.author,
+        "description": p.description,
+        "counts": crate::plugins::content_counts(&p.manifest),
+        "instructions": crate::plugins::instruction_items(&p.manifest),
+        "enabled_instructions": p.enabled_instructions,
+        "personality_templates": p.manifest.get("contents")
+            .and_then(|c| c.get("personality_templates")).cloned().unwrap_or_else(|| json!([])),
+        "status_field_templates": p.manifest.get("contents")
+            .and_then(|c| c.get("status_field_templates")).cloned().unwrap_or_else(|| json!([])),
+        "characters": characters,
+        "installed_at": p.installed_at,
+        "updated_at": p.updated_at,
+    })
+}
+
+async fn list_plugins_handler(State(state): State<Arc<AppState>>) -> ApiResult {
+    let conn = state.conn()?;
+    let (plugins, skipped) = crate::plugins::list_plugins(&conn);
+    if skipped > 0 {
+        app_log(&state.db_path, "ERROR", "plugins.load",
+            &format!("有 {skipped} 个已装插件读不出，已跳过"));
+    }
+    Ok(ok_json(json!({
+        "plugins": plugins.iter().map(|p| plugin_summary_json(&conn, p)).collect::<Vec<_>>(),
+        "skipped": skipped,
+    })))
+}
+
+fn plugin_package_of(body: &Value) -> Value {
+    body.get("package").cloned().unwrap_or_else(|| body.clone())
+}
+
+/// 导入预览：只校验不写库。指令类（词包）逐条列出，默认不生效。
+async fn plugin_preview(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> ApiResult {
+    let package = plugin_package_of(&body);
+    let (manifest, warnings) = crate::plugins::validate_package(&package).map_err(|m| {
+        app_log(&state.db_path, "WARN", "plugins.preview", &format!("插件包校验失败：{m}"));
+        bad_request(&m)
+    })?;
+    let conn = state.conn()?;
+    let existing = crate::plugins::get_plugin(&conn, manifest["id"].as_str().unwrap_or_default());
+    Ok(ok_json(json!({
+        "id": manifest["id"],
+        "name": manifest["name"],
+        "version": manifest["version"],
+        "author": manifest["author"],
+        "description": manifest["description"],
+        "counts": crate::plugins::content_counts(&manifest),
+        "instructions": crate::plugins::instruction_items(&manifest),
+        "warnings": warnings,
+        "already_installed": existing.is_some(),
+        "installed_version": existing.map(|p| p.version),
+    })))
+}
+
+/// 安装：重新校验后单事务写入；同 id 为升级覆盖，保留按角色启用记录。
+/// enable_instructions 为确认页勾选的词包 id，未勾选的默认不生效。
+async fn plugin_install(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let package = plugin_package_of(&body);
+    let (manifest, warnings) = crate::plugins::validate_package(&package).map_err(|m| {
+        app_log(&state.db_path, "WARN", "plugins.install", &format!("插件包校验失败：{m}"));
+        bad_request(&m)
+    })?;
+    let enable: Vec<String> = body
+        .get("enable_instructions")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    let mut conn = state.conn()?;
+    let tx = conn.transaction()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    crate::plugins::install_plugin_preserving_edits(&tx, &manifest, &enable)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    tx.commit()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let id = manifest["id"].as_str().unwrap_or_default().to_string();
+    app_log(&state.db_path, "INFO", "plugins.install",
+        &format!("插件 {id} 已安装，勾选生效词包 {} 个", enable.len()));
+    let p = crate::plugins::get_plugin(&conn, &id)
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", "插件安装后读不出来。"))?;
+    let mut out = plugin_summary_json(&conn, &p);
+    out["warnings"] = json!(warnings);
+    Ok((StatusCode::CREATED, Json(out)).into_response())
+}
+
+/// 卸载：删包带进来的全部内容（整包存一行，删行即删净），
+/// 用户自建与角色卡内容不动。
+async fn plugin_uninstall(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult {
+    let mut conn = state.conn()?;
+    let tx = conn.transaction()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let removed = crate::plugins::uninstall_plugin(&tx, &id)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    if !removed {
+        return Err(not_found("这个插件没有装，或已经卸载了。"));
+    }
+    tx.commit()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    app_log(&state.db_path, "INFO", "plugins.uninstall", &format!("插件 {id} 已卸载并删除其数据"));
+    Ok(ok_json(json!({"ok": true, "id": id})))
+}
+
+async fn plugin_export(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let p = crate::plugins::get_plugin(&conn, &id)
+        .ok_or_else(|| not_found("这个插件没有装。"))?;
+    Ok(ok_json(p.manifest))
+}
+
+/// 管理页改词包勾选（安装后也能开/关指令类内容）。
+async fn plugin_set_instructions(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let p = crate::plugins::get_plugin(&conn, &id)
+        .ok_or_else(|| not_found("这个插件没有装。"))?;
+    let enable: Vec<String> = body
+        .get("enable_instructions")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    crate::plugins::install_plugin(&conn, &p.manifest, &enable)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    let p = crate::plugins::get_plugin(&conn, &id)
+        .ok_or_else(|| not_found("这个插件没有装。"))?;
+    Ok(ok_json(plugin_summary_json(&conn, &p)))
+}
+
+async fn plugin_set_character_enabled(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, cid)): AxumPath<(String, i64)>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if crate::plugins::get_plugin(&conn, &id).is_none() {
+        return Err(not_found("这个插件没有装。"));
+    }
+    if load_character(&conn, cid)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let enabled = opt_bool(&body, "enabled")
+        .ok_or_else(|| bad_request("缺少 enabled（true/false）。"))?;
+    crate::plugins::set_plugin_enabled_for(&conn, &id, cid, enabled)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    Ok(ok_json(json!({"ok": true, "plugin_id": id, "character_id": cid, "enabled": enabled})))
+}
+
+/// 状态字段模板应用到某角色：同名字段跳过不覆盖用户已有值，
+/// 新增字段记来源无从追溯——卸载插件不删已应用字段（已成为角色自己的），
+/// 管理页文案明示。
+async fn plugin_apply_status_template(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let p = crate::plugins::get_plugin(&conn, &id)
+        .ok_or_else(|| not_found("这个插件没有装。"))?;
+    let character_id = opt_i64(&body, "character_id")
+        .ok_or_else(|| bad_request("缺少 character_id。"))?;
+    if load_character(&conn, character_id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let template_id = opt_str(&body, "template_id").unwrap_or_default();
+    let template = p.manifest.get("contents")
+        .and_then(|c| c.get("status_field_templates"))
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.iter().find(|t| t["id"].as_str() == Some(template_id.trim())))
+        .cloned()
+        .ok_or_else(|| bad_request("没有这个状态字段模板。"))?;
+    let existing: Vec<String> = load_status_fields(&conn, character_id)
+        .iter().map(|f| f.label.clone()).collect();
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+    let base_order = existing.len() as i64;
+    if let Some(fields) = template.get("fields").and_then(|v| v.as_array()) {
+        for (i, f) in fields.iter().enumerate() {
+            let label = f["label"].as_str().unwrap_or_default().trim().to_string();
+            // 剧场级字段只在剧场级内容对该角色可用时应用；没装跳过并计数。
+            let field_level = Level::parse(f["level"].as_str().unwrap_or("L0"))
+                .unwrap_or(Level::L0);
+            if field_level == Level::L2
+                && !crate::plugins::theater_level_available_for(&conn, character_id)
+            {
+                skipped += 1;
+                continue;
+            }
+            if label.is_empty() || existing.iter().any(|l| l == &label) {
+                skipped += 1;
+                continue;
+            }
+            conn.execute(
+                "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) \
+                 VALUES(?1,?2,?3,1,?4,?5,?6,?6)",
+                params![character_id, label,
+                    f["value"].as_str().unwrap_or_default(),
+                    f["level"].as_str().unwrap_or("L0"),
+                    base_order + i as i64, now_iso()],
+            ).map_err(db_err)?;
+            added += 1;
+        }
+    }
+    Ok(ok_json(json!({"ok": true, "added": added, "skipped": skipped})))
+}
+
+async fn theater_scenes_list(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let (tl_global, tl_char) = theater_level_flags(&conn, id);
+    let theater_level_available = crate::plugins::theater_level_available_for(&conn, id);
+    let mut scenes: Vec<Value> = Vec::new();
+    // 导入卡开场白作为一幕排在最前；分寸 level 按开场白内容定
+    // （剧场级 L2/暧昧 L1/其余 L0），L1/L2 与预设幕一样按三条件锁定，
+    // 锁定时副标题不露开场白原文。
+    // C 批 S4：存量孤儿（主空备选有）也下发卡片开场幕，按第一条
+    // 有效开场定级/预览；主+备选删光则不下发这一幕。
+    if let Some(first_greeting) = effective_greetings(&c).first().copied() {
+        let opening_level = theater_opening_level(&c);
+        // 没装剧场级插件时 L2 卡片开场幕整幕隐藏（不是显示点不进去）。
+        if theater_level_available || opening_level != Level::L2 {
+        let reason = level_lock_reason_for(opening_level, tl_global, tl_char, theater_level_available);
+        let subtitle = if reason.is_some() {
+            if theater_level_available {
+                "开场白含剧场级内容，解锁后可见".to_string()
+            } else {
+                "含剧场级内容".to_string()
+            }
+        } else {
+            let user_name = user_name_of(&conn);
+            let (preview, _) = strip_status_bar(&expand_macros(
+                first_greeting,
+                &user_name,
+                &c.name,
+            ));
+            let preview = truncate_chars(preview.trim(), 60);
+            if preview.is_empty() {
+                "从角色卡的开场白开始演".to_string()
+            } else {
+                preview
+            }
+        };
+        scenes.push(json!({
+            "id": "card_opening",
+            "title": "卡片开场",
+            "subtitle": subtitle,
+            "level": opening_level.as_str(),
+            "locked": reason.is_some(),
+            "lock_reason": reason,
+            "is_card_opening": true,
+        }));
+        }
+    }
+    let stage = effective_stage(&c);
+    let hidden = hidden_preset_ids(&conn);
+    scenes.extend(visible_theater_scenes(&hidden).iter().map(|scene| {
+        // 阶段门槛（0.0.18）：约会剧情亲近起、新场景交心起、专属场景专属起；
+        // 未解锁给自然提示，不做商城式锁定墙。原有预设幕 min_stage=0 不上锁。
+        let stage_reason = if stage < scene.min_stage {
+            Some(match scene.category {
+                "date" => with_pronoun("再亲近一点，她会愿意约你一起做点什么。", &c.gender),
+                _ if scene.min_stage >= 4 => {
+                    "等你们成了只属于彼此的人，这一幕自然就来了。".to_string()
+                }
+                _ => with_pronoun("再交心一点，她会愿意带你去这样的地方。", &c.gender),
+            })
+        } else {
+            None
+        };
+        let reason = stage_reason.or_else(|| {
+            level_lock_reason_for(scene.level, tl_global, tl_char, theater_level_available)
+        });
+        json!({
+            "id": scene.id,
+            "title": scene.title,
+            "subtitle": with_pronoun(scene.subtitle, &c.gender),
+            "level": scene.level.as_str(),
+            "locked": reason.is_some(),
+            "lock_reason": reason,
+            "is_card_opening": false,
+            "min_stage": scene.min_stage,
+            "category": scene.category,
+        })
+    }));
+    // 插件幕（地基批）：该角色启用的插件幕排在预设幕之后，
+    // 阶段/分级锁定与预设幕同口径，副标题标明来源插件。
+    for plugin in crate::plugins::plugins_for_character(&conn, id) {
+        for scene in crate::plugins::scenes_of(&plugin) {
+            // 没装剧场级插件时任何插件的 L2 幕都隐藏；用户已删的插件
+            // 两幕（hidden 清单）不因拆分复活。
+            if !theater_level_available && scene.level == Level::L2 {
+                continue;
+            }
+            // 已删插件幕不复活：hidden 存完整 id，旧清单存幕内 id 兼容。
+            if hidden.iter().any(|h| {
+                h == &crate::plugins::scene_full_id(&scene.plugin_id, &scene.scene_id)
+                    || h == &scene.scene_id
+            }) {
+                continue;
+            }
+            let stage_reason = if stage < scene.min_stage {
+                Some("再亲近一点，这一幕自然就来了。".to_string())
+            } else {
+                None
+            };
+            let reason = stage_reason.or_else(|| {
+                level_lock_reason_for(scene.level, tl_global, tl_char, theater_level_available)
+            });
+            scenes.push(json!({
+                "id": crate::plugins::scene_full_id(&scene.plugin_id, &scene.scene_id),
+                "title": scene.title,
+                "subtitle": if scene.subtitle.is_empty() {
+                    format!("插件「{}」", plugin.name)
+                } else {
+                    format!("{} · 插件「{}」", scene.subtitle, plugin.name)
+                },
+                "level": scene.level.as_str(),
+                "locked": reason.is_some(),
+                "lock_reason": reason,
+                "is_card_opening": false,
+                "min_stage": scene.min_stage,
+                "category": "plugin",
+            }));
+        }
+    }
+    // 0.0.23：身份列表、多开场白、未结束的存档（续演）一并下发选幕页。
+    // S6 连带：每个开场（含主开场）按原文定级，锁定时 preview 遮蔽，
+    // 不再明文下发绕过卡副标题的遮蔽。
+    let user_name = user_name_of(&conn);
+    // 索引 = effective_greetings 下标，与开演 greeting_index 同口径；
+    // 主开场在时与旧口径一致（主 0、备选 1..），孤儿时备选从 0 起。
+    let greetings: Vec<Value> = effective_greetings(&c)
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            greeting_preview_value(i, g, &user_name, &c.name, tl_global, tl_char, theater_level_available)
+        })
+        .collect();
+    let active_session: Option<Value> = conn.query_row(
+        "SELECT id,title,level,COALESCE(persona_name,'') FROM theater_sessions \
+         WHERE character_id=?1 AND status='active' ORDER BY id DESC LIMIT 1",
+        [id], |r| Ok(json!({
+            "session_id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?,
+            "level": r.get::<_, String>(2)?, "persona_name": r.get::<_, String>(3)?,
+        }))).optional().ok().flatten()
+        // 没装剧场级插件时 L2 进行中场次不下发（记录保留，装回可续）。
+        .filter(|v| theater_level_available || v["level"].as_str() != Some("L2"));
+    Ok(ok_json(json!({
+        "theater_level_available": theater_level_available,
+        "scenes": scenes,
+        "hidden_preset_count": hidden.len(),
+        "personas": list_personas(&conn),
+        "greetings": greetings,
+        "active_session": active_session,
+    })))
+}
+
+/// 剧场一轮：组装 system（人设/关系/称呼/时间/场景/按 level 过滤的世界书与记忆，
+/// 剧场级词包仅 L2 注入）+ 本场历史，调模型并解析 {reply, choices}。
+/// 回复落库前处理：宏展开 -> 状态栏剥离（状态单独返回）-> 正则 placement=2。
+/// 返回 (展示正文, 选项, 状态字段)。
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
+async fn theater_turn(
+    state: &AppState,
+    c: &CharacterRow,
+    title: &str,
+    scene_prompt: &str,
+    level: Level,
+    history: Vec<(String, String)>,
+    local_time: Option<&str>,
+    persona_name: &str,
+    persona_desc: &str,
+    summary: &str,
+) -> Result<(String, Vec<String>, Vec<(String, String)>), Response> {
+    let (messages, profiles, user_name, regex_rules, status_labels, choices_enabled) = {
+        let conn = state.conn()?;
+        let profiles = model_attempt_profiles(&conn);
+        if profiles.is_empty() {
+            return Err(no_api_key_err());
+        }
+        // 本场身份优先于设置名字（{{user}} 替换与称呼都按身份走）。
+        let user_name = if persona_name.trim().is_empty() {
+            user_name_of(&conn)
+        } else { persona_name.trim().to_string() };
+        let choices_enabled = theater_choices_enabled(&conn);
+        ensure_default_status_fields(&conn, c, level, title);
+        let regex_rules = load_regex_rules(&conn, c.id);
+        // 防串账：剧场内只注入 level <= 本场 level 的世界书/记忆/自定义状态字段。
+        let allowed = |l: Level| l <= level;
+        let status_pairs = enabled_status_pairs(&conn, c.id, &allowed);
+        let status_labels: Vec<String> =
+            status_pairs.iter().map(|(label, _)| label.clone()).collect();
+        let query = history
+            .last()
+            .map(|(_, content)| content.clone())
+            .unwrap_or_else(|| scene_prompt.to_string());
+        let mut hit_text = scene_prompt.to_string();
+        for (_, content) in history.iter().rev().take(4) {
+            hit_text.push('\n');
+            hit_text.push_str(content);
+        }
+        let ctx = collect_context(&conn, c.id, &query, &hit_text, &allowed, &user_name, &c.name)?;
+
+        let mut system = base_system(c, local_time, &user_name, false);
+        if !persona_name.trim().is_empty() {
+            system.push_str(&format!("【本场身份】这一幕里对方是「{}」{}。只在这一幕里按这个身份演，日常关系不受影响。\n",
+                persona_name.trim(),
+                if persona_desc.trim().is_empty() { String::new() } else { format!("：{}", persona_desc.trim()) }));
+        }
+        if !summary.trim().is_empty() {
+            system.push_str(&format!("【此前剧情摘要】{}\n顺着摘要与最近台词继续，不要重复已经演过的内容。\n", truncate_chars(summary.trim(), 2000)));
+        }
+        system.push_str(&format!(
+            "现在你们不在日常聊天，而是在演一幕小剧场：《{}》。\n【场景】{}\n",
+            expand_macros(title, &user_name, &c.name),
+            expand_macros(scene_prompt, &user_name, &c.name)
+        ));
+        match level {
+            Level::L0 => system.push_str(
+                "这一幕是日常向的：保持日常分寸，温馨自然，不写超出日常分寸的内容。\n",
+            ),
+            Level::L1 => system.push_str(
+                "这一幕是暧昧向的：可以亲昵、心跳、欲说还休，张力拉满；但不写剧场级细节，点到为止。\n",
+            ),
+            Level::L2 => {
+                // 主应用只留中性分寸说明；剧场级指令词包来自已装插件，
+                // 经 plugin_pack_context 注入
+                // （勾选才生效，老用户自动安装时已勾选）。
+                system.push_str("这一幕是剧场级的：按这一幕的场景与双方关系自然推进。\n");
+            }
+        }
+        system.push_str(THEATER_STYLE_GUIDE);
+        system.push_str(&plugin_pack_context(&conn, c.id, &allowed, true, &user_name, &c.name));
+        system.push_str(&with_pronoun(
+            "你就是她本人，沉浸在这一幕里，不要跳出角色，不要提自己是 AI 或模型。\n【长度与节奏】每轮 reply 写 300-600 字、4-8 个短段落：先一两句环境或动作旁白定场，再台词与动作交替推进，段落之间用空行分隔；不要一句话就停，也不要大段独白灌水，结尾留一个能让对方接的钩子（动作、问题或未说完的话）。\n【排版】旁白段以（开头、）结尾写动作神态与环境；台词段用「」包裹她说的话；旁白与台词分段交替，不要混在同一段。\n", &c.gender));
+        append_context(&mut system, &ctx);
+        if !status_pairs.is_empty() {
+            system.push_str(&with_pronoun("【状态字段】她当前的状态如下，演的时候心里有数、自然体现在台词里：\n", &c.gender));
+            for (label, value) in &status_pairs {
+                system.push_str(&format!("- {label}：{value}\n"));
+            }
+            system.push_str(
+                "状态有变化时，在 reply 正文末尾逐行用状态栏格式更新，只写变化的字段，每行一个，格式如 **字段名: 新值**；没变化的不要写，字段名必须与上面完全一致。\n",
+            );
+        }
+        let format_rule = if choices_enabled {
+            "只输出一个 JSON 对象，不要输出其它文字：{\"reply\":\"旁白与台词分段的正文\",\"choices\":[\"短选项一\",\"短选项二\",\"短选项三\"]}。choices 是给对方的 3 个短选项，硬性要求：每个不超过 12 个字、一行说完；动作与台词二选一，不要写成（动作）「台词」组合；禁止复述她刚说的话，禁止把她的台词整句抄进选项；三个走向不同（一个追问、一个表态、一个动作推进），贴合刚发生的剧情，且必须随本轮剧情变化，不要沿用上一轮的选项。\n"
+        } else {
+            "直接输出旁白与台词分段的正文，不要输出 JSON，不要附带任何选项或【选择】段。\n"
+        };
+        system.push_str(&with_pronoun(format_rule, &c.gender));
+        let mut messages = assemble_prompt(&system, &history);
+        push_post_history(&mut messages, c, &user_name, true);
+        // 输出格式最后重申：卡内 PHI/剧场提示词在历史后注入，
+        // 不重申会被其格式要求压过，模型只回正文不给选项。
+        messages.push(json!({"role": "system", "content": with_pronoun(
+            &format!("【输出格式】{format_rule}"), &c.gender)}));
+        (
+            messages,
+            profiles,
+            user_name,
+            regex_rules,
+            status_labels,
+            choices_enabled,
+        )
+    };
+    let raw = call_model_with_fallback(state, &profiles, messages)
+        .await
+        .map_err(model_err)?;
+    let (reply, choices) = parse_theater_reply(&raw);
+    let (clean, parsed_status) = strip_status_bar_with_labels(
+        &expand_macros(&reply, &user_name, &c.name),
+        &status_labels,
+    );
+    let display = apply_regex_rules(&clean, &regex_rules, 2, &user_name, &c.name);
+    if display.trim().is_empty() {
+        // 空台词（JSON reply 为空/只回状态栏）：model_empty，不落空助手消息。
+        return Err(model_err(model_empty_failure()));
+    }
+    let choices: Vec<String> = choices
+        .iter()
+        .map(|choice| {
+            strip_status_bar_with_labels(
+                &expand_macros(choice, &user_name, &c.name),
+                &status_labels,
+            )
+            .0
+        })
+        .collect();
+    let choices = if choices_enabled {
+        sanitize_theater_choices(choices, &display)
+    } else { Vec::new() };
+    // 自定义字段同 label 更新落库，返回合并后的 status。
+    let status = {
+        let conn = state.conn()?;
+        let allowed = |l: Level| l <= level;
+        merge_and_apply_status(&conn, c.id, &parsed_status, &allowed)
+    };
+    Ok((display, choices, status))
+}
+
+async fn theater_start(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let local_time = opt_str(&body, "local_time");
+    let scene_id = opt_str(&body, "scene_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let is_card_opening = scene_id.as_deref() == Some("card_opening");
+    let greeting_index = body.get("greeting_index").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
+    let (c, title, scene_prompt, level, persona_name, persona_desc, greeting_text) = {
+        let conn = state.conn()?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        // greeting_index 是 effective_greetings 下标（孤儿备选从 0 起，
+        // 主开场在时与旧口径一致）；越界/删光时为空，下方卡片开场拦截。
+        let greeting_text = effective_greetings(&c)
+            .get(greeting_index)
+            .map(|g| g.to_string())
+            .unwrap_or_default();
+        if is_card_opening && greeting_text.trim().is_empty() {
+            return Err(bad_request(
+                "这张角色卡没有开场白，换一幕开始吧。",
+            ));
+        }
+        // 预设幕打底，显式 title/prompt/level 可覆盖；无 scene_id 即自定义幕；
+        // card_opening 为卡片开场幕（L0 不锁，开场白本身即 opening）。
+        // 插件幕 id 形如 plugin:{plugin_id}:{scene_id}；插件没装/对该角色
+        // 已关闭/幕不存在都明确报错，不静默当自定义幕。
+        let plugin_scene = match &scene_id {
+            Some(sid) if sid.starts_with("plugin:") => {
+                let (plugin_id, scene_key) = crate::plugins::parse_scene_full_id(sid)
+                    .ok_or_else(|| bad_request("这一幕的标识不对，换一幕试试。"))?;
+                let plugin = crate::plugins::plugins_for_character(&conn, id)
+                    .into_iter()
+                    .find(|p| p.id == plugin_id)
+                    .ok_or_else(|| bad_request("这一幕来自的插件没有装，或已对这位角色关闭。"))?;
+                Some(
+                    crate::plugins::scenes_of(&plugin)
+                        .into_iter()
+                        .find(|s| s.scene_id == scene_key)
+                        .ok_or_else(|| bad_request("插件里没有这一幕，换一幕试试。"))?,
+                )
+            }
+            _ => None,
+        };
+        let preset = match &scene_id {
+            Some(sid) if sid != "card_opening" && plugin_scene.is_none() => Some(
+                find_scene(sid).ok_or_else(|| bad_request("没有这一幕，换一幕试试。"))?,
+            ),
+            _ => None,
+        };
+        // 已删除的预设幕不能开演（旧界面残留入口也拦住）。
+        if let Some(p) = &preset {
+            if p.category == "preset"
+                && hidden_preset_ids(&conn).iter().any(|h| h == p.id)
+            {
+                return Err(bad_request(
+                    "这一幕预设已删除，不能恢复。",
+                ));
+            }
+        }
+        let title = opt_str(&body, "title")
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| t.trim().to_string())
+            .or_else(|| preset.as_ref().map(|p| p.title.to_string()))
+            .or_else(|| plugin_scene.as_ref().map(|p| p.title.clone()))
+            .unwrap_or_else(|| {
+                if is_card_opening {
+                    "卡片开场".to_string()
+                } else {
+                    "即兴一幕".to_string()
+                }
+            });
+        let scene_prompt = opt_str(&body, "prompt")
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| p.trim().to_string())
+            .or_else(|| preset.as_ref().map(|p| with_pronoun(p.scene_prompt, &c.gender)))
+            .or_else(|| plugin_scene.as_ref().map(|p| with_pronoun(&p.scene_prompt, &c.gender)))
+            .unwrap_or_else(|| {
+                if is_card_opening {
+                    // 后续 theater/chat 的场景上下文：开场白剥状态后截断注入。
+                    let (pname, _) = resolve_persona(&conn, &body);
+                    let user_name = if pname.is_empty() { user_name_of(&conn) } else { pname };
+                    let (clean, _) = strip_status_bar(&expand_macros(
+                        &greeting_text,
+                        &user_name,
+                        &c.name,
+                    ));
+                    format!(
+                        "这一幕从角色卡的开场白开始，{}刚刚这样开口：{}。顺着这个场景和气氛继续演下去。",
+                        pronoun_for_gender(&c.gender),
+                        truncate_chars(clean.trim(), 1500)
+                    )
+                } else {
+                    "一个只属于你们两个人的场景，气氛由你们的互动决定。".to_string()
+                }
+            });
+        let level = match opt_str(&body, "level") {
+            Some(l) if !l.trim().is_empty() => {
+                Level::parse(&l).ok_or_else(|| bad_request("level 只能是 L0、L1 或 L2。"))?
+            }
+            _ => preset
+                .as_ref()
+                .map(|p| p.level)
+                .or_else(|| plugin_scene.as_ref().map(|p| p.level))
+                .unwrap_or(Level::L0),
+        };
+        // 卡片开场分寸按开场白内容定：显式 level 只能升不能降，
+        // 传 L0 也绕不过剧场级开场白的锁定。
+        let level = if is_card_opening {
+            level.max(classify_content_level(&greeting_text))
+        } else if let Some(p) = &plugin_scene {
+            level.max(p.level)
+        } else {
+            level
+        };
+        // 已删的插件幕不能开演（hidden 清单继续生效，旧清单存幕内 id 兼容）。
+        if let Some(p) = &plugin_scene {
+            if hidden_preset_ids(&conn).iter().any(|h| {
+                h == &crate::plugins::scene_full_id(&p.plugin_id, &p.scene_id)
+                    || h == &p.scene_id
+            }) {
+                return Err(bad_request(
+                    "这一幕预设已删除，不能恢复。",
+                ));
+            }
+        }
+        // 阶段门槛先于分级锁定校验：没解锁的幕直接自然提示。
+        if let Some(p) = &preset {
+            if effective_stage(&c) < p.min_stage {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "stage_locked",
+                    &with_pronoun(
+                        match p.category {
+                            "date" => "再亲近一点，她会愿意约你一起做点什么。",
+                            _ if p.min_stage >= 4 => {
+                                "等你们成了只属于彼此的人，这一幕自然就来了。"
+                            }
+                            _ => "再交心一点，她会愿意带你去这样的地方。",
+                        },
+                        &c.gender,
+                    ),
+                ));
+            }
+        }
+        if let Some(p) = &plugin_scene {
+            if effective_stage(&c) < p.min_stage {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "stage_locked",
+                    "再亲近一点，这一幕自然就来了。",
+                ));
+            }
+        }
+        // 先校验分级锁定（403），再谈密钥与模型。
+        check_level_unlocked(&conn, &c, level)?;
+        let (persona_name, persona_desc) = resolve_persona(&conn, &body);
+        ensure_default_status_fields(&conn, &c, level, &title);
+        (c, title, scene_prompt, level, persona_name, persona_desc, greeting_text)
+    };
+    let (opening, choices, status) = if is_card_opening {
+        // 卡片开场：不调模型（无密钥/模型故障也能开场），开场白剥状态栏入
+        // status（自定义字段同名更新落库并合并），choices 用默认三项。
+        let conn = state.conn()?;
+        let user_name = if persona_name.is_empty() { user_name_of(&conn) } else { persona_name.clone() };
+        let allowed = |l: Level| l <= level;
+        let status_labels: Vec<String> = enabled_status_pairs(&conn, id, &allowed)
+            .iter()
+            .map(|(label, _)| label.clone())
+            .collect();
+        let regex_rules = load_regex_rules(&conn, id);
+        let (clean, parsed_status) = strip_status_bar_with_labels(
+            &expand_macros(&greeting_text, &user_name, &c.name),
+            &status_labels,
+        );
+        let mut opening = apply_regex_rules(&clean, &regex_rules, 2, &user_name, &c.name);
+        if opening.trim().is_empty() {
+            opening = with_pronoun("（她就在你面前，像是刚从那一幕里醒来，目光落在你身上。）", &c.gender);
+        }
+        let status = merge_and_apply_status(&conn, id, &parsed_status, &allowed);
+        let choices = if theater_choices_enabled(&conn) {
+            contextual_theater_choices(&opening)
+        } else { Vec::new() };
+        (opening, choices, status)
+    } else {
+        let history = vec![(
+            "user".to_string(),
+            format!("（小剧场《{title}》开场，请你先开口，把我带进这一幕。）"),
+        )];
+        theater_turn(
+            &state,
+            &c,
+            &title,
+            &scene_prompt,
+            level,
+            history,
+            local_time.as_deref(),
+            &persona_name,
+            &persona_desc,
+            "",
+        )
+        .await?
+    };
+    let conn = state.conn()?;
+    conn.execute(
+        "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,persona_name,persona_desc,created_at,ended_at) \
+         VALUES(?1,?2,?3,?4,'active',?5,?6,?7,NULL)",
+        params![id, title, scene_prompt, level.as_str(), persona_name, persona_desc, now_iso()],
+    )
+    .map_err(db_err)?;
+    let session_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,created_at) \
+         VALUES(?1,'theater','opening','assistant',?2,?3,?4,?5,?6)",
+        params![
+            id,
+            opening,
+            level.as_str(),
+            session_id,
+            status_json_string(&status),
+            now_iso()
+        ],
+    )
+    .map_err(db_err)?;
+    Ok(ok_json(json!({
+        "session_id": session_id,
+        "scene_id": scene_id,
+        "title": title,
+        "level": level.as_str(),
+        "opening": opening,
+        "choices": choices,
+        "status": status_value(&status),
+        "address_term": c.address_term,
+        "persona_name": persona_name,
+    })))
+}
+
+async fn theater_chat(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let session_id = body
+        .get("session_id")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| bad_request("缺少 session_id。"))?;
+    let text = opt_str(&body, "text").unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err(bad_request("消息不能为空。"));
+    }
+    let text = text.trim().to_string();
+    let local_time = opt_str(&body, "local_time");
+    let (c, session, history) = {
+        let conn = state.conn()?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        let session = load_session(&conn, session_id)?
+            .filter(|s| s.character_id == id)
+            .ok_or_else(|| not_found("这一幕不存在。"))?;
+        if session.status != "active" {
+            return Err(bad_request("这一幕已经结束了，重新开一幕吧。"));
+        }
+        // 开关中途关掉也要拦：每轮复核分级。
+        check_level_unlocked(&conn, &c, session.level)?;
+        // 用户输入原文落库；宏展开 + 正则 placement=1 只作用于注入模型的历史。
+        conn.execute(
+            "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,created_at) \
+             VALUES(?1,'theater','chat','user',?2,?3,?4,?5)",
+            params![id, text, session.level.as_str(), session_id, now_iso()],
+        )
+        .map_err(db_err)?;
+        let user_name = if session.persona_name.trim().is_empty() {
+            user_name_of(&conn)
+        } else { session.persona_name.clone() };
+        let regex_rules = load_regex_rules(&conn, id);
+        // 历史只取本 session 的剧场消息，绝不混日常。
+        let mut stmt = conn
+            .prepare(
+                "SELECT role,content FROM messages \
+                 WHERE character_id=?1 AND kind='theater' AND session_id=?2 AND id>?3 \
+                 ORDER BY id DESC LIMIT 30",
+            )
+            .map_err(db_err)?;
+        let mut history: Vec<(String, String)> = stmt
+            .query_map(params![id, session_id, session.summary_upto_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .map(|(role, content)| {
+                let injected = if role == "user" {
+                    apply_regex_rules(
+                        &expand_macros(&content, &user_name, &c.name),
+                        &regex_rules,
+                        1,
+                        &user_name,
+                        &c.name,
+                    )
+                } else {
+                    // 她的历史已是剥过状态/应用过正则的展示文本，只展开宏、再剥一遍旧状态块。
+                    expand_macros(&strip_status_bar(&content).0, &user_name, &c.name)
+                };
+                (role, injected)
+            })
+            .collect();
+        drop(stmt);
+        history.reverse();
+        (c, session, history)
+    };
+    let (reply, choices, status) = theater_turn(
+        &state,
+        &c,
+        &session.title,
+        &session.scene_prompt,
+        session.level,
+        history,
+        local_time.as_deref(),
+        &session.persona_name,
+        &session.persona_desc,
+        &session.summary,
+    )
+    .await?;
+    let conn = state.conn()?;
+    conn.execute(
+        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,created_at) \
+         VALUES(?1,'theater','chat','assistant',?2,?3,?4,?5,?6)",
+        params![
+            id,
+            reply,
+            session.level.as_str(),
+            session_id,
+            status_json_string(&status),
+            now_iso()
+        ],
+    )
+    .map_err(db_err)?;
+    let _ = refresh_theater_summary(&conn, id, session_id);
+    Ok(ok_json(json!({
+        "session_id": session_id,
+        "level": session.level.as_str(),
+        "reply": reply,
+        "choices": choices,
+        "status": status_value(&status),
+        "address_term": c.address_term,
+    })))
+}
+
+
+/// 续演未结束的一场（0.0.23）：返回全部台词、当前状态与短选项。
+async fn theater_resume(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let session_id = body.get("session_id").and_then(|v| v.as_i64())
+        .ok_or_else(|| bad_request("缺少 session_id。"))?;
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let session = load_session(&conn, session_id)?
+        .filter(|s| s.character_id == id)
+        .ok_or_else(|| not_found("这一幕不存在。"))?;
+    if session.status != "active" {
+        return Err(bad_request("这一幕已经结束了，重新开一幕吧。"));
+    }
+    check_level_unlocked(&conn, &c, session.level)?;
+    let lines: Vec<Value> = theater_lines(&conn, id, session_id).into_iter()
+        .map(|(mid, role, content, created)| json!({
+            "id": mid, "role": role, "content": content, "created_at": created,
+        })).collect();
+    let last_reply = lines.iter().rev()
+        .find(|l| l["role"] == "assistant")
+        .and_then(|l| l["content"].as_str()).unwrap_or("").to_string();
+    let allowed = |l: Level| l <= session.level;
+    let status = enabled_status_pairs(&conn, id, &allowed);
+    Ok(ok_json(json!({
+        "session_id": session_id,
+        "title": session.title,
+        "level": session.level.as_str(),
+        "opening": "",
+        "lines": lines,
+        "choices": if theater_choices_enabled(&conn) {
+            contextual_theater_choices(&last_reply)
+        } else { Vec::new() },
+        "status": status_value(&status),
+        "address_term": c.address_term,
+        "persona_name": session.persona_name,
+    })))
+}
+
+async fn theater_end(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let session_id = body
+        .get("session_id")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| bad_request("缺少 session_id。"))?;
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let session = load_session(&conn, session_id)?
+        .filter(|s| s.character_id == id)
+        .ok_or_else(|| not_found("这一幕不存在。"))?;
+
+    let (tl_global, tl_char) = theater_level_flags(&conn, id);
+    let l1_allowed = daily_level_allowed(Level::L1);
+    let daily_cap = if l1_allowed { Level::L1 } else { Level::L0 };
+
+    // 余韵可选（0.0.23）：carry=false 就留在剧场，日常不提、不写记忆。
+    // 余韵句按本场标题与最后一句生成，不再写死；不带剧场身份与剧场级细节。
+    let carry = opt_bool(&body, "carry_to_daily").unwrap_or(true);
+    let last_line = theater_lines(&conn, id, session_id).into_iter().rev()
+        .find(|(_, role, _, _)| role == "assistant")
+        .map(|(_, _, content, _)| strip_status_bar(&content).0)
+        .unwrap_or_default();
+    let seed = (session_id.unsigned_abs() as usize + last_line.chars().count()) % 3;
+    let title_part = if session.title.trim().is_empty() { "刚才那一幕".to_string() }
+        else { format!("《{}》", session.title.trim()) };
+    let afterglow = with_pronoun(&match (session.level, seed) {
+        (Level::L2, 0) => format!("（她像是还没完全出戏，声音放得很轻）{title_part}……我还在回味呢。先陪我待一会儿，好不好？"),
+        (Level::L2, 1) => format!("（她靠过来，呼吸还没平）{title_part}演完，我心里还烫着。别急着走。"),
+        (Level::L2, _) => format!("（她笑着躲开你的目光）{title_part}这一幕，我大概会记很久。"),
+        (Level::L1, 0) => format!("（她脸还有点烫）{title_part}里那一下，我心跳还没平下来呢。"),
+        (Level::L1, 1) => format!("（她抿着笑看你）{title_part}演得我有点入戏了，你呢？"),
+        (Level::L1, _) => format!("（她轻轻呼了口气）{title_part}落幕了，可我还想和你多待会儿。"),
+        (Level::L0, 0) => format!("{title_part}演得真开心，我还没出戏呢。接下来想聊点什么？"),
+        (Level::L0, 1) => format!("（她意犹未尽地笑）{title_part}这一幕，我喜欢。改天再续？"),
+        (Level::L0, _) => format!("{title_part}落幕啦。刚才有几处，我到现在还在想。"),
+    }, &c.gender);
+
+    if session.status != "active" {
+        // 已结束的重复调用不重复落消息/记忆。
+        return Ok(ok_json(json!({
+            "session_id": session_id,
+            "status": "ended",
+            "afterglow": afterglow,
+            "carried_to_daily": carry,
+        })));
+    }
+    conn.execute(
+        "UPDATE theater_sessions SET status='ended', ended_at=?1 WHERE id=?2",
+        params![now_iso(), session_id],
+    )
+    .map_err(db_err)?;
+    // 余韵回日常（可选）：level 按日常允许上限；留在剧场则日常不提。
+    if carry {
+    conn.execute(
+        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+         VALUES(?1,'daily','chat','assistant',?2,?3,?4)",
+        params![id, afterglow, daily_cap.as_str(), now_iso()],
+    )
+    .map_err(db_err)?;
+    // 模糊记忆：L2 只记 gist，level 至多 L1，否则 L0。
+    let (memory_content, memory_level, importance) = match session.level {
+        Level::L2 => (
+            with_pronoun("一起演了一场很亲密的戏，她到现在还记得那种心跳。", &c.gender),
+            daily_cap,
+            0.8,
+        ),
+        Level::L1 if l1_allowed => (
+            with_pronoun(&format!("一起演了一场暧昧的小剧场《{}》，她有点心动。", session.title), &c.gender),
+            Level::L1,
+            0.7,
+        ),
+        Level::L1 => (
+            with_pronoun("一起演了一场小剧场，她玩得很投入。", &c.gender),
+            Level::L0,
+            0.6,
+        ),
+        Level::L0 => (
+            with_pronoun(&format!("一起演了小剧场《{}》，她玩得很开心。", session.title), &c.gender),
+            Level::L0,
+            0.6,
+        ),
+    };
+    upsert_memory(&conn, id, &memory_content, importance, memory_level)?;
+    }
+    // 亲近微涨，封顶 1。
+    let _ = conn.execute(
+        "UPDATE relationships SET closeness=MIN(1.0, closeness+0.005) WHERE character_id=?1",
+        [id],
+    );
+    if let Ok(Some(updated)) = load_character(&conn, id) {
+        sync_stage(&conn, &updated);
+    }
+    Ok(ok_json(json!({
+        "session_id": session_id,
+        "status": "ended",
+        "afterglow": afterglow,
+        "carried_to_daily": carry,
+    })))
+}
+
+/// 记忆写入（去重）：与已有记忆相似则强化（strength+0.1、重要度取高、刷新触碰），
+/// 否则新建。返回 true=新建，false=强化已有。
+fn upsert_memory(
+    conn: &Connection,
+    character_id: i64,
+    content: &str,
+    importance: f64,
+    level: Level,
+) -> Result<bool, Response> {
+    let existing: Vec<(i64, String)> = conn
+        .prepare("SELECT id,content FROM memories WHERE character_id=?1")
+        .map_err(db_err)?
+        .query_map([character_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(db_err)?
+        .filter_map(|r| r.ok())
+        .collect();
+    for (mid, old) in &existing {
+        if memory_similar(old, content) {
+            conn.execute(
+                "UPDATE memories SET strength=MIN(1.0, strength+0.1), \
+                 importance=MAX(importance, ?1), last_touched=?2 WHERE id=?3",
+                params![clamp01(importance), now_iso(), mid],
+            )
+            .map_err(db_err)?;
+            return Ok(false);
+        }
+    }
+    conn.execute(
+        "INSERT INTO memories(character_id,content,importance,strength,level,last_touched,created_at) \
+         VALUES(?1,?2,?3,0.8,?4,?5,?5)",
+        params![character_id, content, clamp01(importance), level.as_str(), now_iso()],
+    )
+    .map_err(db_err)?;
+    Ok(true)
+}
+
+// ---------- 记忆提取与关系成长 ----------
+
+/// 跑一次记忆提取：读游标之后未提取的日常消息，调模型抽记忆/三维变化/称呼，
+/// 落库并推进游标。失败时游标与计数都不动，可重试。
+async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
+    let (messages, profiles, cursor_to, daily_cap, assistant_rounds, user_name, char_name) = {
+        let conn = state.conn()?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        let user_name = user_name_of(&conn);
+        let profiles = model_attempt_profiles(&conn);
+        if profiles.is_empty() {
+            return Err(no_api_key_err());
+        }
+        let (tl_global, tl_char) = theater_level_flags(&conn, id);
+        let daily_cap = if daily_level_allowed(Level::L1) {
+            Level::L1
+        } else {
+            Level::L0
+        };
+        let last_id: i64 = conn
+            .query_row(
+                "SELECT COALESCE(last_extract_msg_id,0) FROM relationships WHERE character_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let mut stmt = conn
+            .prepare(
+                "SELECT id,role,content,level FROM messages \
+                 WHERE character_id=?1 AND kind='daily' AND msg_type<>'opening' AND id>?2 \
+                 ORDER BY id ASC LIMIT 60",
+            )
+            .map_err(db_err)?;
+        let rows: Vec<(i64, String, String, String)> = stmt
+            .query_map(params![id, last_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+        if rows.is_empty() {
+            let _ = conn.execute(
+                "UPDATE relationships SET turns_since_extract=0 WHERE character_id=?1",
+                [id],
+            );
+            return Ok(json!({
+                "ok": true,
+                "extracted_memories": 0,
+                "reinforced_memories": 0,
+                "address_term": c.address_term,
+            }));
+        }
+        let cursor_to = rows.last().map(|r| r.0).unwrap_or(last_id);
+        // 防串账：超日常上限级别的消息不进提取 prompt（游标仍推进越过它们）。
+        let mut transcript = String::new();
+        let mut assistant_rounds = 0i64;
+        for (_, role, content, level) in &rows {
+            let lvl = Level::parse(level).unwrap_or(Level::L2);
+            if lvl > daily_cap {
+                continue;
+            }
+            if role == "assistant" {
+                assistant_rounds += 1;
+            }
+            let who = if role == "user" { "对方" } else { &c.name };
+            // 注入提取模型前：宏展开，她的话剥状态栏。
+            let cleaned = if role == "assistant" {
+                strip_status_bar(content).0
+            } else {
+                content.clone()
+            };
+            let expanded = expand_macros(&cleaned, &user_name, &c.name);
+            transcript.push_str(&format!("{who}：{}\n", truncate_chars(&expanded, 500)));
+        }
+        let system = format!(
+            "你是关系与记忆分析器。根据下面{}与对方的日常聊天记录，提取值得长期记住的事，并评估关系变化。\n\
+             只输出一个 JSON 对象，不要输出其它文字，格式：\
+             {{\"memories\":[{{\"content\":\"一句陈述\",\"importance\":0.0,\"level\":\"L0\"}}],\
+             \"closeness_delta\":0.0,\"trust_delta\":0.0,\"initiative_delta\":0.0,\"address_term\":\"\",\"emotion_delta\":0.0,\"emotion_reason\":\"\"}}\n\
+             规则：\n\
+             - memories 只记真正值得记住的：对方的喜好、习惯、重要经历、约定、情绪事件；寒暄和流水账不要记。没有就给空数组。content 用第三人称一句陈述（如「他喜欢喝手冲咖啡」），importance 0-1，level 只能是 L0 或 L1（暧昧亲昵相关才 L1）。\n\
+             - 三个 delta 是亲近/信任/主动的变化量，范围 -0.03 到 0.03。证据驱动：记录里有明确证据（对方倾诉、示好、冷淡、争执等）才给非零值，没有证据一律给 0，不要为了变化而变化。\n\
+             - address_term：只有当对方在记录里明确希望被这样称呼、或关系明显进了一步时才填新称呼，否则填空字符串。\n\
+             - emotion_delta：她当前心情的变化，范围 -0.5 到 0.5（正=更开心，负=更低落）。有明确情绪事件（被夸、被冷落、吵架、和好、收到惊喜、对方说准备了礼物等）必须给幅度至少 0.3 的非零值（如开心 0.35、委屈 -0.35），不要只给 0.05 这种小数值；没有明确事件才给 0。emotion_reason 用一句话写缘由（如「他记得她提过的小事」），没有就填空字符串。\n\
+             当前关系：「{}」，亲近 {:.2}，信任 {:.2}，主动 {:.2}，她称呼对方为「{}」。",
+            c.name, c.relationship, c.closeness, c.trust, c.initiative, c.address_term
+        );
+        let messages = assemble_prompt(
+            &system,
+            &[("user".to_string(), format!("聊天记录：\n{transcript}"))],
+        );
+        (
+            messages,
+            profiles,
+            cursor_to,
+            daily_cap,
+            assistant_rounds,
+            user_name,
+            c.name.clone(),
+        )
+    };
+    let raw = call_model_with_fallback(state, &profiles, messages)
+        .await
+        .map_err(model_err)?;
+    let result = parse_extract_json(&raw).ok_or_else(|| {
+        model_err(model_error_failure("记忆提取没能解析模型返回，稍后会再试"))
+    })?;
+
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let mut extracted = 0usize;
+    let mut reinforced = 0usize;
+    for m in &result.memories {
+        // level 钳制到日常允许上限，剧场级内容永不借提取进日常记忆。
+        let level = m.level.min(daily_cap);
+        let content = expand_macros(&m.content, &user_name, &char_name);
+        if upsert_memory(&conn, id, &content, m.importance, level)? {
+            extracted += 1;
+        } else {
+            reinforced += 1;
+        }
+    }
+    let closeness = clamp01(c.closeness + result.closeness_delta);
+    let trust = clamp01(c.trust + result.trust_delta);
+    let initiative = clamp01(c.initiative + result.initiative_delta);
+    // 称呼（C 批 S3）：手动称呼优先，提取建议与自动演化都不得改；
+    // 非手动时提取建议需达阈值才采纳，否则按新三维的有效阶段
+    // 自动演化（非亲密关系也渐进，自定义称呼保留）。
+    let stage_slot = address_stage_slots(&c)[effective_stage(&c) as usize].clone();
+    let address_term = if !stage_slot.is_empty() {
+        stage_slot
+    } else if c.address_term_manual
+        && address_stage_slots(&c).iter().all(|s| s.is_empty()) {
+        c.address_term.clone()
+    } else {
+        match &result.address_term {
+            Some(term) if address_term_acceptable_for(term, closeness, &c.relationship) => {
+                term.clone()
+            }
+            _ => {
+                let stage = relationship_stage(&c.relationship, closeness, trust, initiative)
+                    .max(c.unlocked_stage)
+                    .clamp(0, 4);
+                auto_upgrade_address(
+                    &c.address_term,
+                    &c.relationship,
+                    stage,
+                    closeness,
+                    &user_name,
+                )
+            }
+        }
+    };
+    conn.execute(
+        "INSERT OR IGNORE INTO relationships(character_id) VALUES(?1)",
+        [id],
+    )
+    .map_err(db_err)?;
+    // 情绪持久化：先按半衰期衰减到现在，再叠加本次变化，钳制 -1..1。
+    let emotion = (current_emotion(&c) + result.emotion_delta).clamp(-1.0, 1.0);
+    let emotion_reason = if result.emotion_delta.abs() > 0.01 && !result.emotion_reason.trim().is_empty() {
+        result.emotion_reason.trim().to_string()
+    } else if emotion.abs() < 0.1 {
+        String::new()
+    } else {
+        c.emotion_reason.clone()
+    };
+    conn.execute(
+        "UPDATE relationships SET closeness=?1, trust=?2, initiative=?3, address_term=?4, \
+         last_extract_msg_id=?5, \
+         turns_since_extract=MAX(0, turns_since_extract-?6), \
+         emotion_value=?8, emotion_reason=?9, emotion_updated_at=?10 \
+         WHERE character_id=?7",
+        params![
+            closeness,
+            trust,
+            initiative,
+            address_term,
+            cursor_to,
+            assistant_rounds.max(1),
+            id,
+            emotion,
+            emotion_reason,
+            now_iso()
+        ],
+    )
+    .map_err(db_err)?;
+    if let Ok(Some(updated)) = load_character(&conn, id) {
+        sync_stage(&conn, &updated);
+    }
+    Ok(json!({
+        "ok": true,
+        "extracted_memories": extracted,
+        "reinforced_memories": reinforced,
+        "closeness_delta": result.closeness_delta,
+        "trust_delta": result.trust_delta,
+        "initiative_delta": result.initiative_delta,
+        "address_term": address_term,
+    }))
+}
+
+async fn extract_memories(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    Ok(ok_json(run_extraction(&state, id).await?))
+}
+
+
+// ---------- 正则规则（仅剧场生效，日常永不应用） ----------
+
+async fn list_regex_rules(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,name,find_regex,replace_string,placement,enabled,level FROM regex_rules \
+             WHERE character_id=?1 ORDER BY id ASC",
+        )
+        .map_err(db_err)?;
+    let mut rows: Vec<Value> = Vec::new();
+    let mut skipped = 0usize;
+    for row in stmt
+        .query_map([id], |r| {
+            let rule = ParsedRegexRule {
+                name: r.get(1)?,
+                find_regex: r.get(2)?,
+                replace_string: r.get(3)?,
+                placement: r.get(4)?,
+                enabled: r.get::<_, i64>(5)? != 0,
+                level: Level::parse(&r.get::<_, String>(6)?).unwrap_or(Level::L0),
+            };
+            Ok(regex_rule_json(r.get(0)?, id, &rule))
+        })
+        .map_err(db_err)?
+    {
+        match row {
+            Ok(v) => rows.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    drop(stmt);
+    if skipped > 0 {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "regex_rules.load",
+            &format!("角色 id={id} 有 {skipped} 条正则规则读不出，列表已跳过"),
+        );
+    }
+    Ok(ok_json(Value::Array(rows)))
+}
+
+/// 从请求体解析一条规则（本应用字段名，也兼容酒馆字段名）。
+fn regex_rule_from_body(body: &Value) -> Result<ParsedRegexRule, Response> {
+    if let Some(l) = opt_str(body, "level") {
+        if !l.trim().is_empty() && Level::parse(&l).is_none() {
+            return Err(bad_request("level 只能是 L0、L1 或 L2。"));
+        }
+    }
+    parse_regex_script(body).ok_or_else(|| bad_request("正则表达式（find_regex）不能为空。"))
+}
+
+async fn create_regex_rule(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let rule = regex_rule_from_body(&body)?;
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let rid = insert_regex_rule(&conn, id, &rule)?;
+    Ok((StatusCode::CREATED, Json(regex_rule_json(rid, id, &rule))).into_response())
+}
+
+/// 导入正则规则：body {rules: 数组 | 含 regex_scripts 的对象 | 整张酒馆卡}。
+/// 与已有规则完全相同的跳过；无效条目跳过。返回 {imported, skipped, total}。
+async fn import_regex_rules(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let input = body.get("rules").cloned().unwrap_or_else(|| body.clone());
+    let (rules, mut skipped) = parse_regex_rules_input(&input);
+    if rules.len() + skipped > MAX_REGEX_RULES_PER_CHARACTER {
+        return Err(bad_request(&format!(
+            "正则规则太多（超过 {MAX_REGEX_RULES_PER_CHARACTER} 条），已取消导入（原有数据未改动）。"
+        )));
+    }
+    let mut conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    // 整包一个事务：中途失败回滚，不留半成品（M7）。
+    let tx = conn
+        .transaction()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let existing = load_regex_rules(&tx, id);
+    let mut imported = 0usize;
+    let mut imported_rules: Vec<ParsedRegexRule> = Vec::new();
+    for rule in &rules {
+        if existing.contains(rule) {
+            skipped += 1;
+            continue;
+        }
+        insert_regex_rule(&tx, id, rule)?;
+        imported += 1;
+        imported_rules.push(rule.clone());
+    }
+    tx.commit()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    // S10：试编译统计语法不支持（如环视）的条数，明示给用户；
+    // 这类规则仍导入保存，应用时自动跳过，不再静默永不生效。
+    let unsupported = count_unsupported_regex_rules(&imported_rules);
+    app_log(
+        &state.db_path,
+        "INFO",
+        "regex_rules.import",
+        &format!(
+            "角色 id={id} 正则导入 {imported} 条，跳过 {skipped} 条，语法不支持 {unsupported} 条"
+        ),
+    );
+    Ok(ok_json(json!({
+        "imported": imported,
+        "skipped": skipped,
+        "unsupported": unsupported,
+        "total": imported + skipped,
+    })))
+}
+
+async fn update_regex_rule(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let existing: Option<(i64, ParsedRegexRule)> = conn
+        .query_row(
+            "SELECT character_id,name,find_regex,replace_string,placement,enabled,level \
+             FROM regex_rules WHERE id=?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    ParsedRegexRule {
+                        name: r.get(1)?,
+                        find_regex: r.get(2)?,
+                        replace_string: r.get(3)?,
+                        placement: r.get(4)?,
+                        enabled: r.get::<_, i64>(5)? != 0,
+                        level: Level::parse(&r.get::<_, String>(6)?).unwrap_or(Level::L0),
+                    },
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_err)?;
+    let (character_id, mut rule) = existing.ok_or_else(|| not_found("正则规则不存在。"))?;
+    if let Some(name) = opt_str(&body, "name").or_else(|| opt_str(&body, "scriptName")) {
+        rule.name = name.trim().to_string();
+    }
+    if let Some(find) = opt_str(&body, "find_regex").or_else(|| opt_str(&body, "findRegex")) {
+        if find.trim().is_empty() {
+            return Err(bad_request("正则表达式（find_regex）不能为空。"));
+        }
+        rule.find_regex = find;
+    }
+    if let Some(replace) =
+        opt_str(&body, "replace_string").or_else(|| opt_str(&body, "replaceString"))
+    {
+        rule.replace_string = replace;
+    }
+    if body.get("placement").is_some() {
+        rule.placement = normalize_placement_value(body.get("placement"));
+    }
+    if let Some(b) = opt_bool(&body, "enabled") {
+        rule.enabled = b;
+    } else if let Some(disabled) = opt_bool(&body, "disabled") {
+        rule.enabled = !disabled;
+    }
+    if let Some(l) = opt_str(&body, "level") {
+        rule.level = Level::parse(&l).ok_or_else(|| bad_request("level 只能是 L0、L1 或 L2。"))?;
+    }
+    conn.execute(
+        "UPDATE regex_rules SET name=?1,find_regex=?2,replace_string=?3,placement=?4,enabled=?5,level=?6 \
+         WHERE id=?7",
+        params![
+            rule.name,
+            rule.find_regex,
+            rule.replace_string,
+            rule.placement,
+            rule.enabled as i64,
+            rule.level.as_str(),
+            id
+        ],
+    )
+    .map_err(db_err)?;
+    Ok(ok_json(regex_rule_json(id, character_id, &rule)))
+}
+
+async fn delete_regex_rule(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let n = conn
+        .execute("DELETE FROM regex_rules WHERE id=?1", [id])
+        .map_err(db_err)?;
+    if n == 0 {
+        return Err(not_found("正则规则不存在。"));
+    }
+    Ok(ok_json(json!({"ok": true})))
+}
+
+
+// ---------- 0.1.0 生活事件池 + 双城市天气 ----------
+
+fn today_key(local_time: Option<&str>) -> String {
+    let (y, m, d) = resolve_local_date(local_time);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 今日生活事件（id, 内容, used_in）。坏行跳过。
+fn life_events_today(conn: &Connection, character_id: i64, date: &str) -> Vec<(i64, String, String)> {
+    conn.prepare(
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(used_in AS TEXT),'') \
+         FROM life_events WHERE character_id=?1 AND event_date=?2 ORDER BY id ASC",
+    ).and_then(|mut stmt| {
+        let rows = stmt.query_map(params![character_id, date], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).filter(|(_, c, _)| !c.trim().is_empty()).collect())
+    }).unwrap_or_default()
+}
+
+/// 生活事件注入文本 + 待标记 id。
+/// purpose=chat：全池注入、不标记（靠提示词控制不重复讲）；
+/// proactive：只给第一件没在主动消息里讲过的，成功后标记；
+/// diary：给没在日记里写过的，成功后标记。
+fn life_context(conn: &Connection, c: &CharacterRow, local_time: Option<&str>, purpose: &str)
+    -> (String, Vec<i64>)
+{
+    let hour = resolve_local_hour(local_time);
+    // 0.1.1 时间截断：只注入已到时段的事件（上午不讲中午的事）。
+    let events: Vec<(i64, String, String)> = life_events_today(conn, c.id, &today_key(local_time))
+        .into_iter()
+        .filter(|(_, content, _)| {
+            life_event_period_rank(content)
+                .map(|r| r <= period_rank_of_hour(hour)).unwrap_or(true)
+        })
+        .collect();
+    if events.is_empty() { return (String::new(), Vec::new()); }
+    match purpose {
+        "proactive" => {
+            if let Some((id, content, _)) = events.iter().find(|(_, _, used)| !used.contains("proactive")) {
+                (format!("【你今天的小事】{content}。这次主动找对方，可以自然地分享这件小事（一句带过，别像汇报）。\n"),
+                 vec![*id])
+            } else { (String::new(), Vec::new()) }
+        }
+        "diary" => {
+            let fresh: Vec<&(i64, String, String)> = events.iter()
+                .filter(|(_, _, used)| !used.contains("diary")).collect();
+            if fresh.is_empty() { return (String::new(), Vec::new()); }
+            let lines: Vec<String> = fresh.iter().map(|(_, c, _)| format!("- {c}")).collect();
+            (format!("【你今天经历的小事】\n{}\n写日记时可以自然带上其中一两件，和聊天里提过的保持一致，不要编造冲突的版本。\n", lines.join("\n")),
+             fresh.iter().map(|(id, _, _)| *id).collect())
+        }
+        _ => {
+            let lines: Vec<String> = events.iter().map(|(_, c, _)| format!("- {c}")).collect();
+            (format!("【你今天的小事】\n{}\n这是你今天到现在为止真实经历的：聊到相关话题时自然带出一件就够，不要每句都提、不要重复讲同一件、不要编造与之冲突的版本。还没到的时段绝不能当成已经发生来叙述。\n", lines.join("\n")),
+             Vec::new())
+        }
+    }
+}
+
+fn mark_life_used(conn: &Connection, ids: &[i64], purpose: &str) {
+    for id in ids {
+        let _ = conn.execute(
+            "UPDATE life_events SET used_in=CASE WHEN used_in='' THEN ?1 ELSE used_in || ',' || ?1 END \
+             WHERE id=?2 AND used_in NOT LIKE '%' || ?1 || '%'",
+            params![purpose, id],
+        );
+    }
+}
+
+/// 解析模型生成的生活事件 JSON：{"events":["...","..."]} 或裸数组。容错截断。
+fn parse_life_events_json(raw: &str) -> Vec<String> {
+    let start = raw.find(['{', '[']);
+    let end = raw.rfind(['}', ']']);
+    let (Some(start), Some(end)) = (start, end) else { return Vec::new() };
+    if end < start { return Vec::new(); }
+    let Ok(v) = serde_json::from_str::<Value>(&raw[start..=end]) else { return Vec::new() };
+    let arr = v.get("events").and_then(|e| e.as_array()).cloned()
+        .or_else(|| v.as_array().cloned()).unwrap_or_default();
+    arr.iter().filter_map(|x| x.as_str())
+        .map(|s| truncate_chars(s.trim(), 120))
+        .filter(|s| !s.is_empty()).take(3).collect()
+}
+
+/// 生活事件池（0.1.1 按时段分批）：只生成已到时段的事件；
+/// 下午/晚上到点再补新时段的，不在上午提前编中午晚上的事。
+/// 先记尝试时段防刷屏；有模型走模型，失败/无模型用预设兜底池。
+async fn ensure_life_events(state: &AppState, local_time: Option<&str>) {
+    ensure_life_events_mode(state, local_time, false).await
+}
+
+async fn ensure_life_events_mode(
+    state: &AppState,
+    local_time: Option<&str>,
+    supplement_only: bool,
+) {
+    let date = today_key(local_time);
+    let (hour, minute) = resolve_local_hm(local_time);
+    let rank = period_rank_of_hour(hour);
+    let attempt_key = format!("{date}#{rank}");
+    let ids: Vec<i64> = {
+        let Ok(conn) = state.conn() else { return };
+        conn.prepare("SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC")
+            .and_then(|mut stmt| {
+                let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+                Ok(rows.filter_map(|r| r.ok()).collect())
+            }).unwrap_or_default()
+    };
+    for id in ids {
+        let job = {
+            let Ok(conn) = state.conn() else { continue };
+            let Ok(Some(c)) = load_character(&conn, id) else { continue };
+            let attempted: String = conn.query_row(
+                "SELECT COALESCE(life_event_attempt_date,'') FROM character_prefs WHERE character_id=?1",
+                [id], |r| r.get(0)).unwrap_or_default();
+            // 已尝试过当前或更晚时段就不再生成；旧格式（纯日期）视为已生成全天。
+            let attempted_rank = if attempted == date {
+                99
+            } else if let Some((d, r)) = attempted.split_once('#') {
+                if d == date { r.parse::<i32>().unwrap_or(99) } else { -1 }
+            } else { -1 };
+            if attempted_rank >= rank { continue; }
+            let existing = life_events_today(&conn, id, &date);
+            // 聊天触发只补新时段，不做首次生成（首次走打开应用的检查），
+            // 避免每聊一句多一次模型调用。
+            if supplement_only && existing.is_empty() { continue; }
+            let _ = conn.execute("INSERT OR IGNORE INTO character_prefs(character_id) VALUES(?1)", [id]);
+            let _ = conn.execute(
+                "UPDATE character_prefs SET life_event_attempt_date=?1 WHERE character_id=?2",
+                params![attempt_key, id]);
+            let profiles = model_attempt_profiles(&conn);
+            let user_city = get_setting(&conn, "user_city");
+            let weather = weather_context(&conn, &c, &user_city);
+            (c, profiles, weather, existing)
+        };
+        let (c, profiles, weather, existing) = job;
+        let supplement = !existing.is_empty();
+        let mut events: Vec<String> = Vec::new();
+        if !profiles.is_empty() {
+            let period = period_of_day(hour);
+            let system = format!(
+                "你是{}。现在是{} {} {:02}:{:02}。请为你自己编排今天到现在为止（{}）真实经历的 {} 生活小事，贴合你的性格、作息{}。\
+                 只写已经发生的时段（现在是{}，绝不能写还没到的中午/下午/晚上发生的事）；每件一句话、具体有画面感、日常向，不要涉及对方，不要超出日常分寸，不要大事。\
+                 只输出 JSON：{{\"events\":[\"一句具体的小事\",\"...\"]}}。",
+                c.name, date, period, hour, minute, period,
+                if supplement { "1-2 件新的" } else { "2-3 件" },
+                if weather.is_empty() { String::new() } else { format!("，并参考天气：{}", weather.trim()) },
+                period,
+            );
+            let messages = assemble_prompt(&system, &[("user".to_string(), "生成今天到现在的小事。".to_string())]);
+            if let Ok(raw) = call_model_with_fallback(state, &profiles, messages).await {
+                events = parse_life_events_json(&raw);
+            }
+        }
+        // 生成结果再按当前时刻过滤一遍，模型提前编的未来事件直接丢。
+        events = filter_life_events_for_hour(events, hour);
+        if events.is_empty() && !supplement {
+            events = fallback_life_events_at(c.id, &date, hour);
+        }
+        if let Ok(conn) = state.conn() {
+            let current = life_events_today(&conn, id, &date);
+            for content in events.iter().take(if supplement { 2 } else { 3 }) {
+                if current.iter().any(|(_, old, _)| old == content) { continue; }
+                let _ = conn.execute(
+                    "INSERT INTO life_events(character_id,event_date,content,used_in,created_at) VALUES(?1,?2,?3,'',?4)",
+                    params![id, date, content, now_iso()]);
+            }
+        }
+    }
+}
+
+// ----- 天气（open-meteo 免费无 key；查不到静默不注入） -----
+
+fn weather_cache_key(city: &str) -> String {
+    format!("weather_cache_{}", city.trim())
+}
+
+/// 读天气缓存（3 小时内有效）。返回「城市 晴 18°C」一类短句。
+fn cached_weather(conn: &Connection, city: &str) -> Option<String> {
+    let city = city.trim();
+    if city.is_empty() { return None; }
+    let raw = get_setting(conn, &weather_cache_key(city));
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let at = v.get("at").and_then(|x| x.as_str())?;
+    if days_since(at) * 24.0 > 3.0 { return None; }
+    let text = v.get("text").and_then(|x| x.as_str())?.trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// 双城市天气注入（只读缓存，同步组装 prompt 时用；刷新走 refresh_weather）。
+fn weather_context(conn: &Connection, c: &CharacterRow, user_city: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(w) = cached_weather(conn, &c.city) {
+        lines.push(format!("你所在的{}今天{}。", c.city.trim(), w));
+    }
+    let user_city = user_city.trim();
+    if !user_city.is_empty() && user_city != c.city.trim() {
+        if let Some(w) = cached_weather(conn, user_city) {
+            lines.push(format!("对方所在的{}今天{}。", user_city, w));
+        }
+    }
+    weather_context_text(&lines)
+}
+
+/// 天气注入措辞（S5 纯函数，可单测）：真实数据行保留，但只作背景
+/// 感知——心里有数即可，不主动播报城市+温度；聊到出门/穿衣/冷暖
+/// 才自然带过感受；用户主动问天气才报具体数字。删照抄式播报例句。
+fn weather_context_text(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "【天气】{}这是真实查到的天气，只作背景感知：你心里有数就好，\
+         不要主动播报城市、温度或天气状况，也不要用报天气的句式说话；\
+         只有聊到出门、穿衣、冷暖时，才顺着话自然带过一句感受\
+         （比如有点凉、记得多穿点），不报具体数字；\
+         只有对方主动问起天气时，才告诉对方具体的城市、天气和温度数字。\n",
+        lines.join("")
+    )
+}
+
+/// 刷新双城市天气缓存（异步；失败静默不注入聊天，但记录到设置页可见）。
+async fn refresh_weather(state: &AppState, character_id: i64) {
+    let cities: Vec<String> = {
+        let Ok(conn) = state.conn() else { return };
+        let mut out: Vec<String> = Vec::new();
+        if let Ok(Some(c)) = load_character(&conn, character_id) {
+            if !c.city.trim().is_empty() && cached_weather(&conn, &c.city).is_none() {
+                out.push(c.city.trim().to_string());
+            }
+        }
+        let user_city = get_setting(&conn, "user_city");
+        if !user_city.trim().is_empty()
+            && !out.iter().any(|x| x == user_city.trim())
+            && cached_weather(&conn, &user_city).is_none() {
+            out.push(user_city.trim().to_string());
+        }
+        out
+    };
+    for city in cities {
+        refresh_weather_city(state, &city, false).await;
+    }
+}
+
+async fn refresh_weather_city(state: &AppState, city: &str, force: bool) {
+    if !force {
+        if let Ok(conn) = state.conn() {
+            if cached_weather(&conn, city).is_some() { return; }
+        }
+    }
+    match fetch_weather_text(state, city).await {
+        Ok(text) => {
+            if let Ok(conn) = state.conn() {
+                let _ = set_setting(&conn, &weather_cache_key(city),
+                    &json!({"at": now_iso(), "text": text}).to_string());
+                record_weather_result(&conn, city, true, &text, "");
+            }
+        }
+        Err(reason) => {
+            if let Ok(conn) = state.conn() {
+                record_weather_result(&conn, city, false, "", &reason);
+            }
+        }
+    }
+}
+
+/// 查天气：城市名变体逐个试地理编码（泉州→泉州市），挑最佳结果；
+/// 超时 8 秒（原 3 秒在移动网络太短）。失败返回人话原因供设置页显示。
+async fn fetch_weather_text(state: &AppState, city: &str) -> Result<String, String> {
+    let mut best: Option<Value> = None;
+    let mut last_err = String::new();
+    for variant in weather_city_variants(city) {
+        match state.http
+            .get("https://geocoding-api.open-meteo.com/v1/search")
+            .query(&[("name", variant.as_str()), ("count", "5"),
+                     ("language", "zh"), ("format", "json")])
+            .timeout(Duration::from_secs(8))
+            .send().await
+        {
+            Ok(resp) => match resp.json::<Value>().await {
+                Ok(geo) => {
+                    if let Some(results) = geo.get("results").and_then(|r| r.as_array()) {
+                        if let Some(picked) = pick_geocode_result(results) {
+                            best = Some(picked);
+                            break;
+                        }
+                    }
+                }
+                Err(e) => last_err = format!("地理编码返回读不懂：{e}"),
+            },
+            Err(e) => {
+                last_err = if e.is_timeout() {
+                    "查天气超时（网络慢或 open-meteo 不可达）".to_string()
+                } else {
+                    format!("连不上天气服务：{e}")
+                };
+            }
+        }
+    }
+    let first = best.ok_or_else(|| {
+        if last_err.is_empty() {
+            format!("没找到「{city}」这个城市，试试写全称（如泉州市）")
+        } else { last_err }
+    })?;
+    let lat = first.get("latitude").and_then(|v| v.as_f64())
+        .ok_or_else(|| "地理编码结果缺少坐标".to_string())?;
+    let lon = first.get("longitude").and_then(|v| v.as_f64())
+        .ok_or_else(|| "地理编码结果缺少坐标".to_string())?;
+    let fc: Value = state.http
+        .get("https://api.open-meteo.com/v1/forecast")
+        .query(&[
+            ("latitude", lat.to_string()), ("longitude", lon.to_string()),
+            ("current", "temperature_2m,weather_code".to_string()),
+            ("timezone", "auto".to_string()),
+        ])
+        .timeout(Duration::from_secs(8))
+        .send().await
+        .map_err(|e| if e.is_timeout() {
+            "查天气超时（网络慢或 open-meteo 不可达）".to_string()
+        } else { format!("连不上天气服务：{e}") })?
+        .json().await
+        .map_err(|e| format!("天气返回读不懂：{e}"))?;
+    let current = fc.get("current").ok_or_else(|| "天气返回缺少当前数据".to_string())?;
+    let temp = current.get("temperature_2m").and_then(|v| v.as_f64())
+        .ok_or_else(|| "天气返回缺少温度".to_string())?;
+    let code = current.get("weather_code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    Ok(format!("{}，约 {:.0}°C", weather_code_label(code), temp))
+}
+
+
+// ---------- 主动消息与日记 ----------
+
+/// 去掉整段包裹的引号（模型偶尔把消息写成「……」或 "……"）。
+fn strip_wrapping_quotes(text: &str) -> String {
+    let t = text.trim();
+    for (open, close) in [('「', '」'), ('“', '”'), ('"', '"')] {
+        if t.starts_with(open) && t.ends_with(close) && t.chars().count() >= 2 {
+            return t[open.len_utf8()..t.len() - close.len_utf8()].trim().to_string();
+        }
+    }
+    t.to_string()
+}
+
+/// 日常上限分级：三条件齐备且阶段够亲近（或亲密关系）才 L1，
+/// 否则 L0（L2 永不进日常）。
+fn daily_cap_level(conn: &Connection, c: &CharacterRow) -> Level {
+    let (tl_global, tl_char) = theater_level_flags(conn, c.id);
+    if daily_level_allowed(Level::L1)
+        && (effective_stage(c) >= 2 || is_intimate_relationship(&c.relationship))
+    {
+        Level::L1
+    } else {
+        Level::L0
+    }
+}
+
+fn anniversary_json(id: i64, character_id: i64, title: &str, month: i64, day: i64) -> Value {
+    json!({
+        "id": id,
+        "character_id": character_id,
+        "title": title,
+        "month": month,
+        "day": day,
+        "is_today": anniversary_is_today(month as u32, day as u32, resolve_local_date(None)),
+    })
+}
+
+/// 手账「关系变化」记录：阶段上升时落的一句话，最新在前。
+async fn list_relationship_events(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    sync_stage(&conn, &c);
+    let mut stmt = conn
+        .prepare(
+            "SELECT CAST(id AS INTEGER),COALESCE(CAST(from_stage AS INTEGER),0),\
+             COALESCE(CAST(to_stage AS INTEGER),0),COALESCE(CAST(note AS TEXT),''),\
+             COALESCE(CAST(created_at AS TEXT),'') FROM relationship_events \
+             WHERE character_id=?1 ORDER BY id DESC LIMIT 50",
+        )
+        .map_err(db_err)?;
+    let rows: Vec<Value> = stmt
+        .query_map([id], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "from_stage": r.get::<_, i64>(1)?,
+                "to_stage": r.get::<_, i64>(2)?,
+                "note": r.get::<_, String>(3)?,
+                "created_at": r.get::<_, String>(4)?,
+            }))
+        })
+        .map_err(db_err)?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(ok_json(json!({ "events": rows })))
+}
+
+async fn list_anniversaries(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT CAST(id AS INTEGER),COALESCE(CAST(title AS TEXT),''),\
+             COALESCE(CAST(month AS INTEGER),1),COALESCE(CAST(day AS INTEGER),1) \
+             FROM anniversaries WHERE character_id=?1 ORDER BY month ASC, day ASC, id ASC",
+        )
+        .map_err(db_err)?;
+    let rows: Vec<Value> = stmt
+        .query_map([id], |r| {
+            Ok(anniversary_json(
+                r.get(0)?,
+                id,
+                &r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(db_err)?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(ok_json(json!({
+        "anniversaries": rows,
+        "met_date": met_date(&c).map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}")),
+        "days_together": met_date(&c).map(|met| days_together(met, resolve_local_date(None))),
+    })))
+}
+
+async fn create_anniversary(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let title = opt_str(&body, "title").unwrap_or_default();
+    let month = opt_i64(&body, "month").unwrap_or(0);
+    let day = opt_i64(&body, "day").unwrap_or(0);
+    let (title, month, day) =
+        validate_anniversary(&title, month, day).map_err(|m| bad_request(&m))?;
+    conn.execute(
+        "INSERT INTO anniversaries(character_id,title,month,day,created_at) VALUES(?1,?2,?3,?4,?5)",
+        params![id, title, month, day, now_iso()],
+    )
+    .map_err(db_err)?;
+    let new_id = conn.last_insert_rowid();
+    Ok((
+        StatusCode::CREATED,
+        Json(anniversary_json(new_id, id, &title, month as i64, day as i64)),
+    )
+        .into_response())
+}
+
+async fn delete_anniversary(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let n = conn
+        .execute("DELETE FROM anniversaries WHERE id=?1", [id])
+        .map_err(db_err)?;
+    if n == 0 {
+        return Err(not_found("这个日子不存在了。"));
+    }
+    Ok(ok_json(json!({ "ok": true })))
+}
+
+/// 主动消息：POST {local_time?, force?}。
+/// off -> {sent:false, reason:"off"}（force 也不能发）；
+/// 间隔未到 -> {sent:false, reason:"not_due", next_at}（rare24h/normal8h/often3h）；
+/// 无密钥 -> {sent:false, reason:"no_api_key"}（不报错）；
+/// 成功 -> {sent:true, message:{...}, content, address_term}，落 daily 并更新 last_proactive_at。
+async fn proactive_message(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let local_time = opt_str(&body, "local_time");
+    let force = opt_bool(&body, "force").unwrap_or(false);
+    // S10：同 chat，天气刷新后台跑，本轮用旧缓存不阻塞主动消息。
+    {
+        let bg_state = state.clone();
+        tokio::spawn(async move { refresh_weather(&bg_state, id).await; });
+    }
+
+    // 同步块一：判定。未到/关闭/无密钥都以 sent:false 正常返回。
+    let (c, user_name, l1_allowed) = {
+        let conn = state.conn()?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        conn.execute(
+            "INSERT OR IGNORE INTO character_prefs(character_id,theater_level_enabled,proactive_freq,level) \
+             VALUES(?1,0,'normal','L0')",
+            [id],
+        )
+        .map_err(db_err)?;
+        let (freq, last_proactive_at): (String, Option<String>) = conn
+            .query_row(
+                "SELECT proactive_freq,last_proactive_at FROM character_prefs WHERE character_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or_else(|_| ("normal".to_string(), None));
+        let decision = proactive_decision(
+            &freq,
+            last_proactive_at.as_deref().and_then(parse_iso_utc),
+            chrono::Utc::now(),
+            force,
+        );
+        match decision {
+            ProactiveDecision::Off => {
+                return Ok(ok_json(json!({"sent": false, "reason": "off"})));
+            }
+            ProactiveDecision::NotDue { next_at } => {
+                return Ok(ok_json(json!({
+                    "sent": false,
+                    "reason": "not_due",
+                    "next_at": format_iso_utc(next_at),
+                    "last_proactive_at": last_proactive_at,
+                })));
+            }
+            ProactiveDecision::Due => {}
+        }
+        if model_attempt_profiles(&conn).is_empty() {
+            return Ok(ok_json(json!({"sent": false, "reason": "no_api_key"})));
+        }
+        let l1_allowed = daily_cap_level(&conn, &c) == Level::L1;
+        (c, user_name_of(&conn), l1_allowed)
+    };
+
+    // 同步块二：组装 prompt（人设+关系三维+称呼+时间+日常分级过滤的记忆/世界书）。
+    let (messages, profiles, life_used_ids) = {
+        let conn = state.conn()?;
+        let profiles = model_attempt_profiles(&conn);
+        let (tl_global, tl_char) = theater_level_flags(&conn, id);
+        let age = c.age;
+        let allowed = |l: Level| daily_level_allowed(l);
+        // 最近几条日常（分级过滤、剥状态、宏展开），免得主动消息和刚聊的重复。
+        let mut stmt = conn
+            .prepare(
+                "SELECT role,content,level FROM messages \
+                 WHERE character_id=?1 AND kind='daily' AND msg_type<>'opening' \
+                 ORDER BY id DESC LIMIT 12",
+            )
+            .map_err(db_err)?;
+        let mut recent: Vec<(String, String)> = stmt
+            .query_map([id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .filter(|(_, _, level)| Level::parse(level).map(|l| allowed(l)).unwrap_or(false))
+            .take(6)
+            .map(|(role, content, _)| {
+                let cleaned = if role == "assistant" {
+                    strip_status_bar(&content).0
+                } else {
+                    content
+                };
+                (role, expand_macros(&cleaned, &user_name, &c.name))
+            })
+            .collect();
+        drop(stmt);
+        recent.reverse();
+        let hit_text = recent
+            .iter()
+            .map(|(_, content)| content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let query = recent.last().map(|(_, c)| c.clone()).unwrap_or_default();
+        let ctx = collect_context(&conn, id, &query, &hit_text, &allowed, &user_name, &c.name)?;
+
+        let mut system = base_system(&c, local_time.as_deref(), &user_name, true);
+        system.push_str("你想主动给对方发一条消息——不是回复，是你先开口找他。\n");
+        system.push_str(&proactive_tone(&c.relationship, c.closeness, l1_allowed));
+        system.push('\n');
+        if l1_allowed {
+            system.push_str("这是日常消息：剧场级内容只属于小剧场，这里自然带过、不要展开。\n");
+        } else {
+            system.push_str("这是日常消息：保持日常分寸，不写超出日常分寸的内容。\n");
+        }
+        append_daily_status_fields(&mut system, &conn, &c);
+        system.push_str(&anniversary_context(&conn, &c, local_time.as_deref()));
+        system.push_str(&emotion_context(&c));
+        let (life_text, life_ids) = life_context(&conn, &c, local_time.as_deref(), "proactive");
+        system.push_str(&life_text);
+        system.push_str(&weather_context(&conn, &c, &get_setting(&conn, "user_city")));
+        append_context(&mut system, &ctx);
+        if !recent.is_empty() {
+            system.push_str("【你们最近聊的】\n");
+            for (role, content) in &recent {
+                let who = if role == "user" { "对方" } else { "你" };
+                system.push_str(&format!("{who}：{}\n", truncate_chars(content, 200)));
+            }
+        }
+        system.push_str(
+            &format!(
+                "只输出这一条消息本身：一句自然的话（最多两句），像真人随手发消息，口语、具体、贴合现在的时间。\
+                 这次优先{}，像分享日常而不是客服问候；也可以顺带问一句近况或表达想念。\
+                 不要旁白、不要括号动作、不要引号包裹，不要提自己是 AI。\n",
+                proactive_share_hint(resolve_local_hour(local_time.as_deref()), c.id)
+            ),
+        );
+        let mut messages = assemble_prompt(
+            &system,
+            &[("user".to_string(), "（请你主动发一条消息。）".to_string())],
+        );
+        push_post_history(&mut messages, &c, &user_name, false);
+        (messages, profiles, life_ids)
+    };
+    // 主动消息常由后台触发：模型失败不报错崩掉，返回 sent:false + error code，
+    // 不落消息、不更新 last_proactive_at，下次可重试。
+    let raw = match call_model_with_fallback(&state, &profiles, messages).await {
+        Ok(raw) => raw,
+        Err((code, message)) => {
+            return Ok(ok_json(json!({
+                "sent": false,
+                "reason": code,
+                "error": {"code": code, "message": message, "retryable": true},
+            })));
+        }
+    };
+    let (clean, _) = strip_status_bar(&expand_macros(&raw, &user_name, &c.name));
+    let content = strip_wrapping_quotes(&clean);
+    if content.is_empty() {
+        let (code, message) = model_empty_failure();
+        return Ok(ok_json(json!({
+            "sent": false,
+            "reason": code,
+            "error": {"code": code, "message": message, "retryable": true},
+        })));
+    }
+    let level = if l1_allowed { "L1" } else { "L0" };
+    let created_at = now_iso();
+    let conn = state.conn()?;
+    conn.execute(
+        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+         VALUES(?1,'daily','chat','assistant',?2,?3,?4)",
+        params![id, content, level, created_at],
+    )
+    .map_err(db_err)?;
+    let message_id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE character_prefs SET last_proactive_at=?1 WHERE character_id=?2",
+        params![created_at, id],
+    )
+    .map_err(db_err)?;
+    mark_life_used(&conn, &life_used_ids, "proactive");
+    Ok(ok_json(json!({
+        "sent": true,
+        "message": {
+            "id": message_id,
+            "kind": "daily",
+            "msg_type": "chat",
+            "role": "assistant",
+            "content": content,
+            "level": level,
+            "session_id": null,
+            "created_at": created_at,
+            "status": [],
+        },
+        "content": content,
+        "address_term": c.address_term,
+    })))
+}
+
+fn diary_json(id: i64, character_id: i64, content: &str, level: &str, created_at: &str) -> Value {
+    json!({
+        "id": id,
+        "character_id": character_id,
+        "content": content,
+        "level": level,
+        "created_at": created_at,
+    })
+}
+
+async fn list_diaries(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,content,level,created_at FROM diaries \
+             WHERE character_id=?1 ORDER BY id DESC",
+        )
+        .map_err(db_err)?;
+    let mut rows: Vec<Value> = Vec::new();
+    let mut skipped = 0usize;
+    for row in stmt
+        .query_map([id], |r| {
+            Ok(diary_json(
+                r.get(0)?,
+                id,
+                &r.get::<_, String>(1)?,
+                &r.get::<_, String>(2)?,
+                &r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(db_err)?
+    {
+        match row {
+            Ok(v) => rows.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    drop(stmt);
+    if skipped > 0 {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "diaries.load",
+            &format!("角色 id={id} 有 {skipped} 篇日记读不出，列表已跳过"),
+        );
+    }
+    Ok(ok_json(Value::Array(rows)))
+}
+
+/// 生成今日日记：POST {local_time?, force?}。
+/// 今日已有且非 force -> {diary, created:false}；今日日常素材 <2 条 -> 400 中文提示；
+/// 成功 -> {diary, created:true}，level 为日常上限，素材按日常分级过滤。
+async fn generate_diary(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let local_time = opt_str(&body, "local_time");
+    let force = opt_bool(&body, "force").unwrap_or(false);
+    let value = generate_diary_inner(&state, id, local_time.as_deref(), force).await?;
+    Ok(ok_json(value))
+}
+
+/// 日记生成核心（手动按钮与自动写共用）：今日已有绝不重复（非 force），
+/// 素材门槛沿用 diary_generate_decision。
+async fn generate_diary_inner(
+    state: &AppState,
+    id: i64,
+    local_time: Option<&str>,
+    force: bool,
+) -> Result<Value, Response> {
+    let local_time = local_time.map(|v| v.to_string());
+    refresh_weather(state, id).await;
+    let today = resolve_local_date(local_time.as_deref());
+
+    let (messages, profiles, c, user_name, cap, life_used_ids) = {
+        let conn = state.conn()?;
+        let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        let user_name = user_name_of(&conn);
+        let cap = daily_cap_level(&conn, &c);
+
+        // 今日已有日记（最新一篇）。
+        let existing_today: Option<Value> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id,content,level,created_at FROM diaries \
+                     WHERE character_id=?1 ORDER BY id DESC",
+                )
+                .map_err(db_err)?;
+            let rows: Vec<(i64, String, String, String)> = stmt
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            rows.into_iter()
+                .find(|(_, _, _, created_at)| diary_is_today(created_at, today))
+                .map(|(did, content, level, created_at)| {
+                    diary_json(did, id, &content, &level, &created_at)
+                })
+        };
+
+        // 今日日常素材：分级过滤（level <= 日常上限，L2 永不进），开场白不算聊天。
+        let material: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT role,content,level,created_at FROM messages \
+                     WHERE character_id=?1 AND kind='daily' AND msg_type='chat' \
+                     ORDER BY id DESC LIMIT 200",
+                )
+                .map_err(db_err)?;
+            let mut rows: Vec<(String, String)> = stmt
+                .query_map([id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .filter(|(_, _, level, created_at)| {
+                    Level::parse(level).map(|l| l <= cap).unwrap_or(false)
+                        && diary_is_today(created_at, today)
+                })
+                .take(40)
+                .map(|(role, content, _, _)| {
+                    let cleaned = if role == "assistant" {
+                        strip_status_bar(&content).0
+                    } else {
+                        content
+                    };
+                    (role, expand_macros(&cleaned, &user_name, &c.name))
+                })
+                .collect();
+            rows.reverse();
+            rows
+        };
+
+        match diary_generate_decision(existing_today.is_some(), force, material.len()) {
+            DiaryDecision::ReturnExisting => {
+                return Ok(json!({
+                    "diary": existing_today.unwrap(),
+                    "created": false,
+                }));
+            }
+            DiaryDecision::InsufficientMessages => {
+                return Err(bad_request(
+                    "今天还没怎么聊过呢，先和TA聊几句，再来写今天的日记吧。",
+                ));
+            }
+            DiaryDecision::Generate => {}
+        }
+
+        let profiles = model_attempt_profiles(&conn);
+        if profiles.is_empty() {
+            return Err(no_api_key_err());
+        }
+        let mut transcript = String::new();
+        for (role, content) in &material {
+            let who = if role == "user" {
+                if user_name.trim().is_empty() {
+                    "对方".to_string()
+                } else {
+                    user_name.trim().to_string()
+                }
+            } else {
+                "我".to_string()
+            };
+            transcript.push_str(&format!("{who}：{}\n", truncate_chars(content, 400)));
+        }
+        let mut system = base_system(&c, local_time.as_deref(), &user_name, true);
+        system.push_str(&anniversary_context(&conn, &c, local_time.as_deref()));
+        system.push_str(&emotion_context(&c));
+        let (life_text, life_ids) = life_context(&conn, &c, local_time.as_deref(), "diary");
+        system.push_str(&life_text);
+        system.push_str(&weather_context(&conn, &c, &get_setting(&conn, "user_city")));
+        system.push_str(&format!(
+            "现在你要以第一人称写今天（{}年{}月{}日）的日记，记下今天和对方之间值得记住的事、你的心情和没说出口的话。\n",
+            today.0, today.1, today.2
+        ));
+        if cap == Level::L1 {
+            system.push_str("日记是私密的：可以写暧昧心动的心情，但剧场级细节只属于小剧场，这里不展开。\n");
+        } else {
+            system.push_str("保持日常分寸，不写超出日常分寸的内容。\n");
+        }
+        system.push_str(
+            "只输出日记正文：像真人写日记那样自然、具体、有细节，150-400 字，可以分段；\
+             不要标题、不要日期落款、不要旁白解说，不要提自己是 AI。\n",
+        );
+        let mut messages = assemble_prompt(
+            &system,
+            &[("user".to_string(), format!("今天你们聊了这些：\n{transcript}"))],
+        );
+        push_post_history(&mut messages, &c, &user_name, false);
+        (messages, profiles, c, user_name, cap, life_ids)
+    };
+    let raw = call_model_with_fallback(&state, &profiles, messages)
+        .await
+        .map_err(model_err)?;
+    let (clean, _) = strip_status_bar(&expand_macros(&raw, &user_name, &c.name));
+    let content = clean.trim().to_string();
+    if content.is_empty() {
+        return Err(model_err(model_empty_failure()));
+    }
+    let created_at = now_iso();
+    let conn = state.conn()?;
+    conn.execute(
+        "INSERT INTO diaries(character_id,content,level,created_at) VALUES(?1,?2,?3,?4)",
+        params![id, content, cap.as_str(), created_at],
+    )
+    .map_err(db_err)?;
+    let diary_id = conn.last_insert_rowid();
+    mark_life_used(&conn, &life_used_ids, "diary");
+    Ok(json!({
+        "diary": diary_json(diary_id, id, &content, cap.as_str(), &created_at),
+        "created": true,
+    }))
+}
+
+/// 日记自动写（0.0.20）：打开应用/进对话或手账时前端后台调用。
+/// 每角色每天最多自动写一篇：今日已有跳过、素材不足跳过（不记尝试，
+/// 之后聊够了还能触发）、当天已自动尝试过（无论成败）不再重试防刷屏。
+/// 单个角色失败静默跳过，不影响其他角色与界面。
+async fn diaries_auto_check(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let local_time = opt_str(&body, "local_time");
+    let today = resolve_local_date(local_time.as_deref());
+    let today_key = format!("{:04}-{:02}-{:02}", today.0, today.1, today.2);
+    // 0.1.0：打开应用/进对话时先生成今日生活事件池（每角色每天一次，失败兜底不刷屏）。
+    ensure_life_events(&state, local_time.as_deref()).await;
+    let ids: Vec<i64> = {
+        let conn = state.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows
+    };
+    let mut created = 0usize;
+    for id in ids {
+        // 预检：今日已有 / 当天已尝试 / 素材不足 -> 跳过（素材不足不记尝试）。
+        let should_try = {
+            let conn = match state.conn() {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            let c = match load_character(&conn, id) {
+                Ok(Some(c)) => c,
+                _ => continue,
+            };
+            let attempted: String = conn
+                .query_row(
+                    "SELECT COALESCE(diary_auto_attempt_date,'') FROM character_prefs WHERE character_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            if attempted == today_key {
+                false
+            } else {
+                let has_today = {
+                    let mut stmt = match conn.prepare(
+                        "SELECT created_at FROM diaries WHERE character_id=?1 ORDER BY id DESC LIMIT 20",
+                    ) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    let found = stmt
+                        .query_map([id], |r| r.get::<_, String>(0))
+                        .map(|rows| {
+                            rows.filter_map(|r| r.ok())
+                                .any(|at| diary_is_today(&at, today))
+                        })
+                        .unwrap_or(false);
+                    found
+                };
+                if has_today {
+                    false
+                } else {
+                    // 素材门槛与手动一致：今日日常消息（分级过滤）>=2 条。
+                    let cap = daily_cap_level(&conn, &c);
+                    let mut stmt = match conn.prepare(
+                        "SELECT level,created_at FROM messages \
+                         WHERE character_id=?1 AND kind='daily' AND msg_type='chat' \
+                         ORDER BY id DESC LIMIT 200",
+                    ) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    let material = stmt
+                        .query_map([id], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                        })
+                        .map(|rows| {
+                            rows.filter_map(|r| r.ok())
+                                .filter(|(level, at)| {
+                                    Level::parse(level).map(|l| l <= cap).unwrap_or(false)
+                                        && diary_is_today(at, today)
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    material >= 2
+                }
+            }
+        };
+        if !should_try {
+            continue;
+        }
+        // 先记尝试日期再生成：失败当天也不再自动重试，防刷屏/防重复调用模型。
+        if let Ok(conn) = state.conn() {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO character_prefs(character_id) VALUES(?1)",
+                [id],
+            );
+            let _ = conn.execute(
+                "UPDATE character_prefs SET diary_auto_attempt_date=?1 WHERE character_id=?2",
+                params![today_key, id],
+            );
+        }
+        match generate_diary_inner(&state, id, local_time.as_deref(), false).await {
+            Ok(v) => {
+                if v.get("created").and_then(|x| x.as_bool()) == Some(true) {
+                    created += 1;
+                }
+            }
+            Err(_) => {
+                // 静默：自动写失败不打扰用户，手动按钮还在。
+                app_log(
+                    &state.db_path,
+                    "WARN",
+                    "diary.auto",
+                    "自动日记生成失败，已跳过（当天不再自动重试）",
+                );
+            }
+        }
+    }
+    Ok(ok_json(json!({"ok": true, "created": created})))
+}
+
+// ---------- 备份 ----------
+
+/// 导出子表行：单行读不出只跳过那一行并记日志，不让整个角色/整份
+/// 备份导出失败；各查询已做 CAST 严格类型容错，跳过应极少发生。
+/// 返回 (行, 跳过的坏行数)，跳过数汇总进导出响应的完整性标记（M7），
+/// 用户拿到残缺备份时能看出来，而不是「看起来成功」。
+fn query_json_rows(
+    conn: &Connection,
+    db_path: &std::path::Path,
+    label: &str,
+    sql: &str,
+    character_id: i64,
+    map: impl Fn(&rusqlite::Row) -> rusqlite::Result<Value>,
+) -> Result<(Vec<Value>, usize), Response> {
+    let mut stmt = conn.prepare(sql).map_err(|e| {
+        app_log(
+            db_path,
+            "ERROR",
+            "backup.export",
+            &format!("角色 id={character_id} 的 {label} 导出查询失败：{e}"),
+        );
+        db_err(e)
+    })?;
+    let mut rows = Vec::new();
+    let mut skipped = 0usize;
+    for row in stmt.query_map([character_id], map).map_err(db_err)? {
+        match row {
+            Ok(v) => rows.push(v),
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        app_log(
+            db_path,
+            "ERROR",
+            "backup.export",
+            &format!("角色 id={character_id} 的 {label} 有 {skipped} 行读不出，导出时已跳过"),
+        );
+    }
+    Ok((rows, skipped))
+}
+
+/// 头像随备份的单图上限：超过不带字节、计入导出 skipped，导入端
+/// 同样拒绝超限头像（计入 skipped_detail.avatar_images）。
+const MAX_AVATAR_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+/// 2MiB 字节的 base64 最大长度（解码前先按它挡超限串，不白分配）。
+const MAX_AVATAR_IMAGE_BASE64_LEN: usize = (MAX_AVATAR_IMAGE_BYTES + 2) / 3 * 4;
+
+/// 按魔数认图片格式（不信文件名/mime 声明）：PNG/JPEG/WebP/GIF。
+fn avatar_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0] as u32,
+            *chunk.get(1).unwrap_or(&0) as u32,
+            *chunk.get(2).unwrap_or(&0) as u32,
+        ];
+        let n = (b[0] << 16) | (b[1] << 8) | b[2];
+        out.push(BASE64_ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(BASE64_ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            BASE64_ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64_ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// 严格 base64 解码：容忍空白与缺省填充，其余（非法字符、填充位置/
+/// 个数不对、长度 %4==1）一律 None。
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() || cleaned.len() % 4 == 1 {
+        return None;
+    }
+    let padding = cleaned.iter().rev().take_while(|b| **b == b'=').count();
+    if padding > 2 || (padding > 0 && cleaned.len() % 4 != 0) {
+        return None;
+    }
+    let body = &cleaned[..cleaned.len() - padding];
+    if body.contains(&b'=') {
+        return None;
+    }
+    // 带填充时末组长度必须对得上：=1 个填充对应 3 字符、2 个对应 2 字符。
+    match padding {
+        1 if body.len() % 4 != 3 => return None,
+        2 if body.len() % 4 != 2 => return None,
+        _ => {}
+    }
+    let value = |b: u8| -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(cleaned.len() / 4 * 3 + 3);
+    let (mut acc, mut nbits) = (0u32, 0u32);
+    for &b in body {
+        acc = (acc << 6) | value(b)?;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            out.push((acc >> nbits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// 导出头像：avatar_path 指向的文件 <=2MiB 且魔数是图片时组
+/// avatar_image{mime,data_base64}；没设头像不算跳过，超限/读不出/
+/// 非图片计 1 项 skipped 并记日志（不记路径原文）。
+fn export_avatar_image(
+    db_path: &Path,
+    character_id: i64,
+    avatar_path: &str,
+) -> (Option<Value>, usize) {
+    use std::io::Read as _;
+    if avatar_path.trim().is_empty() {
+        return (None, 0);
+    }
+    let skip = |reason: String| {
+        app_log(
+            db_path,
+            "ERROR",
+            "backup.export",
+            &format!("角色 id={character_id} 头像{reason}，导出时已跳过头像"),
+        );
+        (None, 1)
+    };
+    let path = Path::new(avatar_path);
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_AVATAR_IMAGE_BYTES as u64 => {}
+        Ok(meta) if meta.is_file() => {
+            return skip(format!(
+                "文件超过 2MiB（{} 字节）",
+                meta.len()
+            ));
+        }
+        Ok(_) => return skip("路径不是文件".to_string()),
+        Err(e) => return skip(format!("文件读不出（{e}）")),
+    }
+    // 限读 MAX+1 字节：文件在 metadata 后被换大也挡得住。
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| {
+        f.take(MAX_AVATAR_IMAGE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+    });
+    if let Err(e) = read {
+        return skip(format!("文件读不出（{e}）"));
+    }
+    if bytes.len() > MAX_AVATAR_IMAGE_BYTES {
+        return skip("文件超过 2MiB".to_string());
+    }
+    match avatar_image_mime(&bytes) {
+        Some(mime) => (
+            Some(json!({"mime": mime, "data_base64": base64_encode(&bytes)})),
+            0,
+        ),
+        None => skip("文件不是 PNG/JPEG/WebP/GIF 图片".to_string()),
+    }
+}
+
+/// 头像落盘目录：db 在 filesDir/tazai-data/tazai.db，头像在
+/// filesDir/avatars，即 db_path 父目录的上一级下的 avatars/。
+fn avatar_dir_for_db(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("avatars"))
+        .unwrap_or_else(|| PathBuf::from("avatars"))
+}
+
+/// 导入头像校验：avatar_image 必须是对象、data_base64 必须是字符串，
+/// 解码后非空、<=2MiB 且魔数是 PNG/JPEG/WebP/GIF；mime 声明不作数。
+fn decode_avatar_image(image: &Value) -> Option<Vec<u8>> {
+    let data = image.get("data_base64")?.as_str()?;
+    if data.bytes().filter(|b| !b.is_ascii_whitespace()).count()
+        > MAX_AVATAR_IMAGE_BASE64_LEN
+    {
+        return None;
+    }
+    let bytes = base64_decode(data)?;
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_IMAGE_BYTES {
+        return None;
+    }
+    avatar_image_mime(&bytes)?;
+    Some(bytes)
+}
+
+/// 待落盘头像：事务内先解码校验并把 avatar_path 写成目标路径，
+/// 文件等全部 DB 写入与 replace 删旧都完成、commit 之前才写；
+/// 写失败的那张清回 avatar_path 并计 skipped，commit 失败则把
+/// 已写文件全部撤掉（原有同名文件先挪开、失败时挪回），
+/// 保证失败不损坏原数据、不留指向不存在文件的路径。
+struct PendingAvatar {
+    character_id: i64,
+    target: PathBuf,
+    bytes: Vec<u8>,
+}
+
+struct WrittenAvatar {
+    target: PathBuf,
+    preserved: Option<PathBuf>,
+}
+
+fn write_avatar_file(pending: &PendingAvatar) -> std::io::Result<WrittenAvatar> {
+    use std::io::Write as _;
+    let dir = pending
+        .target
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("avatars"));
+    std::fs::create_dir_all(&dir)?;
+    let suffix = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp = dir.join(format!(".{}.png.tmp-{suffix}", pending.character_id));
+    let write_tmp = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(&pending.bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = write_tmp {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // 目标已有文件（残留孤儿等）先挪开：commit 成功才删，
+    // 失败挪回原位，不覆盖掉原有文件。
+    let preserved = if pending.target.exists() {
+        let backup = dir.join(format!(".{}.png.bak-{suffix}", pending.character_id));
+        if let Err(e) = std::fs::rename(&pending.target, &backup) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Some(backup)
+    } else {
+        None
+    };
+    if let Err(e) = std::fs::rename(&tmp, &pending.target) {
+        let _ = std::fs::remove_file(&tmp);
+        if let Some(backup) = &preserved {
+            let _ = std::fs::rename(backup, &pending.target);
+        }
+        return Err(e);
+    }
+    // 目录 fsync 尽力而为（部分文件系统不支持打开目录）。
+    if let Ok(dir_file) = std::fs::File::open(&dir) {
+        let _ = dir_file.sync_all();
+    }
+    Ok(WrittenAvatar {
+        target: pending.target.clone(),
+        preserved,
+    })
+}
+
+fn rollback_written_avatars(written: Vec<WrittenAvatar>) {
+    for w in written {
+        let _ = std::fs::remove_file(&w.target);
+        if let Some(backup) = w.preserved {
+            let _ = std::fs::rename(&backup, &w.target);
+        }
+    }
+}
+
+/// 单个角色全数据组装（资料/三维/偏好/记忆/消息/世界书/日记/剧场场次/
+/// 正则/状态字段）。全量备份与单角色导出共用；绝不含任何密钥/设置。
+/// 返回 (角色 JSON, 导出时跳过的坏行/失败计数)，计数进响应完整性标记。
+fn export_character_json(
+    conn: &Connection,
+    db_path: &std::path::Path,
+    id: i64,
+) -> Result<Option<(Value, usize)>, Response> {
+    let c = match load_character(conn, id)? {
+        Some(c) => c,
+        None => return Ok(None),
+    };
+    let mut prefs = prefs_json(conn, id);
+    // 备份里保留原始剧场级开关（插件对该角色关闭时界面掩码为关，
+    // 但开关本身要往返）；没装剧场级插件时导出关，不带隐藏状态。
+    if crate::plugins::theater_level_installed(conn) {
+        let raw: i64 = conn
+            .query_row(
+                "SELECT COALESCE(CAST(theater_level_enabled AS INTEGER),0) FROM character_prefs WHERE character_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        prefs["theater_level_enabled"] = json!(raw != 0);
+    }
+    let (memories, skipped_memories) = query_json_rows(
+        conn,
+        db_path,
+        "memories",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(content AS TEXT),''),\
+         COALESCE(CAST(importance AS REAL),0.5),COALESCE(CAST(strength AS REAL),0.8),\
+         COALESCE(CAST(level AS TEXT),'L0'),COALESCE(CAST(last_touched AS TEXT),''),\
+         COALESCE(CAST(created_at AS TEXT),'') FROM memories \
+         WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "content": r.get::<_, String>(1)?,
+                "importance": r.get::<_, f64>(2)?,
+                "strength": r.get::<_, f64>(3)?,
+                "level": r.get::<_, String>(4)?,
+                "last_touched": r.get::<_, String>(5)?,
+                "created_at": r.get::<_, String>(6)?,
+            }))
+        },
+    )?;
+    let (messages, skipped_messages) = query_json_rows(
+        conn,
+        db_path,
+        "messages",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(kind AS TEXT),'daily'),\
+         COALESCE(CAST(msg_type AS TEXT),'chat'),COALESCE(CAST(role AS TEXT),'assistant'),\
+         COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(level AS TEXT),'L0'),\
+         CAST(session_id AS INTEGER),COALESCE(CAST(created_at AS TEXT),''),\
+         CAST(status_json AS TEXT),COALESCE(CAST(quote_content AS TEXT),''),\
+         COALESCE(CAST(quote_role AS TEXT),'') FROM messages \
+         WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "msg_type": r.get::<_, String>(2)?,
+                "role": r.get::<_, String>(3)?,
+                "content": r.get::<_, String>(4)?,
+                "level": r.get::<_, String>(5)?,
+                "session_id": r.get::<_, Option<i64>>(6)?,
+                "created_at": r.get::<_, String>(7)?,
+                "status": parse_status_json(r.get::<_, Option<String>>(8)?.as_deref()),
+                "quote_content": r.get::<_, String>(9)?,
+                "quote_role": r.get::<_, String>(10)?,
+            }))
+        },
+    )?;
+    let (world_entries, skipped_world_entries) = query_json_rows(
+        conn,
+        db_path,
+        "world_entries",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(keywords AS TEXT),''),\
+         COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(level AS TEXT),'L0'),\
+         COALESCE(CAST(enabled AS INTEGER),1),COALESCE(CAST(secondary_keywords AS TEXT),''),\
+         COALESCE(CAST(is_constant AS INTEGER),0),COALESCE(CAST(probability AS REAL),100),\
+         COALESCE(CAST(depth AS INTEGER),4),COALESCE(CAST(level_manual AS INTEGER),0) \
+         FROM world_entries \
+         WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "keywords": r.get::<_, String>(1)?,
+                "content": r.get::<_, String>(2)?,
+                "level": r.get::<_, String>(3)?,
+                "enabled": r.get::<_, i64>(4)? != 0,
+                "secondary_keywords": r.get::<_, String>(5)?,
+                "is_constant": r.get::<_, i64>(6)? != 0,
+                "probability": r.get::<_, f64>(7)?,
+                "depth": r.get::<_, i64>(8)?,
+                "level_manual": r.get::<_, i64>(9)? != 0,
+            }))
+        },
+    )?;
+    let (diaries, skipped_diaries) = query_json_rows(
+        conn,
+        db_path,
+        "diaries",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(content AS TEXT),''),\
+         COALESCE(CAST(level AS TEXT),'L0'),COALESCE(CAST(created_at AS TEXT),'') \
+         FROM diaries WHERE CAST(character_id AS INTEGER)=?1 \
+         ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "content": r.get::<_, String>(1)?,
+                "level": r.get::<_, String>(2)?,
+                "created_at": r.get::<_, String>(3)?,
+            }))
+        },
+    )?;
+    let (theater_sessions, skipped_theater_sessions) = query_json_rows(
+        conn,
+        db_path,
+        "theater_sessions",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(title AS TEXT),''),\
+         COALESCE(CAST(scene_prompt AS TEXT),''),COALESCE(CAST(level AS TEXT),'L0'),\
+         COALESCE(CAST(status AS TEXT),'active'),COALESCE(CAST(created_at AS TEXT),''),\
+         CAST(ended_at AS TEXT),COALESCE(CAST(persona_name AS TEXT),''),\
+         COALESCE(CAST(persona_desc AS TEXT),''),COALESCE(CAST(summary AS TEXT),''),\
+         COALESCE(CAST(summary_upto_id AS INTEGER),0) FROM theater_sessions \
+         WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "title": r.get::<_, String>(1)?,
+                "scene_prompt": r.get::<_, String>(2)?,
+                "level": r.get::<_, String>(3)?,
+                "status": r.get::<_, String>(4)?,
+                "created_at": r.get::<_, String>(5)?,
+                "ended_at": r.get::<_, Option<String>>(6)?,
+                "persona_name": r.get::<_, String>(7)?,
+                "persona_desc": r.get::<_, String>(8)?,
+                "summary": r.get::<_, String>(9)?,
+                "summary_upto_id": r.get::<_, i64>(10)?,
+            }))
+        },
+    )?;
+    let (regex_rules, skipped_regex_rules) = query_json_rows(
+        conn,
+        db_path,
+        "regex_rules",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
+         COALESCE(CAST(find_regex AS TEXT),''),COALESCE(CAST(replace_string AS TEXT),''),\
+         COALESCE(CAST(placement AS TEXT),'2'),COALESCE(CAST(enabled AS INTEGER),1),\
+         COALESCE(CAST(level AS TEXT),'L0') FROM regex_rules \
+         WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "find_regex": r.get::<_, String>(2)?,
+                "replace_string": r.get::<_, String>(3)?,
+                "placement": r.get::<_, String>(4)?,
+                "enabled": r.get::<_, i64>(5)? != 0,
+                "level": r.get::<_, String>(6)?,
+            }))
+        },
+    )?;
+    // 状态字段查询失败计数+日志（load_status_fields_counted 内记），
+    // 不再 unwrap_or_default 静默全丢。
+    let (status_field_rows, skipped_status_fields) =
+        load_status_fields_counted(conn, id);
+    let status_fields: Vec<Value> = status_field_rows
+        .iter()
+        .map(status_field_json)
+        .collect();
+    let (anniversaries, skipped_anniversaries) = query_json_rows(
+        conn,
+        db_path,
+        "anniversaries",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(title AS TEXT),''),\
+         COALESCE(CAST(month AS INTEGER),1),COALESCE(CAST(day AS INTEGER),1),\
+         COALESCE(CAST(created_at AS TEXT),'') FROM anniversaries \
+         WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "title": r.get::<_, String>(1)?,
+                "month": r.get::<_, i64>(2)?,
+                "day": r.get::<_, i64>(3)?,
+                "created_at": r.get::<_, String>(4)?,
+            }))
+        },
+    )?;
+    let (relationship_events, skipped_relationship_events) = query_json_rows(
+        conn,
+        db_path,
+        "relationship_events",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(from_stage AS INTEGER),0),\
+         COALESCE(CAST(to_stage AS INTEGER),0),COALESCE(CAST(note AS TEXT),''),\
+         COALESCE(CAST(created_at AS TEXT),'') FROM relationship_events \
+         WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "from_stage": r.get::<_, i64>(1)?,
+                "to_stage": r.get::<_, i64>(2)?,
+                "note": r.get::<_, String>(3)?,
+                "created_at": r.get::<_, String>(4)?,
+            }))
+        },
+    )?;
+    // life_events 查询失败：计数+日志（query_json_rows 内已记 ERROR），
+    // 导出继续但完整性标记会显示不完整，不再静默全丢。
+    let (life_events, skipped_life_events) = match query_json_rows(
+        conn, db_path, "life_events",
+        "SELECT CAST(id AS INTEGER),COALESCE(CAST(event_date AS TEXT),''),\
+         COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(used_in AS TEXT),''),\
+         COALESCE(CAST(created_at AS TEXT),'') FROM life_events \
+         WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
+        id,
+        |r| Ok(json!({
+            "id": r.get::<_, i64>(0)?, "event_date": r.get::<_, String>(1)?,
+            "content": r.get::<_, String>(2)?, "used_in": r.get::<_, String>(3)?,
+            "created_at": r.get::<_, String>(4)?,
+        })),
+    ) {
+        Ok(pair) => pair,
+        Err(_) => (Vec::new(), 1),
+    };
+    // 记忆提取游标进备份（M2）：不带的话恢复后游标归零，下次提取从
+    // 最旧消息重读，三维/情绪增量被重复施加。查询失败时宁可不写
+    // 字段（导入端缺字段会把游标设到导入消息最大 id 防重读），
+    // 并计数+日志，绝不写一个假的 0。
+    let (extract_cursor, skipped_extract_cursor) = match conn
+        .query_row(
+            "SELECT COALESCE(CAST(last_extract_msg_id AS INTEGER),0),\
+             COALESCE(CAST(turns_since_extract AS INTEGER),0) \
+             FROM relationships WHERE character_id=?1",
+            [id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+    {
+        Ok(row) => (Some(row.unwrap_or((0, 0))), 0),
+        Err(e) => {
+            app_log(
+                db_path,
+                "ERROR",
+                "backup.export",
+                &format!("角色 id={id} 记忆提取游标导出查询失败，已省略该字段：{e}"),
+            );
+            (None, 1)
+        }
+    };
+    let mut relationship_detail = json!({
+        "closeness": c.closeness,
+        "trust": c.trust,
+        "initiative": c.initiative,
+        "address_term": c.address_term,
+        "address_term_manual": c.address_term_manual,
+        "address_terms_by_stage": address_stage_slots(&c),
+        "unlocked_stage": effective_stage(&c),
+    });
+    if let Some((last_extract_msg_id, turns_since_extract)) = extract_cursor {
+        relationship_detail["last_extract_msg_id"] = json!(last_extract_msg_id);
+        relationship_detail["turns_since_extract"] = json!(turns_since_extract);
+    }
+    // 头像字节随备份（D 批）：avatar_path 保留作同机参考，真正的
+    // 图片进 avatar_image；超限/读不出计入 skipped，完整性标记可见。
+    let (avatar_image, skipped_avatar) = export_avatar_image(db_path, id, &c.avatar_path);
+    let skipped_total = skipped_memories
+        + skipped_messages
+        + skipped_world_entries
+        + skipped_diaries
+        + skipped_theater_sessions
+        + skipped_regex_rules
+        + skipped_status_fields
+        + skipped_anniversaries
+        + skipped_relationship_events
+        + skipped_life_events
+        + skipped_extract_cursor
+        + skipped_avatar;
+    let mut exported = json!({
+        "id": c.id,
+        "name": c.name,
+        "age": c.age,
+        "summary": c.summary,
+        "description": c.description,
+        "avatar_path": c.avatar_path,
+        "relationship": c.relationship,
+        "gender": c.gender,
+        "pronoun": pronoun_for_gender(&c.gender),
+        "source": c.source,
+        "theater_opening": c.theater_opening,
+        "alternate_greetings": c.alternate_greetings,
+        "card_system_prompt": c.card_system_prompt,
+        "card_post_history": c.card_post_history,
+        "theater_prompt": c.theater_prompt,
+        "card_system_prompt_original": c.card_system_prompt_original,
+        "card_post_history_original": c.card_post_history_original,
+        "met_date": c.met_date_text,
+        "use_card_system_prompt": c.use_card_system_prompt,
+        "use_card_post_history": c.use_card_post_history,
+        "city": c.city,
+        "emotion": {
+            "value": c.emotion_value, "reason": c.emotion_reason,
+            "updated_at": c.emotion_updated_at,
+        },
+        "life_events": life_events,
+        "theater_opening_level": theater_opening_level(&c).as_str(),
+        "created_at": c.created_at,
+        "relationship_detail": relationship_detail,
+        "relationship_events": relationship_events,
+        "prefs": {
+            "theater_level_enabled": prefs["theater_level_enabled"],
+            "proactive_freq": prefs["proactive_freq"],
+            "last_proactive_at": prefs["last_proactive_at"],
+            "journal_seen_diary_id": prefs["journal_seen_diary_id"],
+            "journal_seen_memory_id": prefs["journal_seen_memory_id"],
+        },
+        "memories": memories,
+        "messages": messages,
+        "world_entries": world_entries,
+        "diaries": diaries,
+        "theater_sessions": theater_sessions,
+        "regex_rules": regex_rules,
+        "status_fields": status_fields,
+        "anniversaries": anniversaries,
+    });
+    if let Some(image) = avatar_image {
+        exported["avatar_image"] = image;
+    }
+    Ok(Some((exported, skipped_total)))
+}
+
+/// 导出全部数据。绝不含任何密钥：settings 只导 base_url/model/tl_global/prompt_pack/user_name，
+/// model_profiles 只导 name/base_url/model/主备标记/时间戳（连密钥字段名都不出现）。
+async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
+    let conn = state.conn()?;
+    let mut stmt = conn
+        .prepare("SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC")
+        .map_err(|e| {
+            app_log(&state.db_path, "ERROR", "backup.export", &format!("备份导出角色列表查询失败：{e}"));
+            db_err(e)
+        })?;
+    let mut ids: Vec<i64> = Vec::new();
+    let mut unreadable = 0usize;
+    for row in stmt.query_map([], |r| r.get::<_, i64>(0)).map_err(db_err)? {
+        match row {
+            Ok(id) => ids.push(id),
+            Err(_) => unreadable += 1,
+        }
+    }
+    drop(stmt);
+    if unreadable > 0 {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "backup.export",
+            &format!("备份导出有 {unreadable} 行角色 id 读不出，已跳过"),
+        );
+    }
+    let mut characters = Vec::new();
+    // 完整性标记（M7）：跳过的角色/坏行全部计数进响应，前端明示，
+    // 不让用户拿到「看起来成功」的残缺备份还不自知。
+    let mut export_skipped = unreadable;
+    let mut export_skipped_characters = unreadable;
+    for id in ids {
+        // 单个角色导出失败只跳过这一位并记日志，不让整份备份导不出来。
+        match export_character_json(&conn, &state.db_path, id) {
+            Ok(Some((ch, skipped_rows))) => {
+                export_skipped += skipped_rows;
+                characters.push(ch);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                export_skipped += 1;
+                export_skipped_characters += 1;
+                app_log(
+                    &state.db_path,
+                    "ERROR",
+                    "backup.export",
+                    &format!("角色 id={id} 导出失败，已跳过，其余角色继续导出"),
+                );
+            }
+        }
+    }
+    let primary = primary_model_profile(&conn);
+    let (primary_base, primary_model) = match &primary {
+        Some(p) => (p.base_url.clone(), p.model.clone()),
+        None => (
+            normalize_base_url(&get_setting(&conn, "base_url")),
+            normalize_model(&get_setting(&conn, "model")),
+        ),
+    };
+    let (profile_rows, skipped_profiles) = load_model_profiles_counted(&conn);
+    export_skipped += skipped_profiles;
+    let model_profiles: Vec<Value> = profile_rows
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "base_url": p.base_url,
+                "model": p.model,
+                "is_primary": p.is_primary,
+                "is_fallback": p.is_fallback,
+                "created_at": p.created_at,
+                "updated_at": p.updated_at,
+            })
+        })
+        .collect();
+    // 身份导出全量无 LIMIT（M2），读不出的行计数进完整性标记。
+    let (theater_personas, skipped_personas) = export_personas(&conn);
+    export_skipped += skipped_personas;
+    // 已装插件与启用状态进全量备份（地基批），坏行计数明示。
+    let (plugins_export, skipped_plugins) = crate::plugins::export_plugins(&conn);
+    export_skipped += skipped_plugins;
+    app_log(
+        &state.db_path,
+        "INFO",
+        "backup.export",
+        &format!(
+            "备份导出 {} 位角色，跳过 {export_skipped} 项（其中角色 {export_skipped_characters} 位）",
+            characters.len()
+        ),
+    );
+    Ok(ok_json(json!({
+        "app": "tazai",
+        "backup_version": 1,
+        "exported_at": now_iso(),
+        // 完整性标记：complete=false 时这份备份有内容没导出来，
+        // skipped 为跳过的坏行/失败项总数（含整位角色失败）。
+        "export_complete": export_skipped == 0,
+        "export_skipped": export_skipped,
+        "export_skipped_characters": export_skipped_characters,
+        "characters": characters,
+        "settings": {
+            "base_url": primary_base,
+            "model": primary_model,
+            // 剧场级状态进备份：区分「没装剧场级插件」与旧备份。
+            // 没装时不带开关；旧词包文本残留原样带走，导入后手动装包时迁入。
+            "theater_level_state": if crate::plugins::theater_level_installed(&conn) {
+                "installed"
+            } else {
+                "not_installed"
+            },
+            "theater_level_global": get_setting(&conn, "theater_level_global") == "1",
+            "theater_choices_enabled": theater_choices_enabled(&conn),
+            "custom_prompt_pack": get_setting(&conn, "custom_prompt_pack"),
+            "prompt_pack": if crate::plugins::theater_level_installed(&conn) {
+                crate::plugins::theater_level_prompt_pack(&conn).unwrap_or_default()
+            } else {
+                get_setting(&conn, "prompt_pack")
+            },
+            "user_name": get_setting(&conn, "user_name"),
+            "user_city": get_setting(&conn, "user_city"),
+            "hidden_preset_scenes": hidden_preset_ids(&conn),
+        },
+        "model_profiles": model_profiles,
+        "theater_personas": theater_personas,
+        "plugins": plugins_export,
+    })))
+}
+
+fn v_str(v: &Value, key: &str) -> String {
+    // 容错：备份字段类型怪异（数字/数组/对象）转文本，不 panic。
+    v.get(key).map(value_to_text).unwrap_or_default()
+}
+fn v_f64(v: &Value, key: &str, default: f64) -> f64 {
+    // 数字与数字字符串都认（校验已保证类型合法），不静默回默认值。
+    match v.get(key) {
+        Some(Value::Number(n)) => n.as_f64().filter(|f| f.is_finite()).unwrap_or(default),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite())
+            .unwrap_or(default),
+        _ => default,
+    }
+}
+fn v_level(v: &Value) -> Level {
+    v.get("level")
+        .and_then(|x| x.as_str())
+        .and_then(Level::parse)
+        .unwrap_or(Level::L0)
+}
+fn v_array<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
+    v.get(key)
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().collect())
+        .unwrap_or_default()
+}
+
+// ---------- 备份导入前完整校验 ----------
+//
+// 导入（尤其 replace 覆盖）之前先把整份备份的结构与字段类型验完：
+// 任何一处不对就整份拒绝、原有数据一根汗毛不动。未知额外字段忽略
+// （向前兼容，混入的 api_key 等密钥字段也只会被忽略、绝不读取）。
+
+fn is_scalar_text(v: &Value) -> bool {
+    matches!(v, Value::Null | Value::String(_) | Value::Number(_) | Value::Bool(_))
+}
+fn is_numberish(v: &Value) -> bool {
+    match v {
+        Value::Null | Value::Number(_) => true,
+        Value::String(s) => s.trim().is_empty() || s.trim().parse::<f64>().is_ok(),
+        _ => false,
+    }
+}
+fn is_boolish(v: &Value) -> bool {
+    match v {
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+        Value::String(s) => matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on" | "0" | "false" | "no" | "off" | ""
+        ),
+        _ => false,
+    }
+}
+
+fn validate_scalar_fields(
+    obj: &Value,
+    ctx: &str,
+    text_fields: &[&str],
+    number_fields: &[&str],
+    bool_fields: &[&str],
+) -> Result<(), Response> {
+    let bad = |field: &str| {
+        bad_request(&format!(
+            "{ctx} 的 {field} 类型不对，备份文件可能损坏，已取消导入（原有数据未改动）。"
+        ))
+    };
+    for field in text_fields {
+        if let Some(v) = obj.get(field) {
+            if !is_scalar_text(v) {
+                return Err(bad(field));
+            }
+        }
+    }
+    for field in number_fields {
+        if let Some(v) = obj.get(field) {
+            if !is_numberish(v) {
+                return Err(bad(field));
+            }
+        }
+    }
+    for field in bool_fields {
+        if let Some(v) = obj.get(field) {
+            if !is_boolish(v) {
+                return Err(bad(field));
+            }
+        }
+    }
+    // level 写错不能默认降回 L0 漏进日常：出现就必须是合法分级。
+    if let Some(v) = obj.get("level") {
+        if !v.is_null() && v.as_str().and_then(Level::parse).is_none() {
+            return Err(bad("level"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_enum_field(
+    obj: &Value,
+    ctx: &str,
+    field: &str,
+    allowed: &[&str],
+) -> Result<(), Response> {
+    match obj.get(field) {
+        None | Some(Value::Null) => Ok(()),
+        Some(v) => match v.as_str() {
+            Some(s) if allowed.contains(&s) => Ok(()),
+            _ => Err(bad_request(&format!(
+                "{ctx} 的 {field} 取值不对，备份文件可能损坏，已取消导入（原有数据未改动）。"
+            ))),
+        },
+    }
+}
+
+/// 校验整份备份，返回角色数组。校验不过一律 400 且不碰数据库。
+fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Response> {
+    if mode != "merge" && mode != "replace" {
+        return Err(bad_request("mode 只能是 merge（合并）或 replace（覆盖）。"));
+    }
+    if !backup.is_object() {
+        return Err(bad_request("备份内容不是完整的备份文件，已取消导入（原有数据未改动）。"));
+    }
+    if backup.get("app").and_then(|a| a.as_str()) != Some("tazai") {
+        return Err(bad_request("这不是《TA在》的备份文件，没法导入。"));
+    }
+    let version_ok = backup
+        .get("backup_version")
+        .map(|v| v.as_i64() == Some(1) || v.as_f64() == Some(1.0))
+        .unwrap_or(false);
+    if !version_ok {
+        return Err(bad_request("备份版本不支持，请用当前版本重新导出。"));
+    }
+    let characters = backup
+        .get("characters")
+        .and_then(|c| c.as_array())
+        .cloned()
+        .ok_or_else(|| bad_request("备份里没有角色数据，文件可能损坏，已取消导入（原有数据未改动）。"))?;
+    if mode == "replace" && characters.is_empty() {
+        return Err(bad_request(
+            "覆盖导入的备份里没有角色，已取消导入以免清空现有数据。",
+        ));
+    }
+    if characters.len() > MAX_BACKUP_CHARACTERS {
+        return Err(bad_request(&format!(
+            "备份里角色太多（超过 {MAX_BACKUP_CHARACTERS} 位），已取消导入（原有数据未改动）。"
+        )));
+    }
+    // settings：出现就必须是对象，认的字段类型必须对（api_key 等不读不验）。
+    if let Some(settings) = backup.get("settings").filter(|v| !v.is_null()) {
+        if !settings.is_object() {
+            return Err(bad_request("备份里的 settings 类型不对，文件可能损坏，已取消导入（原有数据未改动）。"));
+        }
+        for field in ["base_url", "model", "user_name", "user_city", "prompt_pack", "theater_level_state", "adult_plugin_state"] {
+            if let Some(v) = settings.get(field) {
+                if !v.is_null() && !v.is_string() {
+                    return Err(bad_request(&format!(
+                        "备份 settings 的 {field} 类型不对，文件可能损坏，已取消导入（原有数据未改动）。"
+                    )));
+                }
+            }
+        }
+        for field in ["theater_level_global", "nsfw_global", "theater_choices_enabled"] {
+            if let Some(v) = settings.get(field) {
+                if !is_boolish(v) {
+                    return Err(bad_request(&format!(
+                        "备份 settings 的 {field} 类型不对，文件可能损坏，已取消导入（原有数据未改动）。"
+                    )));
+                }
+            }
+        }
+        for state_field in ["theater_level_state", "adult_plugin_state"] {
+            if let Some(v) = settings.get(state_field).filter(|v| !v.is_null()) {
+                if !matches!(v.as_str(), Some("installed") | Some("not_installed")) {
+                    return Err(bad_request(&format!(
+                        "备份 settings 的 {state_field} 取值不对，文件可能损坏，已取消导入（原有数据未改动）。"
+                    )));
+                }
+            }
+        }
+        // 已删预设幕清单：出现就必须是字符串数组。
+        if let Some(v) = settings.get("hidden_preset_scenes").filter(|v| !v.is_null()) {
+            let ok = v
+                .as_array()
+                .map(|arr| arr.iter().all(|x| x.is_string()))
+                .unwrap_or(false);
+            if !ok {
+                return Err(bad_request("备份 settings 的 hidden_preset_scenes 类型不对，文件可能损坏，已取消导入（原有数据未改动）。"));
+            }
+        }
+    }
+    // model_profiles：出现就必须是对象数组。
+    let profiles: &[Value] = match backup.get("model_profiles") {
+        None | Some(Value::Null) => &[],
+        Some(Value::Array(arr)) => arr,
+        Some(_) => {
+            return Err(bad_request(
+                "备份里的 model_profiles 类型不对，文件可能损坏，已取消导入（原有数据未改动）。",
+            ))
+        }
+    };
+    for (i, profile) in profiles.iter().enumerate() {
+        let ctx = format!("备份第 {} 条模型配置", i + 1);
+        if !profile.is_object() {
+            return Err(bad_request(&format!(
+                "{ctx} 不是完整的配置，文件可能损坏，已取消导入（原有数据未改动）。"
+            )));
+        }
+        validate_scalar_fields(
+            profile,
+            &ctx,
+            &["name", "base_url", "model", "created_at", "updated_at"],
+            &["id"],
+            &["is_primary", "is_fallback"],
+        )?;
+    }
+    if profiles.len() > MAX_MODEL_PROFILES {
+        return Err(bad_request(&format!(
+            "备份里模型配置太多（超过 {MAX_MODEL_PROFILES} 条），已取消导入（原有数据未改动）。"
+        )));
+    }
+    // theater_personas：出现就必须是对象数组（旧备份无此字段容错）。
+    let personas: &[Value] = match backup.get("theater_personas") {
+        None | Some(Value::Null) => &[],
+        Some(Value::Array(arr)) => arr,
+        Some(_) => {
+            return Err(bad_request(
+                "备份里的 theater_personas 类型不对，文件可能损坏，已取消导入（原有数据未改动）。",
+            ))
+        }
+    };
+    if personas.len() > MAX_THEATER_PERSONAS {
+        return Err(bad_request(&format!(
+            "备份里剧场身份太多（超过 {MAX_THEATER_PERSONAS} 个），已取消导入（原有数据未改动）。"
+        )));
+    }
+    for (i, persona) in personas.iter().enumerate() {
+        let ctx = format!("备份第 {} 个剧场身份", i + 1);
+        if !persona.is_object() {
+            return Err(bad_request(&format!(
+                "{ctx} 数据不完整，文件可能损坏，已取消导入（原有数据未改动）。"
+            )));
+        }
+        validate_scalar_fields(
+            persona,
+            &ctx,
+            &["name", "description"],
+            &["id"],
+            &[],
+        )?;
+    }
+    if characters.is_empty()
+        && profiles.is_empty()
+        && backup.get("settings").map(|v| v.is_null()).unwrap_or(true)
+    {
+        return Err(bad_request("备份里没有可导入的数据，已取消导入（原有数据未改动）。"));
+    }
+    // 每个角色及其全部子集合逐项校验。avatar_image 例外：坏头像只
+    // 跳过头像并计 skipped_detail.avatar_images，不整份拒绝导入，
+    // 故这里不验它的结构，导入时 decode_avatar_image 把关。
+    let mut total_messages = 0usize;
+    for (i, ch) in characters.iter().enumerate() {
+        let ctx = format!("备份第 {} 位角色", i + 1);
+        if !ch.is_object() {
+            return Err(bad_request(&format!(
+                "{ctx} 数据不完整，文件可能损坏，已取消导入（原有数据未改动）。"
+            )));
+        }
+        validate_scalar_fields(
+            ch,
+            &ctx,
+            &[
+                "name", "summary", "description", "avatar_path", "relationship",
+                "gender", "pronoun", "source", "theater_opening", "theater_opening_level", "created_at",
+                "card_system_prompt", "card_post_history", "city", "theater_prompt",
+                "card_system_prompt_original", "card_post_history_original", "met_date",
+            ],
+            &["id", "age"],
+            &["use_card_system_prompt", "use_card_post_history"],
+        )?;
+        if let Some(detail) = ch.get("relationship_detail").filter(|v| !v.is_null()) {
+            if !detail.is_object() {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 relationship_detail 类型不对，已取消导入（原有数据未改动）。"
+                )));
+            }
+            if let Some(v) = detail.get("address_terms_by_stage").filter(|v| !v.is_null()) {
+                let ok = v.as_array().map(|arr| arr.len() <= 5
+                    && arr.iter().all(|x| x.is_string())).unwrap_or(false);
+                if !ok {
+                    return Err(bad_request(&format!(
+                        "{ctx} 的五阶段称呼类型不对，已取消导入（原有数据未改动）。"
+                    )));
+                }
+            }
+            validate_scalar_fields(
+                detail,
+                &format!("{ctx} 的关系数据"),
+                &["address_term"],
+                &[
+                    "closeness",
+                    "trust",
+                    "initiative",
+                    "unlocked_stage",
+                    "last_extract_msg_id",
+                    "turns_since_extract",
+                ],
+                &["address_term_manual"],
+            )?;
+        }
+        if let Some(prefs) = ch.get("prefs").filter(|v| !v.is_null()) {
+            if !prefs.is_object() {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 prefs 类型不对，已取消导入（原有数据未改动）。"
+                )));
+            }
+            validate_scalar_fields(
+                prefs,
+                &format!("{ctx} 的偏好"),
+                &["proactive_freq", "last_proactive_at"],
+                &["journal_seen_diary_id", "journal_seen_memory_id"],
+                &["theater_level_enabled", "nsfw_enabled"],
+            )?;
+        }
+        // emotion：出现就必须是对象，字段类型逐项验（旧备份无此项容错）。
+        if let Some(emotion) = ch.get("emotion").filter(|v| !v.is_null()) {
+            if !emotion.is_object() {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 emotion 类型不对，已取消导入（原有数据未改动）。"
+                )));
+            }
+            validate_scalar_fields(
+                emotion,
+                &format!("{ctx} 的情绪数据"),
+                &["reason", "updated_at"],
+                &["value"],
+                &[],
+            )?;
+        }
+        // alternate_greetings：出现就必须是字符串数组且不超上限，
+        // 类型坏了整份拒绝，不默默降级成空丢多开场白。
+        if let Some(v) = ch.get("alternate_greetings").filter(|v| !v.is_null()) {
+            let arr = v.as_array().ok_or_else(|| {
+                bad_request(&format!(
+                    "{ctx} 的 alternate_greetings 类型不对，已取消导入（原有数据未改动）。"
+                ))
+            })?;
+            if arr.len() > MAX_ALTERNATE_GREETINGS {
+                return Err(bad_request(&format!(
+                    "{ctx} 的多开场白太多（超过 {MAX_ALTERNATE_GREETINGS} 条），已取消导入（原有数据未改动）。"
+                )));
+            }
+            if !arr.iter().all(|x| x.is_string()) {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 alternate_greetings 类型不对，已取消导入（原有数据未改动）。"
+                )));
+            }
+        }
+        // 子集合：出现就必须是对象数组，条目字段类型逐项验；
+        // 每集合带条数上限，超限整份拒绝不静默截断。
+        let collections: &[(&str, usize, &[&str], &[&str], &[&str])] = &[
+            (
+                "memories",
+                MAX_MEMORIES_PER_CHARACTER,
+                &["content", "level", "last_touched", "created_at"],
+                &["id", "importance", "strength"],
+                &[],
+            ),
+            (
+                "messages",
+                MAX_MESSAGES_PER_CHARACTER,
+                &[
+                    "kind", "msg_type", "role", "content", "level", "created_at",
+                    "quote_content", "quote_role",
+                ],
+                &["id", "session_id"],
+                &[],
+            ),
+            (
+                "world_entries",
+                MAX_WORLD_ENTRIES_PER_CHARACTER,
+                &["keywords", "content", "level", "secondary_keywords"],
+                &["id", "probability", "depth"],
+                &["enabled", "is_constant"],
+            ),
+            (
+                "diaries",
+                MAX_DIARIES_PER_CHARACTER,
+                &["content", "level", "created_at"],
+                &["id"],
+                &[],
+            ),
+            (
+                "theater_sessions",
+                MAX_THEATER_SESSIONS_PER_CHARACTER,
+                &[
+                    "title", "scene_prompt", "level", "status", "created_at", "ended_at",
+                    "persona_name", "persona_desc", "summary",
+                ],
+                &["id", "summary_upto_id"],
+                &[],
+            ),
+            (
+                "regex_rules",
+                MAX_REGEX_RULES_PER_CHARACTER,
+                &[
+                    "name", "scriptName", "find_regex", "findRegex", "find",
+                    "replace_string", "replaceString", "replace", "level", "placement",
+                ],
+                &["id"],
+                &["enabled", "disabled"],
+            ),
+            (
+                "life_events",
+                MAX_LIFE_EVENTS_PER_CHARACTER,
+                &["event_date", "content", "used_in", "created_at"],
+                &["id"],
+                &[],
+            ),
+            (
+                "status_fields",
+                MAX_STATUS_FIELDS_PER_CHARACTER,
+                &["label", "value", "level", "created_at", "updated_at"],
+                &["id", "sort_order"],
+                &["enabled"],
+            ),
+            (
+                "anniversaries",
+                MAX_ANNIVERSARIES_PER_CHARACTER,
+                &["title", "created_at"],
+                &["id", "month", "day"],
+                &[],
+            ),
+            (
+                "relationship_events",
+                MAX_RELATIONSHIP_EVENTS_PER_CHARACTER,
+                &["note", "created_at"],
+                &["id", "from_stage", "to_stage"],
+                &[],
+            ),
+        ];
+        for (key, cap, text_fields, number_fields, bool_fields) in collections {
+            let items: &[Value] = match ch.get(key) {
+                None | Some(Value::Null) => continue,
+                Some(Value::Array(arr)) => arr,
+                Some(_) => {
+                    return Err(bad_request(&format!(
+                        "{ctx} 的 {key} 类型不对，文件可能损坏，已取消导入（原有数据未改动）。"
+                    )))
+                }
+            };
+            if items.len() > *cap {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 {key} 太多（超过 {cap} 条），已取消导入（原有数据未改动）。"
+                )));
+            }
+            if *key == "messages" {
+                total_messages += items.len();
+                if total_messages > MAX_TOTAL_MESSAGES {
+                    return Err(bad_request(&format!(
+                        "备份里消息总量太多（超过 {MAX_TOTAL_MESSAGES} 条），已取消导入（原有数据未改动）。"
+                    )));
+                }
+            }
+            for (j, item) in items.iter().enumerate() {
+                let item_ctx = format!("{ctx} 的 {key} 第 {} 条", j + 1);
+                if !item.is_object() {
+                    return Err(bad_request(&format!(
+                        "{item_ctx} 数据不完整，文件可能损坏，已取消导入（原有数据未改动）。"
+                    )));
+                }
+                validate_scalar_fields(item, &item_ctx, text_fields, number_fields, bool_fields)?;
+                match *key {
+                    "messages" => {
+                        validate_enum_field(item, &item_ctx, "kind", &["daily", "theater"])?;
+                        validate_enum_field(item, &item_ctx, "msg_type", &["chat", "opening"])?;
+                        validate_enum_field(
+                            item,
+                            &item_ctx,
+                            "role",
+                            &["user", "assistant", "system"],
+                        )?;
+                        if let Some(status) = item.get("status") {
+                            if !status.is_null() && !status.is_array() {
+                                return Err(bad_request(&format!(
+                                    "{item_ctx} 的 status 类型不对，已取消导入（原有数据未改动）。"
+                                )));
+                            }
+                        }
+                    }
+                    "theater_sessions" => {
+                        validate_enum_field(item, &item_ctx, "status", &["active", "ended"])?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(characters)
+}
+
+/// 导入备份：merge 作为新角色追加（新 id，session_id 重映射）；
+/// replace 先完整校验并导入新数据、最后才删旧角色。settings 导入忽略 api_key；
+/// 备份含 model_profiles 时整表替换为备份的配置（备份不含密钥、混入的密钥字段忽略；
+/// 同名同址同模型保留本机密钥，其余为空需重填）；旧备份无此字段时只按 settings 更新主配置。
+async fn backup_import(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let backup = body.get("backup").cloned().ok_or_else(|| {
+        app_log(&state.db_path, "WARN", "backup.import", "导入请求缺少备份内容，已拒绝");
+        bad_request("缺少备份内容（backup）。")
+    })?;
+    let mode = opt_str(&body, "mode").unwrap_or_else(|| "merge".to_string());
+    if mode != "merge" && mode != "replace" {
+        app_log(&state.db_path, "WARN", "backup.import", "导入 mode 不合法，已拒绝");
+        return Err(bad_request("mode 只能是 merge（合并）或 replace（覆盖）。"));
+    }
+    let mut conn = state.conn()?;
+    let (imported_ids, imported_model_profiles, skipped) =
+        import_backup_value(&mut conn, &backup, &mode, &state.db_path)?;
+    Ok(ok_json(json!({
+        "ok": true,
+        "mode": mode,
+        "imported_characters": imported_ids.len(),
+        "imported_model_profiles": imported_model_profiles,
+        // 丢弃计数（M7）：空内容/无效条目跳过多少明示，不静默。
+        "skipped": skipped.total(),
+        "skipped_detail": skipped.to_json(),
+    })))
+}
+
+/// 导入时丢弃的条目计数（空内容记忆/日记/世界书/消息、无效纪念日、
+/// 同名/无效状态字段、解析不了的正则等）。响应回报总数+分类明细。
+#[derive(Default)]
+struct ImportSkipped {
+    memories: usize,
+    messages: usize,
+    world_entries: usize,
+    diaries: usize,
+    anniversaries: usize,
+    relationship_events: usize,
+    life_events: usize,
+    status_fields: usize,
+    regex_rules: usize,
+    alternate_greetings: usize,
+    theater_personas: usize,
+    avatar_images: usize,
+    plugins: usize,
+}
+
+impl ImportSkipped {
+    fn total(&self) -> usize {
+        self.memories
+            + self.messages
+            + self.world_entries
+            + self.diaries
+            + self.anniversaries
+            + self.relationship_events
+            + self.life_events
+            + self.status_fields
+            + self.regex_rules
+            + self.alternate_greetings
+            + self.theater_personas
+            + self.avatar_images
+            + self.plugins
+    }
+    fn to_json(&self) -> Value {
+        json!({
+            "memories": self.memories,
+            "messages": self.messages,
+            "world_entries": self.world_entries,
+            "diaries": self.diaries,
+            "anniversaries": self.anniversaries,
+            "relationship_events": self.relationship_events,
+            "life_events": self.life_events,
+            "status_fields": self.status_fields,
+            "regex_rules": self.regex_rules,
+            "alternate_greetings": self.alternate_greetings,
+            "theater_personas": self.theater_personas,
+            "avatar_images": self.avatar_images,
+            "plugins": self.plugins,
+        })
+    }
+}
+
+/// 备份导入核心（全量备份与单角色包共用）：先完整校验，再在一个事务里
+/// 导入全部角色；replace 最后才删旧角色，任何一步失败整事务回滚、
+/// 原有数据不动。返回 (新角色 id 列表, 导入的模型配置数, 丢弃计数)。
+/// settings/model_profiles 只在 backup 里带了才处理，且绝不读密钥字段。
+/// 导入失败统一进运行日志（只记 mode 与状态，不记备份内容）。
+fn import_backup_value(
+    conn: &mut Connection,
+    backup: &Value,
+    mode: &str,
+    db_path: &std::path::Path,
+) -> Result<(Vec<i64>, usize, ImportSkipped), Response> {
+    match import_backup_value_inner(conn, backup, mode, db_path) {
+        Ok(result) => Ok(result),
+        Err(resp) => {
+            let status = resp.status();
+            app_log(
+                db_path,
+                if status.is_client_error() { "WARN" } else { "ERROR" },
+                "backup.import",
+                &format!("mode={mode} 导入失败（HTTP {}），原有数据未改动", status.as_u16()),
+            );
+            Err(resp)
+        }
+    }
+}
+
+fn import_backup_value_inner(
+    conn: &mut Connection,
+    backup: &Value,
+    mode: &str,
+    db_path: &std::path::Path,
+) -> Result<(Vec<i64>, usize, ImportSkipped), Response> {
+    // 导入前完整校验：不过关整份拒绝，数据库一根汗毛不动。
+    let characters = validate_backup_value(backup, mode)?;
+    // 插件包同样先验后写：任一包校验不过整份备份拒绝。
+    // 旧备份无 plugins 字段时不碰本机已装插件。
+    let plugin_entries: Option<Vec<(Value, Vec<String>, Vec<(i64, bool)>)>> =
+        match backup.get("plugins") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(items)) => {
+                if items.len() > 200 {
+                    return Err(bad_request("备份里的插件太多（上限 200 个），已拒绝导入。"));
+                }
+                let mut parsed = Vec::new();
+                for item in items {
+                    let package = item.get("package").cloned().unwrap_or_else(|| item.clone());
+                    let (manifest, _warnings) = crate::plugins::validate_package(&package)
+                        .map_err(|m| bad_request(&format!("备份里的插件包校验不过：{m}")))?;
+                    let enabled: Vec<String> = item
+                        .get("enabled_instructions")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                        .unwrap_or_default();
+                    let character_enabled: Vec<(i64, bool)> = item
+                        .get("character_enabled")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|e| {
+                                    let cid = e.get("character_id").and_then(|v| v.as_i64())?;
+                                    let en = e.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                                    Some((cid, en))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    parsed.push((manifest, enabled, character_enabled));
+                }
+                Some(parsed)
+            }
+            Some(_) => {
+                return Err(bad_request("备份里的 plugins 格式不对，已拒绝导入。"));
+            }
+        };
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    // replace 先记下旧角色 id，全部新数据导入并校验可见后最后才删；
+    // 旧 id 读不出就取消，免得删不干净或误删。
+    let old_character_ids: Vec<i64> = if mode == "replace" {
+        let mut stmt = tx
+            .prepare("SELECT CAST(id AS INTEGER) FROM characters")
+            .map_err(db_err)?;
+        let mut ids = Vec::new();
+        for row in stmt.query_map([], |r| r.get::<_, i64>(0)).map_err(db_err)? {
+            ids.push(row.map_err(|e| {
+                app_log(db_path, "ERROR", "backup.import", &format!("覆盖导入前旧角色 id 读不出，已取消：{e}"));
+                db_err(e)
+            })?);
+        }
+        drop(stmt);
+        ids
+    } else {
+        Vec::new()
+    };
+    let mut imported_ids: Vec<i64> = Vec::new();
+    let mut character_id_map: Vec<(i64, i64)> = Vec::new();
+    let mut skipped = ImportSkipped::default();
+    // 头像字节先在内存里攒着，文件 commit 前才落盘（见 PendingAvatar）。
+    let mut pending_avatars: Vec<PendingAvatar> = Vec::new();
+    for ch in &characters {
+        let name_raw = v_str(ch, "name");
+        // 空名兜底：不丢弃整位角色，用「未命名角色」导入并记日志。
+        let name = if name_raw.trim().is_empty() {
+            app_log(db_path, "WARN", "backup.import", "备份角色缺少名字，已用未命名角色导入");
+            "未命名角色".to_string()
+        } else {
+            name_raw
+        };
+        let age = opt_age(ch).flatten().filter(|a| (0..=150).contains(a));
+        let relationship = {
+            let r = v_str(ch, "relationship");
+            if r.trim().is_empty() {
+                "陌生人".to_string()
+            } else {
+                r
+            }
+        };
+        let source = {
+            let s = v_str(ch, "source");
+            if s.trim().is_empty() {
+                "backup".to_string()
+            } else {
+                s
+            }
+        };
+        // 旧备份无 theater_opening 时为空，兼容；旧备份的 daily opening
+        // 消息在下面 messages 导入时迁移进来，不丢。
+        let mut theater_opening = truncate_chars(v_str(ch, "theater_opening").trim(), 12_000);
+        let new_id = insert_character(
+            &tx,
+            name.trim(),
+            age,
+            &v_str(ch, "summary"),
+            &v_str(ch, "description"),
+            &relationship,
+            &v_str(ch, "gender"),
+            &source,
+            &theater_opening,
+        )?;
+        {
+            // 多开场白：空条目与超过上限的计数丢弃，不静默截断。
+            let mut alternates: Vec<String> = Vec::new();
+            if let Some(arr) = ch
+                .get("alternate_greetings")
+                .and_then(|v| v.as_array())
+            {
+                for v in arr {
+                    let s = v
+                        .as_str()
+                        .map(|s| truncate_chars(s.trim(), 12_000))
+                        .unwrap_or_default();
+                    if s.is_empty() || alternates.len() >= MAX_ALTERNATE_GREETINGS {
+                        skipped.alternate_greetings += 1;
+                    } else {
+                        alternates.push(s);
+                    }
+                }
+            }
+            if !alternates.is_empty() {
+                tx.execute("UPDATE characters SET alternate_greetings=?1 WHERE id=?2",
+                    params![serde_json::to_string(&alternates).unwrap_or_else(|_| "[]".into()), new_id])
+                    .map_err(db_err)?;
+            }
+        }
+        // 0.1.0：卡内指令+勾选、城市、情绪、生活事件（旧备份无此项保持默认）。
+        // 旧备份无原版字段：以编辑版为原版兜底；met_date 不合法忽略。
+        let card_sys = truncate_chars(&v_str(ch, "card_system_prompt"), 12_000);
+        let card_post = truncate_chars(&v_str(ch, "card_post_history"), 12_000);
+        let card_sys_orig = {
+            let v = truncate_chars(&v_str(ch, "card_system_prompt_original"), 12_000);
+            if v.is_empty() { card_sys.clone() } else { v }
+        };
+        let card_post_orig = {
+            let v = truncate_chars(&v_str(ch, "card_post_history_original"), 12_000);
+            if v.is_empty() { card_post.clone() } else { v }
+        };
+        let met = parse_met_date(&v_str(ch, "met_date"))
+            .map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}")).unwrap_or_default();
+        // 事务内写失败一律传播回滚，不吞错报成功（M7）。
+        tx.execute(
+            "UPDATE characters SET card_system_prompt=?1, card_post_history=?2, \
+             use_card_system_prompt=?3, use_card_post_history=?4, city=?5, \
+             card_system_prompt_original=?6, card_post_history_original=?7, met_date=?8, \
+             theater_prompt=?9 WHERE id=?10",
+            params![
+                card_sys, card_post,
+                opt_bool(ch, "use_card_system_prompt").unwrap_or(false) as i64,
+                opt_bool(ch, "use_card_post_history").unwrap_or(false) as i64,
+                truncate_chars(v_str(ch, "city").trim(), 40),
+                card_sys_orig, card_post_orig, met,
+                truncate_chars(&v_str(ch, "theater_prompt"), 12_000),
+                new_id
+            ],
+        )
+        .map_err(db_err)?;
+        if let Some(emotion) = ch.get("emotion").filter(|v| v.is_object()) {
+            tx.execute(
+                "UPDATE relationships SET emotion_value=?1, emotion_reason=?2, emotion_updated_at=?3 \
+                 WHERE character_id=?4",
+                params![
+                    v_f64(emotion, "value", 0.0).clamp(-1.0, 1.0),
+                    truncate_chars(&v_str(emotion, "reason"), 60),
+                    v_str(emotion, "updated_at"),
+                    new_id
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        for ev in v_array(ch, "life_events") {
+            let content = truncate_chars(v_str(ev, "content").trim(), 200);
+            let date = v_str(ev, "event_date");
+            if content.is_empty() || date.trim().is_empty() {
+                skipped.life_events += 1;
+                continue;
+            }
+            let created = { let t = v_str(ev, "created_at"); if t.is_empty() { now_iso() } else { t } };
+            tx.execute(
+                "INSERT INTO life_events(character_id,event_date,content,used_in,created_at) VALUES(?1,?2,?3,?4,?5)",
+                params![new_id, date.trim(), content, v_str(ev, "used_in"), created],
+            )
+            .map_err(db_err)?;
+        }
+        // 头像（D 批）：带 avatar_image 就解码校验（base64/大小/魔数），
+        // 合法才把 avatar_path 指向 avatars/{new_id}.png 并排队落盘；
+        // 无效/超限计 skipped、avatar_path 留空，不回退到备份里的旧
+        // 绝对路径。旧备份只有 avatar_path：文件在本机存在才保留，
+        // 不存在就清空并计数，绝不留指向空气的假路径。
+        match ch.get("avatar_image").filter(|v| !v.is_null()) {
+            Some(image) => match decode_avatar_image(image) {
+                Some(bytes) => {
+                    let target = avatar_dir_for_db(db_path).join(format!("{new_id}.png"));
+                    tx.execute(
+                        "UPDATE characters SET avatar_path=?1 WHERE id=?2",
+                        params![target.to_string_lossy(), new_id],
+                    )
+                    .map_err(db_err)?;
+                    pending_avatars.push(PendingAvatar {
+                        character_id: new_id,
+                        target,
+                        bytes,
+                    });
+                }
+                None => {
+                    skipped.avatar_images += 1;
+                    app_log(
+                        db_path,
+                        "WARN",
+                        "backup.import",
+                        &format!(
+                            "角色 id={new_id} 头像数据无效或超过 2MiB，已跳过头像，其余数据照常导入"
+                        ),
+                    );
+                }
+            },
+            None => {
+                let avatar_path = v_str(ch, "avatar_path");
+                if !avatar_path.trim().is_empty() {
+                    if Path::new(&avatar_path).is_file() {
+                        tx.execute(
+                            "UPDATE characters SET avatar_path=?1 WHERE id=?2",
+                            params![avatar_path, new_id],
+                        )
+                        .map_err(db_err)?;
+                    } else {
+                        skipped.avatar_images += 1;
+                        app_log(
+                            db_path,
+                            "WARN",
+                            "backup.import",
+                            &format!(
+                                "角色 id={new_id} 旧备份头像路径在本机不存在，已清空头像路径"
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        let created_at = v_str(ch, "created_at");
+        if !created_at.is_empty() {
+            tx.execute(
+                "UPDATE characters SET created_at=?1 WHERE id=?2",
+                params![created_at, new_id],
+            )
+            .map_err(db_err)?;
+        }
+        // 关系三维与称呼（缺失时保留 insert_character 的初始值）
+        if let Some(detail) = ch.get("relationship_detail") {
+            let raw_address = truncate_chars(v_str(detail, "address_term").trim(), 20);
+            // 旧备份无 address_term_manual：默认非手动（自动演化）；
+            // 称呼为空时标记不成立（空称呼兜底「你」不该被手动锁死），
+            // 但手动明确设的「你」要保留标记往返。
+            let address_manual = opt_bool(detail, "address_term_manual").unwrap_or(false)
+                && !raw_address.is_empty();
+            let address = if raw_address.is_empty() {
+                "你".to_string()
+            } else {
+                raw_address
+            };
+            // 已解锁阶段：旧备份无此字段时按三维算，绝不因缺字段丢解锁。
+            let imported_stage = opt_i64(detail, "unlocked_stage")
+                .map(|n| n.clamp(0, 4))
+                .unwrap_or_else(|| {
+                    relationship_stage(
+                        &relationship,
+                        clamp01(v_f64(detail, "closeness", 0.05)),
+                        clamp01(v_f64(detail, "trust", 0.05)),
+                        clamp01(v_f64(detail, "initiative", 0.10)),
+                    )
+                });
+            let mut slots: Vec<String> = (0..5).map(|i| detail
+                .get("address_terms_by_stage").and_then(|v| v.as_array())
+                .and_then(|arr| arr.get(i)).and_then(|v| v.as_str())
+                .map(|s| truncate_chars(s.trim(), 20)).unwrap_or_default()).collect();
+            // 旧备份只有单栏手动称呼：迁入导入时当前阶段栏。
+            if slots.iter().all(|s| s.is_empty()) && address_manual {
+                slots[imported_stage as usize] = address.clone();
+            }
+            let address = if !slots[imported_stage as usize].is_empty() {
+                slots[imported_stage as usize].clone()
+            } else { address };
+            let address_manual = !slots[imported_stage as usize].is_empty();
+            tx.execute(
+                "UPDATE relationships SET closeness=?1, trust=?2, initiative=?3, address_term=?4, \
+                 unlocked_stage=?5, address_term_manual=?6, address_terms_by_stage=?7 \
+                 WHERE character_id=?8",
+                params![
+                    clamp01(v_f64(detail, "closeness", 0.05)),
+                    clamp01(v_f64(detail, "trust", 0.05)),
+                    clamp01(v_f64(detail, "initiative", 0.10)),
+                    address,
+                    imported_stage,
+                    address_manual as i64,
+                    serde_json::to_string(&slots).unwrap_or_else(|_| "[]".into()),
+                    new_id
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        if let Some(prefs) = ch.get("prefs") {
+            // 旧备份字段名只读兼容，落库一律新列。
+            let tl_enabled = opt_bool(prefs, "theater_level_enabled")
+                .or_else(|| opt_bool(prefs, "nsfw_enabled"))
+                .unwrap_or(false);
+            let freq = {
+                let f = v_str(prefs, "proactive_freq");
+                if f.trim().is_empty() {
+                    "normal".to_string()
+                } else {
+                    f
+                }
+            };
+            // 旧备份无 last_proactive_at 时为 NULL，兼容。
+            let last_proactive_at = prefs
+                .get("last_proactive_at")
+                .and_then(|x| x.as_str())
+                .map(|x| x.to_string());
+            tx.execute(
+                "UPDATE character_prefs SET theater_level_enabled=?1, proactive_freq=?2, level=?3, \
+                 last_proactive_at=?4 WHERE character_id=?5",
+                params![
+                    tl_enabled as i64,
+                    freq,
+                    if tl_enabled { "L1" } else { "L0" },
+                    last_proactive_at,
+                    new_id
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        // 正则规则（旧备份无此字段时为空，兼容；也兼容酒馆字段名）。
+        // 解析不了的（find_regex 为空等）计数丢弃，不静默。
+        for r in v_array(ch, "regex_rules") {
+            match parse_regex_script(r) {
+                Some(rule) => {
+                    insert_regex_rule(&tx, new_id, &rule)?;
+                }
+                None => skipped.regex_rules += 1,
+            }
+        }
+        // 自定义状态字段（旧备份无此字段时为空，兼容；无效/同名条目
+        // 跳过并计数）。
+        for f in v_array(ch, "status_fields") {
+            let (label, value) = match validate_status_field(&v_str(f, "label"), &v_str(f, "value"))
+            {
+                Ok(pair) => pair,
+                Err(_) => {
+                    skipped.status_fields += 1;
+                    continue;
+                }
+            };
+            if status_label_taken(&tx, new_id, &label, None) {
+                skipped.status_fields += 1;
+                continue;
+            }
+            let enabled = opt_bool(f, "enabled").unwrap_or(true);
+            let sort_order = opt_i64(f, "sort_order")
+                .map(|n| n.clamp(-10_000, 10_000))
+                .unwrap_or_else(|| {
+                    load_status_fields(&tx, new_id)
+                        .iter()
+                        .map(|x| x.sort_order)
+                        .max()
+                        .map(|m| m + 1)
+                        .unwrap_or(0)
+                });
+            let created = {
+                let t = v_str(f, "created_at");
+                if t.is_empty() { now_iso() } else { t }
+            };
+            let updated = {
+                let t = v_str(f, "updated_at");
+                if t.is_empty() { created.clone() } else { t }
+            };
+            tx.execute(
+                "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    new_id,
+                    label,
+                    value,
+                    enabled as i64,
+                    v_level(f).as_str(),
+                    sort_order,
+                    created,
+                    updated
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        for a in v_array(ch, "anniversaries") {
+            let (title, month, day) = match validate_anniversary(
+                &v_str(a, "title"),
+                opt_i64(a, "month").unwrap_or(0),
+                opt_i64(a, "day").unwrap_or(0),
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    skipped.anniversaries += 1;
+                    continue;
+                }
+            };
+            let created = {
+                let t = v_str(a, "created_at");
+                if t.is_empty() { now_iso() } else { t }
+            };
+            tx.execute(
+                "INSERT INTO anniversaries(character_id,title,month,day,created_at) \
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![new_id, title, month, day, created],
+            )
+            .map_err(db_err)?;
+        }
+        for ev in v_array(ch, "relationship_events") {
+            let note = v_str(ev, "note");
+            if note.trim().is_empty() {
+                skipped.relationship_events += 1;
+                continue;
+            }
+            let created = {
+                let t = v_str(ev, "created_at");
+                if t.is_empty() { now_iso() } else { t }
+            };
+            tx.execute(
+                "INSERT INTO relationship_events(character_id,from_stage,to_stage,note,created_at) \
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    new_id,
+                    opt_i64(ev, "from_stage").unwrap_or(0).clamp(0, 4),
+                    opt_i64(ev, "to_stage").unwrap_or(0).clamp(0, 4),
+                    note,
+                    created
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        for e in v_array(ch, "world_entries") {
+            let content = v_str(e, "content");
+            if content.trim().is_empty() {
+                skipped.world_entries += 1;
+                continue;
+            }
+            let enabled = opt_bool(e, "enabled").unwrap_or(true);
+            let keywords = v_str(e, "keywords");
+            let level_manual = opt_bool(e, "level_manual").unwrap_or(false);
+            let level = if level_manual {
+                v_level(e)
+            } else {
+                v_level(e).max(classify_world_entry_level(&keywords, &content))
+            };
+            tx.execute(
+                "INSERT INTO world_entries(character_id,keywords,content,level,enabled,secondary_keywords,is_constant,probability,depth,level_manual) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![new_id, keywords, content, level.as_str(), enabled as i64,
+                    v_str(e, "secondary_keywords"),
+                    opt_bool(e, "is_constant").unwrap_or(false) as i64,
+                    v_f64(e, "probability", 100.0).clamp(0.0, 100.0),
+                    opt_i64(e, "depth").unwrap_or(4).clamp(0, 50),
+                    level_manual as i64],
+            )
+            .map_err(db_err)?;
+        }
+        for m in v_array(ch, "memories") {
+            let content = v_str(m, "content");
+            if content.trim().is_empty() {
+                skipped.memories += 1;
+                continue;
+            }
+            let touched = {
+                let t = v_str(m, "last_touched");
+                if t.is_empty() {
+                    now_iso()
+                } else {
+                    t
+                }
+            };
+            let created = {
+                let t = v_str(m, "created_at");
+                if t.is_empty() {
+                    touched.clone()
+                } else {
+                    t
+                }
+            };
+            tx.execute(
+                "INSERT INTO memories(character_id,content,importance,strength,level,last_touched,created_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    new_id,
+                    content,
+                    clamp01(v_f64(m, "importance", 0.5)),
+                    clamp01(v_f64(m, "strength", 0.8)),
+                    v_level(m).as_str(),
+                    touched,
+                    created
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        for d in v_array(ch, "diaries") {
+            let content = v_str(d, "content");
+            if content.trim().is_empty() {
+                skipped.diaries += 1;
+                continue;
+            }
+            let created = {
+                let t = v_str(d, "created_at");
+                if t.is_empty() {
+                    now_iso()
+                } else {
+                    t
+                }
+            };
+            tx.execute(
+                "INSERT INTO diaries(character_id,content,level,created_at) VALUES(?1,?2,?3,?4)",
+                params![new_id, content, v_level(d).as_str(), created],
+            )
+            .map_err(db_err)?;
+        }
+        // 剧场场次先导入，建旧 id -> 新 id 映射，消息 session_id 随之重映射。
+        // 摘要游标 summary_upto_id 是旧消息 id，须等消息导入后按新 id
+        // 重映射（M2：旧实现写死 0，续演把早期台词再追加一遍进摘要）。
+        let mut session_map: HashMap<i64, i64> = HashMap::new();
+        // (新 session id, 旧 session id, 摘要, 旧摘要游标)
+        let mut session_summaries: Vec<(i64, Option<i64>, String, i64)> = Vec::new();
+        for s in v_array(ch, "theater_sessions") {
+            let status = if v_str(s, "status") == "ended" {
+                "ended"
+            } else {
+                "active"
+            };
+            let created = {
+                let t = v_str(s, "created_at");
+                if t.is_empty() {
+                    now_iso()
+                } else {
+                    t
+                }
+            };
+            let ended_at = s
+                .get("ended_at")
+                .and_then(|x| x.as_str())
+                .map(|x| x.to_string());
+            tx.execute(
+                "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,created_at,ended_at,persona_name,persona_desc,summary,summary_upto_id) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0)",
+                params![
+                    new_id,
+                    v_str(s, "title"),
+                    v_str(s, "scene_prompt"),
+                    v_level(s).as_str(),
+                    status,
+                    created,
+                    ended_at,
+                    v_str(s, "persona_name"),
+                    v_str(s, "persona_desc"),
+                    v_str(s, "summary")
+                ],
+            )
+            .map_err(db_err)?;
+            let new_session_id = tx.last_insert_rowid();
+            let old_session_id = opt_i64(s, "id");
+            if let Some(old_id) = old_session_id {
+                session_map.insert(old_id, new_session_id);
+            }
+            session_summaries.push((
+                new_session_id,
+                old_session_id,
+                v_str(s, "summary"),
+                opt_i64(s, "summary_upto_id").unwrap_or(0),
+            ));
+        }
+        // 导入消息的旧->新映射：提取游标/摘要游标重映射都靠它。
+        // (旧消息 id, 新消息 id, kind, 旧 session id)
+        let mut imported_msgs: Vec<(Option<i64>, i64, String, Option<i64>)> = Vec::new();
+        for m in v_array(ch, "messages") {
+            let content = v_str(m, "content");
+            if content.is_empty() {
+                skipped.messages += 1;
+                continue;
+            }
+            let kind = if v_str(m, "kind") == "theater" {
+                "theater"
+            } else {
+                "daily"
+            };
+            let msg_type = if v_str(m, "msg_type") == "opening" {
+                "opening"
+            } else {
+                "chat"
+            };
+            if kind == "daily" && msg_type == "opening" {
+                // 旧备份的日常开场白迁移到 theater_opening，不进日常线、不丢。
+                let content = content.trim();
+                if content.is_empty() {
+                    skipped.messages += 1;
+                } else if !theater_opening.contains(content) {
+                    if !theater_opening.trim().is_empty() {
+                        theater_opening.push_str("\n\n");
+                    }
+                    theater_opening.push_str(content);
+                    tx.execute(
+                        "UPDATE characters SET theater_opening=?1 WHERE id=?2",
+                        params![theater_opening, new_id],
+                    )
+                    .map_err(db_err)?;
+                }
+                continue;
+            }
+            let role = match v_str(m, "role").as_str() {
+                "user" => "user",
+                "system" => "system",
+                _ => "assistant",
+            };
+            let session_id = opt_i64(m, "session_id")
+                .and_then(|old| session_map.get(&old).copied());
+            let created = {
+                let t = v_str(m, "created_at");
+                if t.is_empty() {
+                    now_iso()
+                } else {
+                    t
+                }
+            };
+            // 剧场状态栏（旧备份无 status 时为 NULL，兼容）。
+            let status_json = m
+                .get("status")
+                .filter(|v| v.as_array().map(|a| !a.is_empty()).unwrap_or(false))
+                .map(|v| v.to_string());
+            tx.execute(
+                "INSERT INTO messages(character_id,kind,msg_type,role,content,level,session_id,status_json,quote_content,quote_role,created_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![
+                    new_id,
+                    kind,
+                    msg_type,
+                    role,
+                    content,
+                    v_level(m).as_str(),
+                    session_id,
+                    status_json,
+                    v_str(m, "quote_content"),
+                    v_str(m, "quote_role"),
+                    created
+                ],
+            )
+            .map_err(db_err)?;
+            imported_msgs.push((
+                opt_i64(m, "id"),
+                tx.last_insert_rowid(),
+                kind.to_string(),
+                opt_i64(m, "session_id"),
+            ));
+        }
+        // 游标重映射（M2）：备份里的游标是旧消息 id，导入后必须换成
+        // 对应新消息 id。游标指向的消息不在备份里时，落到不大于它
+        // 的最近一条已导入消息，宁可少读不可重读（重读会重复施加
+        // 三维/情绪增量、重复追加摘要）。
+        let remap_cursor = |old_cursor: i64,
+                            filter: &dyn Fn(&(Option<i64>, i64, String, Option<i64>)) -> bool|
+         -> i64 {
+            if old_cursor <= 0 {
+                return 0;
+            }
+            imported_msgs
+                .iter()
+                .filter(|msg| filter(msg))
+                .filter_map(|msg| msg.0.map(|old| (old, msg.1)))
+                .filter(|(old, _)| *old <= old_cursor)
+                .max_by_key(|(old, _)| *old)
+                .map(|(_, new)| new)
+                .unwrap_or(0)
+        };
+        // 剧场摘要游标：摘要为空时游标清零重建（否则历史被游标挡住
+        // 又没有摘要可看）；摘要在但旧游标缺失/为 0 且场次很长时，
+        // 按摘要刷新规则（保留最近 16 条）落游标，防早期台词重复追加。
+        for (new_session_id, old_session_id, summary, old_upto) in &session_summaries {
+            let new_upto = if summary.trim().is_empty() {
+                0
+            } else if *old_upto > 0 {
+                remap_cursor(*old_upto, &|msg| {
+                    msg.2 == "theater" && msg.3 == *old_session_id
+                })
+            } else {
+                let session_msgs: Vec<i64> = imported_msgs
+                    .iter()
+                    .filter(|msg| msg.2 == "theater" && msg.3 == *old_session_id)
+                    .map(|msg| msg.1)
+                    .collect();
+                if session_msgs.len() > 24 {
+                    session_msgs[session_msgs.len() - 17]
+                } else {
+                    0
+                }
+            };
+            if new_upto != 0 {
+                tx.execute(
+                    "UPDATE theater_sessions SET summary_upto_id=?1 WHERE id=?2",
+                    params![new_upto, new_session_id],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        // 记忆提取游标：新备份带字段按新消息 id 重映射并恢复计数；
+        // 旧备份无字段时游标设为导入日常消息最大 id，防从最旧重读。
+        let detail = ch.get("relationship_detail");
+        let turns_since_extract = detail
+            .and_then(|d| opt_i64(d, "turns_since_extract"))
+            .unwrap_or(0)
+            .clamp(0, 100_000);
+        let last_extract_msg_id = match detail.and_then(|d| opt_i64(d, "last_extract_msg_id")) {
+            Some(old_cursor) => remap_cursor(old_cursor, &|msg| msg.2 == "daily"),
+            None => imported_msgs
+                .iter()
+                .filter(|msg| msg.2 == "daily")
+                .map(|msg| msg.1)
+                .max()
+                .unwrap_or(0),
+        };
+        tx.execute(
+            "UPDATE relationships SET last_extract_msg_id=?1, turns_since_extract=?2 \
+             WHERE character_id=?3",
+            params![last_extract_msg_id, turns_since_extract, new_id],
+        )
+        .map_err(db_err)?;
+        // 手账已读游标：备份里的旧 id 导入后对不上新 id，
+        // 直接以导入后的最新日记/记忆为已读基线，不亮一片红点。
+        tx.execute(
+            "UPDATE character_prefs SET \
+             journal_seen_diary_id=COALESCE((SELECT MAX(id) FROM diaries WHERE character_id=?1),0),\
+             journal_seen_memory_id=COALESCE((SELECT MAX(id) FROM memories WHERE character_id=?1),0) \
+             WHERE character_id=?1",
+            [new_id],
+        )
+        .map_err(db_err)?;
+        if let Some(old_id) = ch.get("id").and_then(|v| v.as_i64()) {
+            character_id_map.push((old_id, new_id));
+        }
+        imported_ids.push(new_id);
+    }
+    // 插件导入：replace 用备份的插件集替换本机全部；merge 按 id 覆盖/新增。
+    // 按角色启用记录按旧→新角色 id 重映射，对不上号的计数跳过。
+    if let Some(entries) = &plugin_entries {
+        if mode == "replace" {
+            tx.execute("DELETE FROM plugin_character_enabled", []).map_err(db_err)?;
+            tx.execute("DELETE FROM plugins", []).map_err(db_err)?;
+        }
+        for (manifest, enabled, character_enabled) in entries {
+            crate::plugins::install_plugin(&tx, manifest, enabled)
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+            let plugin_id = manifest["id"].as_str().unwrap_or_default();
+            for (old_cid, en) in character_enabled {
+                match character_id_map.iter().find(|(old, _)| old == old_cid) {
+                    Some((_, new_cid)) => {
+                        crate::plugins::set_plugin_enabled_for(&tx, plugin_id, *new_cid, *en)
+                            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+                    }
+                    None => skipped.plugins += 1,
+                }
+            }
+        }
+    }
+    // settings 导入：只认这几项，api_key 即使备份里有也忽略，绝不覆盖本机密钥。
+    // 旧备份无 user_name 时不改本机现有值。
+    if let Some(settings) = backup.get("settings") {
+        // base/model 写到主配置（旧名 deepseek-chat 归一为 deepseek-flash），
+        // 密钥不碰；user_name 存 settings。
+        let base = settings.get("base_url").and_then(|x| x.as_str());
+        let model = settings.get("model").and_then(|x| x.as_str());
+        if base.is_some() || model.is_some() {
+            update_primary_fields(&tx, base, model, None)?;
+        }
+        if let Some(v) = settings.get("user_city").and_then(|x| x.as_str()) {
+            set_setting(&tx, "user_city", &truncate_chars(v.trim(), 40))
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+        if let Some(v) = settings.get("user_name").and_then(|x| x.as_str()) {
+            set_setting(&tx, "user_name", v.trim())
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+        // 已删预设幕清单：只认现存 preset 幕 + 插件幕 id
+        // （拆分前已删的不能因主应用无此幕而丢弃、复活）；怪值忽略。
+        if let Some(arr) = settings
+            .get("hidden_preset_scenes")
+            .and_then(|v| v.as_array())
+        {
+            let ids: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|sid| {
+                    // 预设幕 id、插件幕完整 id，或旧清单的幕内 id（短 slug）。
+                    find_scene(sid).map(|s| s.category == "preset").unwrap_or(false)
+                        || (sid.starts_with("plugin:") && sid.len() <= 200)
+                        || (!sid.is_empty()
+                            && sid.len() <= 80
+                            && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                })
+                .map(|s| s.to_string())
+                .collect();
+            // 与本机已删清单取并集：导入旧备份也不能让已删幕复活。
+            let mut merged = hidden_preset_ids(&tx);
+            for sid in ids { if !merged.contains(&sid) { merged.push(sid); } }
+            set_hidden_preset_ids(&tx, &merged)?;
+        }
+    }
+    // 剧场级备份状态机（中性化）：
+    // - theater_level_state=not_installed（旧字段 adult_plugin_state 同义）：
+    //   尊重没装，replace 移除本机剧场级插件并重置开关；
+    //   merge 不卸载本机已装包，但不应用备份开关/词包。
+    // - =installed 或旧备份带开关/词包：不自动安装任何包；
+    //   备份 plugins 里带剧场级包则已按备份恢复，此时应用开关与词包；
+    //   没带包时词包文本留 settings，用户手动装包时迁入。
+    // - 单角色包无 settings：最终没装剧场级插件时导入角色开关重置。
+    {
+        let settings = backup.get("settings").filter(|v| v.is_object());
+        let tl_state = settings.and_then(|s| {
+            s.get("theater_level_state")
+                .or_else(|| s.get("adult_plugin_state"))
+                .and_then(|v| v.as_str())
+        });
+        let backup_prompt = settings
+            .and_then(|s| s.get("prompt_pack"))
+            .and_then(|v| v.as_str())
+            .map(|v| v.trim().to_string());
+        // 旧备份字段名只读兼容，落库一律新名。
+        let backup_global = settings.and_then(|s| {
+            opt_bool(s, "theater_level_global").or_else(|| opt_bool(s, "nsfw_global"))
+        });
+        if let Some(b) = settings.and_then(|s| opt_bool(s, "theater_choices_enabled")) {
+            let _ = set_setting(&tx, "theater_choices_enabled", if b { "1" } else { "0" });
+        }
+        // 自写词包与总开关常驻：备份带了就恢复，不依赖插件包。
+        if let Some(custom) = settings
+            .and_then(|s| s.get("custom_prompt_pack"))
+            .and_then(|v| v.as_str())
+        {
+            let _ = set_setting(&tx, "custom_prompt_pack",
+                &truncate_chars(custom.trim(), 20000));
+        }
+        if let Some(b) = backup_global {
+            if tl_state != Some("not_installed") || mode != "replace" {
+                let _ = set_setting(&tx, "theater_level_global", if b { "1" } else { "0" });
+            }
+        }
+        if tl_state == Some("not_installed") {
+            if mode == "replace" {
+                let l2_ids: Vec<String> = crate::plugins::list_plugins(&tx)
+                    .0
+                    .into_iter()
+                    .filter(|pl| crate::plugins::manifest_has_theater_level(&pl.manifest))
+                    .map(|pl| pl.id)
+                    .collect();
+                for pid in l2_ids {
+                    crate::plugins::uninstall_plugin(&tx, &pid)
+                        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+                }
+            }
+        } else if settings.is_some() {
+            if crate::plugins::theater_level_installed(&tx) {
+                if let Some(prompt) = &backup_prompt {
+                    if !prompt.is_empty() {
+                        crate::plugins::set_theater_level_prompt_pack(&tx, prompt)
+                            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+                    }
+                }
+                if let Some(b) = backup_global {
+                    set_setting(&tx, "theater_level_global", if b { "1" } else { "0" })
+                        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+                }
+            } else if let Some(prompt) = &backup_prompt {
+                // 没带包：词包文本留待用户手动装剧场级包时迁入，不自动装包。
+                if !prompt.is_empty() {
+                    let _ = set_setting(&tx, "prompt_pack", prompt);
+                }
+            }
+        }
+        // 入口常驻后开关不再因没装插件包重置：导入角色的按角色开关
+        // 与总开关按备份原样恢复，自写词包同理。
+    }
+    // 剧场身份导入全量（旧备份无此项不改本机；同名同描述去重不计数，
+    // 空名计数丢弃；条数上限在校验层把关，不再 take(50) 静默截断）。
+    if let Some(personas) = backup.get("theater_personas").and_then(|v| v.as_array()) {
+        for item in personas {
+            let name = truncate_chars(v_str(item, "name").trim(), 40);
+            if name.is_empty() {
+                skipped.theater_personas += 1;
+                continue;
+            }
+            let desc = truncate_chars(v_str(item, "description").trim(), 300);
+            let exists: bool = tx.query_row(
+                "SELECT 1 FROM theater_personas WHERE name=?1 AND description=?2",
+                params![name, desc], |_| Ok(true)).unwrap_or(false);
+            if !exists {
+                tx.execute(
+                    "INSERT INTO theater_personas(name,description,created_at,last_used_at) VALUES(?1,?2,?3,?3)",
+                    params![name, desc, now_iso()])
+                    .map_err(db_err)?;
+            }
+        }
+    }
+    // model_profiles 导入：整表替换，备份不含密钥、混入的密钥字段绝不读；
+    // 与本机同名同址同模型的配置保留本机原有密钥（同机导回不丢钥匙，
+    // 沿用旧契约「导入不覆盖本机密钥」），其余密钥为空需用户重填。
+    // 主备标记做不变量修复。
+    let mut imported_model_profiles = 0usize;
+    if let Some(profiles) = backup.get("model_profiles").and_then(|v| v.as_array()) {
+        if !profiles.is_empty() {
+            let local_profiles = load_model_profiles(&tx);
+            let old_profile_ids: Vec<i64> = local_profiles.iter().map(|p| p.id).collect();
+            let mut local_keys: Vec<(String, String, String, String)> = local_profiles
+                .into_iter()
+                .filter(|p| !p.api_key.trim().is_empty())
+                .map(|p| (p.name, p.base_url, p.model, p.api_key))
+                .collect();
+            // 先插入新配置、最后才删旧配置（同事务，失败整份回滚）。
+            for item in profiles {
+                let name = {
+                    let n = v_str(item, "name");
+                    if n.trim().is_empty() {
+                        "未命名配置".to_string()
+                    } else {
+                        n.trim().to_string()
+                    }
+                };
+                let base_raw = v_str(item, "base_url");
+                let base_url = if base_raw.trim().starts_with("http://")
+                    || base_raw.trim().starts_with("https://")
+                {
+                    normalize_base_url(&base_raw)
+                } else {
+                    crate::db::DEFAULT_BASE_URL.to_string()
+                };
+                let created = {
+                    let t = v_str(item, "created_at");
+                    if t.trim().is_empty() { now_iso() } else { t }
+                };
+                let updated = {
+                    let t = v_str(item, "updated_at");
+                    if t.trim().is_empty() { created.clone() } else { t }
+                };
+                let model = normalize_model(&v_str(item, "model"));
+                let preserved_key = local_keys
+                    .iter()
+                    .position(|(n, b, m, _)| *n == name && *b == base_url && *m == model)
+                    .map(|idx| local_keys.remove(idx).3)
+                    .unwrap_or_default();
+                tx.execute(
+                    "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,created_at,updated_at) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![
+                        name,
+                        base_url,
+                        preserved_key,
+                        model,
+                        opt_bool(item, "is_primary").unwrap_or(false) as i64,
+                        opt_bool(item, "is_fallback").unwrap_or(false) as i64,
+                        created,
+                        updated
+                    ],
+                )
+                .map_err(db_err)?;
+                imported_model_profiles += 1;
+            }
+            for old_id in &old_profile_ids {
+                tx.execute(
+                    "DELETE FROM model_profiles WHERE CAST(id AS INTEGER)=?1",
+                    [old_id],
+                )
+                .map_err(db_err)?;
+            }
+            crate::db::migrate_model_profiles(&tx)
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+    }
+    // 提交前可见校验：新角色在事务内必须能被列表读出来；不可见就整份
+    // 回滚（replace 的旧角色还没删，原有数据完好）。
+    let visible_in_tx = imported_ids
+        .iter()
+        .filter(|id| matches!(load_character(&tx, **id), Ok(Some(_))))
+        .count();
+    if visible_in_tx != imported_ids.len() {
+        app_log(
+            db_path,
+            "ERROR",
+            "backup.import",
+            &format!(
+                "mode={mode} 导入后有角色不可见（{visible_in_tx}/{}），已回滚",
+                imported_ids.len()
+            ),
+        );
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "import_invisible",
+            "导入校验没通过，已取消导入，原有数据未改动。请导出运行日志发给开发者。",
+        ));
+    }
+    // replace 最后才删旧角色（新数据已导入并校验可见）。
+    for old_id in &old_character_ids {
+        tx.execute("DELETE FROM characters WHERE CAST(id AS INTEGER)=?1", [old_id])
+            .map_err(db_err)?;
+    }
+    // 头像文件在 commit 前落盘：写失败的那张在事务内清回
+    // avatar_path 并计 skipped，其余照常提交；commit 本身失败则
+    // 把已写文件全部撤掉（挪开的原文件挪回），原有数据完好。
+    let mut written_avatars: Vec<WrittenAvatar> = Vec::new();
+    for pending in pending_avatars {
+        match write_avatar_file(&pending) {
+            Ok(written) => written_avatars.push(written),
+            Err(e) => {
+                skipped.avatar_images += 1;
+                app_log(
+                    db_path,
+                    "ERROR",
+                    "backup.import",
+                    &format!(
+                        "角色 id={} 头像写入失败（{e}），已跳过头像，其余数据照常导入",
+                        pending.character_id
+                    ),
+                );
+                if let Err(db_e) = tx.execute(
+                    "UPDATE characters SET avatar_path='' WHERE id=?1",
+                    [pending.character_id],
+                ) {
+                    rollback_written_avatars(written_avatars);
+                    return Err(db_err(db_e));
+                }
+            }
+        }
+    }
+    match tx.commit() {
+        Ok(()) => {
+            // 提交成功：挪开的旧同名文件这才删。
+            for written in written_avatars {
+                if let Some(backup) = written.preserved {
+                    let _ = std::fs::remove_file(backup);
+                }
+            }
+        }
+        Err(e) => {
+            rollback_written_avatars(written_avatars);
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                &e.to_string(),
+            ));
+        }
+    }
+    // 提交后复查可见性并记日志。
+    let visible = imported_ids
+        .iter()
+        .filter(|id| matches!(load_character(conn, **id), Ok(Some(_))))
+        .count();
+    app_log(
+        db_path,
+        "INFO",
+        "backup.import",
+        &format!(
+            "mode={mode} 导入 {} 位 ids={imported_ids:?} 列表可见 {visible} 位，丢弃无效条目 {} 条",
+            imported_ids.len(),
+            skipped.total()
+        ),
+    );
+    if visible != imported_ids.len() {
+        app_log(db_path, "ERROR", "backup.import", "导入后有角色在列表中不可见");
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "import_invisible",
+            "备份已写入，但有角色没能显示出来，请导出运行日志发给开发者。",
+        ));
+    }
+    Ok((imported_ids, imported_model_profiles, skipped))
+}
+
+/// 分角色导出：单角色全数据包（资料/三维/偏好/记忆/消息/世界书/日记/
+/// 剧场场次/正则/状态字段）。不含 settings/model_profiles，绝不含密钥。
+async fn export_character(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let (character, export_skipped) = export_character_json(&conn, &state.db_path, id)
+        .map_err(|e| {
+            app_log(&state.db_path, "ERROR", "backup.export", &format!("角色 id={id} 单独导出失败"));
+            e
+        })?
+        .ok_or_else(|| not_found("角色不存在。"))?;
+    Ok(ok_json(json!({
+        "app": "tazai",
+        "character_export_version": 1,
+        "exported_at": now_iso(),
+        "export_complete": export_skipped == 0,
+        "export_skipped": export_skipped,
+        "character": character,
+    })))
+}
+
+/// 分角色导入：body 为 {package: <单角色导出包>}，也可直接传包本体，
+/// 或 {character: {...}}；全量备份包里只有一个角色时也可导入。
+/// 始终作为新角色追加（新 id，剧场 session_id 重映射），不覆盖现有角色；
+/// 包里即使混入 settings/model_profiles/api_key 也一律忽略，密钥不入。
+async fn import_character_package(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let package = body
+        .get("package")
+        .cloned()
+        .or_else(|| body.get("backup").cloned())
+        .unwrap_or_else(|| body.clone());
+    if let Some(app) = package.get("app").and_then(|a| a.as_str()) {
+        if app != "tazai" {
+            app_log(&state.db_path, "WARN", "character_package.import", "角色包来源不符，已拒绝");
+            return Err(bad_request("这不是《TA在》的角色包，没法导入。"));
+        }
+    }
+    if let Some(v) = package.get("character_export_version").and_then(|v| v.as_i64()) {
+        if v != 1 {
+            app_log(&state.db_path, "WARN", "character_package.import", "角色包版本不支持，已拒绝");
+            return Err(bad_request("角色包版本不支持，请用当前版本重新导出。"));
+        }
+    }
+    let character = if let Some(ch) = package.get("character").filter(|c| c.is_object()) {
+        ch.clone()
+    } else if let Some(chars) = package.get("characters").and_then(|c| c.as_array()) {
+        if chars.len() != 1 {
+            return Err(bad_request(
+                "这个包里不止一个角色，请用全量备份导入。",
+            ));
+        }
+        chars[0].clone()
+    } else if package.get("name").is_some()
+        || package.get("description").is_some()
+        || package.get("summary").is_some()
+    {
+        package.clone()
+    } else {
+        app_log(&state.db_path, "WARN", "character_package.import", "角色包里没有角色数据，已拒绝");
+        return Err(bad_request("角色包里没有角色数据，文件可能损坏。"));
+    };
+    // 空名不拒绝：导入核心会用「未命名角色」兜底并记日志。
+    // 只把角色数据喂给导入核心：settings/model_profiles/密钥字段不进包、不读。
+    let backup = json!({
+        "app": "tazai",
+        "backup_version": 1,
+        "characters": [character],
+    });
+    let mut conn = state.conn()?;
+    let (imported_ids, _, skipped) =
+        import_backup_value(&mut conn, &backup, "merge", &state.db_path)?;
+    let new_id = imported_ids
+        .first()
+        .copied()
+        .ok_or_else(|| bad_request("角色包里没有可导入的角色。"))?;
+    let c = load_character(&conn, new_id)?.ok_or_else(|| {
+        app_log(
+            &state.db_path,
+            "ERROR",
+            "character_package.import",
+            &format!("角色包导入后角色 id={new_id} 不可见"),
+        );
+        not_found("角色不存在。")
+    })?;
+    let mut detail = character_detail(&c);
+    detail["imported_character_id"] = json!(new_id);
+    detail["skipped"] = json!(skipped.total());
+    detail["skipped_detail"] = skipped.to_json();
+    Ok((StatusCode::CREATED, Json(detail)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_validation_rejects_corrupt_shapes() {
+        let valid = json!({"app":"tazai","backup_version":1,
+            "characters":[{"name":"","messages":[{"kind":"daily","role":"user","content":"在吗","level":"L0"}]}]});
+        assert!(validate_backup_value(&valid, "merge").is_ok());
+        assert!(validate_backup_value(&valid, "replace").is_ok());
+        // replace 空角色：拒绝，免得清空现有数据
+        let empty = json!({"app":"tazai","backup_version":1,"characters":[]});
+        assert!(validate_backup_value(&empty, "replace").is_err());
+        assert!(validate_backup_value(&empty, "merge").is_err());
+        // 角色非对象 / 子集合类型不对 / 条目非对象
+        for bad in [
+            json!({"app":"tazai","backup_version":1,"characters":[123]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","messages":"oops"}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","memories":[42]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":{"x":1}}]}),
+            // level 写错不能默认降回 L0
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","world_entries":[{"content":"设定","level":"L9"}]}]}),
+            // kind 写错不能把剧场消息默认成日常
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","messages":[{"kind":"theatre","content":"开场"}]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲"}],"settings":"oops"}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲"}],"model_profiles":{}}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","relationship_detail":[]}]}),
+            // A 批补齐的校验清单：纪念日/关系事件/多开场白/情绪/身份/
+            // 已删预设幕/世界书深触发/摘要游标，类型坏了整份拒绝。
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","anniversaries":"oops"}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","anniversaries":[{"title":"纪念日","month":{"x":1},"day":1}]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","relationship_events":[42]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","alternate_greetings":"oops"}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","alternate_greetings":[123]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","emotion":[]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","emotion":{"value":"abc"}}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲"}],"theater_personas":{}}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲"}],"theater_personas":[42]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲"}],"settings":{"hidden_preset_scenes":"oops"}}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲"}],"settings":{"hidden_preset_scenes":[1]}}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","world_entries":[{"content":"设定","secondary_keywords":{"x":1}}]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","world_entries":[{"content":"设定","probability":"abc"}]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","world_entries":[{"content":"设定","is_constant":{"x":1}}]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","theater_sessions":[{"title":"幕","summary_upto_id":"abc"}]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","relationship_detail":{"last_extract_msg_id":"abc"}}]}),
+        ] {
+            assert!(validate_backup_value(&bad, "replace").is_err(), "{bad}");
+        }
+        // 条数上限：超限整份拒绝，不静默截断。
+        let many_characters = json!({"app":"tazai","backup_version":1,
+            "characters": (0..=MAX_BACKUP_CHARACTERS).map(|i| json!({"name": format!("角色{i}")})).collect::<Vec<_>>()});
+        assert!(validate_backup_value(&many_characters, "merge").is_err());
+        let many_personas = json!({"app":"tazai","backup_version":1,
+            "characters":[{"name":"甲"}],
+            "theater_personas": (0..=MAX_THEATER_PERSONAS).map(|i| json!({"name": format!("身份{i}")})).collect::<Vec<_>>()});
+        assert!(validate_backup_value(&many_personas, "merge").is_err());
+        // 只导模型配置的 merge（空角色）仍合法
+        let profiles_only = json!({"app":"tazai","backup_version":1,"characters":[],
+            "model_profiles":[{"name":"配置","base_url":"https://example.com","model":"m"}]});
+        assert!(validate_backup_value(&profiles_only, "merge").is_ok());
+    }
+
+    #[test]
+    fn backup_export_tolerates_strict_column_types() {
+        let dir = std::env::temp_dir().join(format!("tazai-api-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute(
+            "INSERT INTO characters(name,created_at) VALUES('阿渔','2026-12-28T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let cid = conn.last_insert_rowid();
+        // 各子表以 BLOB/怪类型存文本，严格 String 读取会整行失败
+        conn.execute_batch(&format!(
+            "INSERT INTO memories(character_id,content,importance,strength,level,last_touched,created_at) \
+             VALUES({cid},CAST('他喜欢茶' AS BLOB),'0.6','0.8','L0','2026-12-28T00:00:00Z','2026-12-28T00:00:00Z');
+             INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+             VALUES({cid},'daily','chat','user',CAST('在吗' AS BLOB),'L0','2026-12-28T00:00:00Z');
+             INSERT INTO world_entries(character_id,keywords,content,level,enabled) \
+             VALUES({cid},CAST('码头' AS BLOB),CAST('码头清晨最热闹。' AS BLOB),'L0','1');
+             INSERT INTO diaries(character_id,content,level,created_at) \
+             VALUES({cid},CAST('今天很开心' AS BLOB),'L0','2026-12-28T00:00:00Z');
+             INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,created_at) \
+             VALUES({cid},CAST('雨天咖啡馆' AS BLOB),'场景','L0','ended','2026-12-28T00:00:00Z');
+             INSERT INTO regex_rules(character_id,name,find_regex,replace_string,placement,enabled,level) \
+             VALUES({cid},CAST('规则' AS BLOB),'a','b','2','1','L0');
+             INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) \
+             VALUES({cid},CAST('心情' AS BLOB),'好','1','L0','0','2026-12-28T00:00:00Z','2026-12-28T00:00:00Z');
+             UPDATE model_profiles SET name=CAST('主配置' AS BLOB);"
+        ))
+        .unwrap();
+        let (exported, export_skipped) =
+            export_character_json(&conn, &db, cid).unwrap().unwrap();
+        assert_eq!(export_skipped, 0);
+        assert_eq!(exported["memories"][0]["content"], "他喜欢茶");
+        assert_eq!(exported["messages"][0]["content"], "在吗");
+        assert_eq!(exported["world_entries"][0]["keywords"], "码头");
+        assert_eq!(exported["world_entries"][0]["enabled"], true);
+        assert_eq!(exported["diaries"][0]["content"], "今天很开心");
+        assert_eq!(exported["theater_sessions"][0]["title"], "雨天咖啡馆");
+        assert_eq!(exported["regex_rules"][0]["name"], "规则");
+        assert_eq!(exported["status_fields"][0]["label"], "心情");
+        assert_eq!(load_model_profiles(&conn)[0].name, "主配置");
+        assert_eq!(load_status_fields(&conn, cid)[0].label, "心情");
+        assert_eq!(load_regex_rules(&conn, cid)[0].name, "规则");
+    }
+
+    #[test]
+    fn messages_pagination_before_id() {
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-api-page-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute(
+            "INSERT INTO characters(name,created_at) VALUES('阿渔','2026-12-28T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let cid = conn.last_insert_rowid();
+        for i in 1..=10 {
+            conn.execute(
+                "INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+                 VALUES(?1,'daily','chat','user',?2,'L0','2026-12-28T00:00:00Z')",
+                params![cid, format!("第{i}条")],
+            )
+            .unwrap();
+        }
+        // 第一窗：最近 4 条，最新在后
+        let page1 = fetch_messages(&conn, cid, Some("daily"), None, 4, None).unwrap();
+        let contents: Vec<&str> = page1
+            .iter()
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(contents, vec!["第7条", "第8条", "第9条", "第10条"]);
+        // 第二窗：以第一窗最旧 id 为游标往前取，不重不漏
+        let cursor = page1[0]["id"].as_i64().unwrap();
+        let page2 =
+            fetch_messages(&conn, cid, Some("daily"), None, 4, Some(cursor)).unwrap();
+        let contents2: Vec<&str> = page2
+            .iter()
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(contents2, vec!["第3条", "第4条", "第5条", "第6条"]);
+        let cursor2 = page2[0]["id"].as_i64().unwrap();
+        let page3 =
+            fetch_messages(&conn, cid, Some("daily"), None, 4, Some(cursor2)).unwrap();
+        assert_eq!(page3.len(), 2);
+        let cursor3 = page3[0]["id"].as_i64().unwrap();
+        let page4 =
+            fetch_messages(&conn, cid, Some("daily"), None, 4, Some(cursor3)).unwrap();
+        assert!(page4.is_empty());
+    }
+
+    #[test]
+    fn hidden_presets_filter_only_preset_category() {
+        let hidden = vec![
+            "rainy_cafe".to_string(),
+            "date_cooking".to_string(),
+            "our_secret_base".to_string(),
+        ];
+        let visible = visible_theater_scenes(&hidden);
+        // 预设幕被删；约会与解锁幕即使误入清单也不受影响
+        assert!(!visible.iter().any(|s| s.id == "rainy_cafe"));
+        assert!(visible.iter().any(|s| s.id == "date_cooking"));
+        assert!(visible.iter().any(|s| s.id == "our_secret_base"));
+        assert_eq!(visible.len(), theater_scenes().len() - 1);
+        // 空清单 = 全部可见
+        assert_eq!(visible_theater_scenes(&[]).len(), theater_scenes().len());
+    }
+
+    #[test]
+    fn theater_batch_persona_status_summary_and_deep_world() {
+        let dir = std::env::temp_dir().join(format!("tazai-theater-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute(
+            "INSERT INTO characters(name,description,created_at) VALUES('阿渔','性格开朗','2026-12-29T00:00:00Z')",
+            [],
+        ).unwrap();
+        let cid = conn.last_insert_rowid();
+        let c = load_character(&conn, cid).unwrap().unwrap();
+        // 默认状态栏：无字段时种五字段，重复调用不重复种
+        ensure_default_status_fields(&conn, &c, Level::L0, "市集");
+        let fields = load_status_fields(&conn, cid);
+        assert_eq!(fields.len(), 5);
+        assert!(fields.iter().any(|f| f.label == "心情" && f.value.contains("明亮")));
+        ensure_default_status_fields(&conn, &c, Level::L0, "市集");
+        assert_eq!(load_status_fields(&conn, cid).len(), 5);
+        // 身份保存与复用
+        let (n1, d1) = resolve_persona(&conn, &json!({"persona_name":"陈主管","persona_desc":"她的部门主管"}));
+        assert_eq!((n1.as_str(), d1.as_str()), ("陈主管", "她的部门主管"));
+        let _ = resolve_persona(&conn, &json!({"persona_name":"陈主管","persona_desc":"她的部门主管"}));
+        assert_eq!(list_personas(&conn).len(), 1);
+        assert_eq!(resolve_persona(&conn, &json!({})), (String::new(), String::new()));
+        // 世界书深触发：常驻恒带、次级需双命中、概率 0 永不带
+        conn.execute_batch(&format!(
+            "INSERT INTO world_entries(character_id,keywords,content,level,enabled,is_constant,probability,depth) VALUES({cid},'','常驻设定','L0',1,1,100,4);
+             INSERT INTO world_entries(character_id,keywords,content,level,enabled,secondary_keywords,probability,depth) VALUES({cid},'雨夜','双命中设定','L0',1,'打雷',100,4);
+             INSERT INTO world_entries(character_id,keywords,content,level,enabled,probability,depth) VALUES({cid},'雨夜','零概率设定','L0',1,0,4);"
+        )).unwrap();
+        let ctx = collect_context(&conn, cid, "雨夜", "雨夜", &|_| true, "我", "阿渔").unwrap();
+        assert!(ctx.world_hits.join(" ").contains("常驻设定"));
+        assert!(!ctx.world_hits.join(" ").contains("双命中设定"));
+        assert!(!ctx.world_hits.join(" ").contains("零概率设定"));
+        let ctx2 = collect_context(&conn, cid, "雨夜打雷", "雨夜打雷", &|_| true, "我", "阿渔").unwrap();
+        assert!(ctx2.world_hits.join(" ").contains("双命中设定"));
+        // 长篇摘要：超过 24 条后早期剧情被压成摘要
+        conn.execute(
+            "INSERT INTO theater_sessions(character_id,title,level,status,created_at) VALUES(?1,'市集','L0','active','2026-12-29T00:00:00Z')",
+            [cid],
+        ).unwrap();
+        let sid = conn.last_insert_rowid();
+        for i in 1..=30 {
+            conn.execute(
+                "INSERT INTO messages(character_id,kind,session_id,role,content,level,created_at) VALUES(?1,'theater',?2,'assistant',?3,'L0','2026-12-29T00:00:00Z')",
+                params![cid, sid, format!("第{i}句台词")],
+            ).unwrap();
+        }
+        let (summary, upto) = refresh_theater_summary(&conn, cid, sid);
+        assert!(summary.contains("第1句台词"));
+        assert!(upto > 0);
+    }
+    #[test]
+    fn weather_context_text_is_background_only() {
+        let text = weather_context_text(&["你所在的泉州今天晴，约18°C。".to_string()]);
+        // 真实数据行保留
+        assert!(text.contains("泉州") && text.contains("18°C"), "{text}");
+        // 不再命令播报城市+温度、不给照抄例句
+        assert!(!text.contains("自然带上具体城市和温度"), "{text}");
+        assert!(!text.contains("不要只笼统说冷或热"), "{text}");
+        // 背景感知：心里有数、聊到出门/穿衣/冷暖才带、主动问才报数字
+        assert!(text.contains("心里有数"), "{text}");
+        assert!(text.contains("出门") && text.contains("穿衣") && text.contains("冷暖"), "{text}");
+        assert!(text.contains("主动问") && text.contains("才") && text.contains("数字"), "{text}");
+        assert!(weather_context_text(&[]).is_empty());
+    }
+
+    #[test]
+    fn greeting_preview_masks_locked_openings() {
+        // 去开关：剧场级开场不再遮蔽，选了即可开演，预览明文。
+        let open = greeting_preview_value(1, "她描述了性交的过程，呻吟出声。", "我", "阿渔", false, false, false);
+        assert_eq!(open["locked"], false);
+        assert!(open["preview"].as_str().unwrap().contains("性交"));
+        assert_eq!(open["index"], 1);
+        // 日常开场不锁，状态段不进预览
+        let daily = greeting_preview_value(0, "【状态】心情：开心
+【现场】她在码头等你。", "我", "阿渔", false, false, true);
+        assert_eq!(daily["locked"], false);
+        assert!(daily["preview"].as_str().unwrap().contains("码头"));
+        assert!(!daily["preview"].as_str().unwrap().contains("心情"));
+    }
+
+    #[test]
+    fn status_fields_relabel_seed_and_merge_filtering() {
+        let dir = std::env::temp_dir().join(format!("tazai-status-level-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute(
+            "INSERT INTO characters(name,description,theater_opening,created_at) \
+             VALUES('阿渔','性格开朗','【状态】性欲 80 | 心情：开心 | 服装：睡裙\n【现场】她来了。','2026-12-29T00:00:00Z')",
+            [],
+        ).unwrap();
+        let cid = conn.last_insert_rowid();
+        // 卡内 L2 字段只在装了剧场级插件时种入（中性等价测试包）。
+        let (manifest, _) = crate::plugins::validate_package(&json!({
+            "format": "tazai-plugin", "format_version": 1,
+            "id": "com.example.theater", "name": "剧场级示例包", "version": "1.0.0",
+            "contents": {"scenes": [{"id": "late_talk", "title": "深夜长谈",
+                "level": "L2", "scene_prompt": "深夜里慢慢聊。"}]}
+        })).unwrap();
+        crate::plugins::install_plugin(&conn, &manifest, &[]).unwrap();
+        let c = load_character(&conn, cid).unwrap().unwrap();
+        // 种入卡字段逐字段定级（在日常幕 L0 种入，剧场级字段不再整批 L0）
+        ensure_default_status_fields(&conn, &c, Level::L0, "市集");
+        let fields = load_status_fields(&conn, cid);
+        let level_of = |label: &str| fields.iter().find(|f| f.label == label).map(|f| f.level);
+        assert_eq!(level_of("性欲"), Some(Level::L2));
+        assert_eq!(level_of("服装"), Some(Level::L1));
+        assert_eq!(level_of("心情"), Some(Level::L0));
+        // 日常注入只带 L0
+        let daily_pairs = enabled_status_pairs(&conn, cid, &|l| l == Level::L0);
+        assert_eq!(daily_pairs.len(), 1);
+        assert_eq!(daily_pairs[0].0, "心情");
+        // 存量错标只升不降：手工把性欲改回 L0、亲密程度 L2 低值字段不降级
+        conn.execute("UPDATE status_fields SET level='L0' WHERE character_id=?1 AND label='性欲'", [cid]).unwrap();
+        conn.execute(
+            "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) \
+             VALUES(?1,'亲密程度','刚开始升温',1,'L2',9,'2026-12-29T00:00:00Z','2026-12-29T00:00:00Z')",
+            [cid],
+        ).unwrap();
+        let fields = load_status_fields(&conn, cid);
+        assert_eq!(fields.iter().find(|f| f.label == "性欲").unwrap().level, Level::L2);
+        assert_eq!(fields.iter().find(|f| f.label == "亲密程度").unwrap().level, Level::L2);
+        // 重标落库（不是只改内存）
+        let stored: String = conn.query_row(
+            "SELECT level FROM status_fields WHERE character_id=?1 AND label='性欲'", [cid], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(stored, "L2");
+        // merge：L0 幕下模型自创剧场级字段不返回，同名已存剧场级字段不显示，
+        // 普通自创字段照常追加
+        let parsed = vec![
+            ("性欲".to_string(), "90".to_string()),
+            ("调教值".to_string(), "20".to_string()),
+            ("亲密值".to_string(), "30".to_string()),
+            ("天气".to_string(), "晴".to_string()),
+        ];
+        let merged = merge_and_apply_status(&conn, cid, &parsed, &|l| l == Level::L0);
+        let labels: Vec<&str> = merged.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, vec!["心情", "天气"], "{merged:?}");
+        // 同名普通字段新值本身剧场级时不应用、不上屏
+        let parsed2 = vec![("心情".to_string(), "满脑子精液".to_string())];
+        let merged2 = merge_and_apply_status(&conn, cid, &parsed2, &|l| l == Level::L0);
+        assert_eq!(merged2[0], ("心情".to_string(), "开心".to_string()));
+        // L2 幕下剧场级字段照常显示与更新
+        let merged3 = merge_and_apply_status(&conn, cid, &parsed, &|_| true);
+        assert!(merged3.iter().any(|(l, v)| l == "性欲" && v == "90"), "{merged3:?}");
+        assert!(merged3.iter().any(|(l, _)| l == "调教值"), "{merged3:?}");
+    }
+
+    // D 批：头像随备份。测试目录按安卓真实布局搭：
+    // root/tazai-data/tazai.db + root/avatars/{id}.png。
+    fn avatar_test_db(name: &str) -> (PathBuf, PathBuf, Connection) {
+        let root = std::env::temp_dir()
+            .join(format!("tazai-avatar-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("tazai-data")).unwrap();
+        std::fs::create_dir_all(root.join("avatars")).unwrap();
+        let db = root.join("tazai-data").join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        (root, db, conn)
+    }
+
+    fn avatar_test_character(conn: &Connection, name: &str, avatar_path: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO characters(name,avatar_path,created_at) \
+             VALUES(?1,?2,'2026-12-29T00:00:00Z')",
+            params![name, avatar_path],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn avatar_backup_roundtrip_to_fresh_root() {
+        let (root, db, conn) = avatar_test_db("roundtrip-src");
+        // 安卓把原图字节写进 {id}.png，内容可能是 JPEG：mime 按魔数认。
+        let jpeg: Vec<u8> = vec![0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let cid = avatar_test_character(&conn, "阿渔", "");
+        let avatar_file = root.join("avatars").join(format!("{cid}.png"));
+        std::fs::write(&avatar_file, &jpeg).unwrap();
+        conn.execute(
+            "UPDATE characters SET avatar_path=?1 WHERE id=?2",
+            params![avatar_file.to_string_lossy(), cid],
+        )
+        .unwrap();
+        let (exported, export_skipped) =
+            export_character_json(&conn, &db, cid).unwrap().unwrap();
+        assert_eq!(export_skipped, 0, "{exported}");
+        assert_eq!(exported["avatar_image"]["mime"], "image/jpeg");
+        assert_eq!(
+            exported["avatar_image"]["data_base64"],
+            "/9j/4AAAAAAAAAAAAAA="
+        );
+        drop(conn);
+        // 原文件删掉、换一个全新 root 导入：头像只能来自备份里的字节，
+        // 落到新 root/avatars/{new_id}.png，avatar_path 指向新文件。
+        std::fs::remove_file(&avatar_file).unwrap();
+        let (root2, db2, mut conn2) = avatar_test_db("roundtrip-dst");
+        let backup = json!({
+            "app": "tazai", "backup_version": 1, "characters": [exported],
+        });
+        let (ids, _, skipped) =
+            import_backup_value(&mut conn2, &backup, "merge", &db2).unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(skipped.total(), 0, "{}", skipped.to_json());
+        assert_eq!(skipped.to_json()["avatar_images"], 0);
+        let new_id = ids[0];
+        let expected_file = root2.join("avatars").join(format!("{new_id}.png"));
+        assert_eq!(std::fs::read(&expected_file).unwrap(), jpeg);
+        let stored_path: String = conn2
+            .query_row(
+                "SELECT avatar_path FROM characters WHERE id=?1",
+                [new_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_path, expected_file.to_string_lossy());
+    }
+
+    #[test]
+    fn avatar_export_oversized_missing_and_invalid_skipped() {
+        let (root, db, conn) = avatar_test_db("export-skip");
+        let mib2 = 2 * 1024 * 1024usize;
+        // 恰好 2MiB：带走。
+        let mut exact = vec![0u8; mib2];
+        exact[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        let exact_file = root.join("avatars").join("exact.png");
+        std::fs::write(&exact_file, &exact).unwrap();
+        let cid = avatar_test_character(&conn, "恰好", &exact_file.to_string_lossy());
+        let (exported, skipped) = export_character_json(&conn, &db, cid).unwrap().unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(exported["avatar_image"]["mime"], "image/png");
+        assert_eq!(
+            exported["avatar_image"]["data_base64"]
+                .as_str()
+                .unwrap()
+                .len(),
+            2_796_204
+        );
+        // 超过 2MiB / 文件不存在 / 不是图片：不带头像字节，计入 skipped，
+        // 角色其余数据照常导出。
+        let mut over = vec![0u8; mib2 + 1];
+        over[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        let over_file = root.join("avatars").join("over.png");
+        std::fs::write(&over_file, &over).unwrap();
+        let text_file = root.join("avatars").join("text.png");
+        std::fs::write(&text_file, b"not an image").unwrap();
+        for (name, path) in [
+            ("超限", over_file.to_string_lossy().into_owned()),
+            (
+                "缺失",
+                root.join("avatars")
+                    .join("gone.png")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            ("非图片", text_file.to_string_lossy().into_owned()),
+        ] {
+            let cid = avatar_test_character(&conn, name, &path);
+            let (exported, skipped) =
+                export_character_json(&conn, &db, cid).unwrap().unwrap();
+            assert_eq!(skipped, 1, "{name} 应计 1 项跳过");
+            assert!(
+                exported.get("avatar_image").is_none(),
+                "{name} 不应带 avatar_image"
+            );
+            assert_eq!(exported["name"], name);
+        }
+        // 没设头像不是跳过。
+        let cid = avatar_test_character(&conn, "无头像", "");
+        let (exported, skipped) = export_character_json(&conn, &db, cid).unwrap().unwrap();
+        assert_eq!(skipped, 0);
+        assert!(exported.get("avatar_image").is_none());
+    }
+
+    #[test]
+    fn avatar_import_invalid_oversized_and_legacy_paths_skipped() {
+        let (root, db, mut conn) = avatar_test_db("import-skip");
+        // 旧备份只有 avatar_path 且文件还在：保留原路径。
+        let legacy_file = root.join("legacy-avatar.png");
+        let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 1, 2, 3, 4];
+        std::fs::write(&legacy_file, &png).unwrap();
+        let legacy_path = legacy_file.to_string_lossy().into_owned();
+        let gone_path = root
+            .join("avatars")
+            .join("gone.png")
+            .to_string_lossy()
+            .into_owned();
+        // 恰好 2MiB 的 JPEG（魔数 + 零字节）合法；再多就超限。
+        let exact_b64 = format!("/9j/{}AAA=", "AAAA".repeat(699_049));
+        let over_b64 = format!("/9j/{}", "AAAA".repeat(699_051));
+        let backup = json!({
+            "app": "tazai", "backup_version": 1,
+            "characters": [
+                {"name": "坏编码", "avatar_image": {"mime": "image/png", "data_base64": "!!!"}},
+                {"name": "非图片", "avatar_image": {"data_base64": "aGVsbG8="}},
+                {"name": "超限", "avatar_image": {"data_base64": over_b64}},
+                {"name": "类型错", "avatar_image": 123},
+                {"name": "数据错", "avatar_image": {"data_base64": 123}},
+                {"name": "旧路径缺失", "avatar_path": gone_path},
+                {"name": "旧路径存在", "avatar_path": legacy_path},
+                {"name": "PNG", "avatar_image": {"mime": "image/png", "data_base64": "iVBORw0KGgoBAgME"}},
+                {"name": "GIF", "avatar_image": {"data_base64": "R0lGODlhAQABAA=="}},
+                {"name": "WebP", "avatar_image": {"data_base64": "UklGRhAAAABXRUJQVlA4IA=="}},
+                {"name": "恰好2MiB", "avatar_image": {"data_base64": exact_b64}},
+            ],
+        });
+        let (ids, _, skipped) =
+            import_backup_value(&mut conn, &backup, "merge", &db).unwrap();
+        assert_eq!(ids.len(), 11);
+        assert_eq!(skipped.to_json()["avatar_images"], 6, "{}", skipped.to_json());
+        assert_eq!(skipped.total(), 6, "{}", skipped.to_json());
+        let stored = |id: i64| -> String {
+            conn.query_row(
+                "SELECT avatar_path FROM characters WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // 无效头像与缺失旧路径：角色照常导入，avatar_path 清空不留假路径。
+        for id in &ids[..6] {
+            assert_eq!(stored(*id), "", "id={id}");
+        }
+        assert_eq!(stored(ids[6]), legacy_path);
+        // 合法头像落盘到 root/avatars/{new_id}.png 且字节原样。
+        assert_eq!(
+            std::fs::read(root.join("avatars").join(format!("{}.png", ids[7]))).unwrap(),
+            png
+        );
+        for id in &ids[7..] {
+            let path = root.join("avatars").join(format!("{id}.png"));
+            assert_eq!(stored(*id), path.to_string_lossy(), "id={id}");
+            assert!(path.is_file(), "id={id}");
+        }
+        assert_eq!(
+            std::fs::metadata(root.join("avatars").join(format!("{}.png", ids[10])))
+                .unwrap()
+                .len(),
+            2 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn avatar_import_write_failure_skips_avatar_only() {
+        let (root, db, mut conn) = avatar_test_db("import-write-fail");
+        // avatars 被一个普通文件占住：落盘必然失败，只跳过头像，
+        // 角色与原有数据照常，avatar_path 不留假路径。
+        std::fs::remove_dir_all(root.join("avatars")).unwrap();
+        std::fs::write(root.join("avatars"), b"occupied").unwrap();
+        let backup = json!({
+            "app": "tazai", "backup_version": 1,
+            "characters": [{
+                "name": "阿渔",
+                "avatar_image": {"mime": "image/png", "data_base64": "iVBORw0KGgoBAgME"},
+                "memories": [{"content": "他喜欢茶", "level": "L0"}],
+            }],
+        });
+        let (ids, _, skipped) =
+            import_backup_value(&mut conn, &backup, "merge", &db).unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(skipped.to_json()["avatar_images"], 1);
+        assert_eq!(skipped.total(), 1);
+        let (name, avatar_path, memories): (String, String, i64) = conn
+            .query_row(
+                "SELECT name,avatar_path,(SELECT COUNT(*) FROM memories WHERE character_id=?1) \
+                 FROM characters WHERE id=?1",
+                [ids[0]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((name.as_str(), avatar_path.as_str(), memories), ("阿渔", "", 1));
+    }
+
+    #[test]
+    fn backup_export_never_contains_model_secrets() {
+        let (root, db, conn) = avatar_test_db("secrets");
+        // 主配置、备用配置、settings 镜像三处都设上不同密钥。
+        conn.execute(
+            "UPDATE model_profiles SET api_key='sk-primary-secret-aaaa'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,created_at,updated_at) \
+             VALUES('备用','https://example.com','sk-fallback-secret-bbbb','m',0,1,'2026-12-29T00:00:00Z','2026-12-29T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        set_setting(&conn, "api_key", "sk-primary-secret-aaaa").unwrap();
+        let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 1, 2, 3, 4];
+        let cid = avatar_test_character(&conn, "阿渔", "");
+        let avatar_file = root.join("avatars").join(format!("{cid}.png"));
+        std::fs::write(&avatar_file, &png).unwrap();
+        conn.execute(
+            "UPDATE characters SET avatar_path=?1 WHERE id=?2",
+            params![avatar_file.to_string_lossy(), cid],
+        )
+        .unwrap();
+        let assert_no_secrets = |text: &str, label: &str| {
+            assert!(!text.contains("api_key"), "{label} 不应出现 api_key 字段");
+            assert!(
+                !text.contains("sk-primary-secret-aaaa"),
+                "{label} 不应含主配置密钥"
+            );
+            assert!(
+                !text.contains("sk-fallback-secret-bbbb"),
+                "{label} 不应含备用配置密钥"
+            );
+        };
+        // 单角色导出全文。
+        let (exported, _) = export_character_json(&conn, &db, cid).unwrap().unwrap();
+        assert_no_secrets(&exported.to_string(), "单角色导出");
+        drop(conn);
+        // 全量备份导出全文（走真实 handler 响应体）。
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let text = rt.block_on(async {
+            let resp = backup_export(State(Arc::new(AppState::new(db.clone()))))
+                .await
+                .unwrap_or_else(|e| e);
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        });
+        assert_no_secrets(&text, "全量备份导出");
+        // 头像字节确实随全量备份走（密钥断言不是靠导出为空蒙混）。
+        assert!(text.contains("avatar_image"), "全量备份应带头像: {text}");
+        assert!(text.contains("iVBORw0KGgoBAgME"));
+    }
+
+}

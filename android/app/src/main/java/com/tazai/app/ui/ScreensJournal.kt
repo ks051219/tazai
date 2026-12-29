@@ -1,0 +1,1272 @@
+package com.tazai.app.ui
+
+import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.tazai.app.data.Api
+import com.tazai.app.data.CharacterDetail
+import com.tazai.app.data.CharacterItem
+import com.tazai.app.data.CharacterPrefs
+import com.tazai.app.data.MemoryGroups
+import com.tazai.app.data.MemoryItem
+import com.tazai.app.data.PROACTIVE_OPTIONS
+import com.tazai.app.data.WorldEntry
+import com.tazai.app.data.addressTermInputValue
+import com.tazai.app.data.chineseErrorText
+import com.tazai.app.data.cleanCharacterSummary
+import com.tazai.app.data.mergeOpenings
+import com.tazai.app.data.openingUpdateFields
+import com.tazai.app.data.pronounForGender
+import com.tazai.app.data.normalizeLevel
+import com.tazai.app.data.friendlyError
+import com.tazai.app.data.levelLabel
+import com.tazai.app.data.proactiveLabel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun JournalScreen(
+    character: CharacterItem,
+    onBack: () -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenWorld: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenRegex: () -> Unit,
+    onOpenDiary: () -> Unit,
+    onOpenStatusFields: () -> Unit,
+    onOpenAnniversaries: () -> Unit,
+    onOpenTheater: () -> Unit,
+    onOpenUnlock: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    var detail by remember { mutableStateOf<CharacterDetail?>(null) }
+    var prefs by remember { mutableStateOf<CharacterPrefs?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var callingProactive by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(character.id) {
+        // 点进手账即已读：更新提示/红点消失；同时后台检查自动日记。
+        launch { runCatching { Api.journalSeen(character.id) } }
+        launch { runCatching { Api.diariesAutoCheck() } }
+        // 0.1.0：后台预加载幕单，点进小剧场秒开。
+        Api.prefetchTheaterScenes(character.id)
+        runCatching { Api.character(character.id) }
+            .onSuccess { detail = it }
+            .onFailure { showMessage(friendlyError(it, "手账加载失败。")) }
+        runCatching { Api.prefs(character.id) }.onSuccess { prefs = it }
+        loading = false
+    }
+
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        item {
+            ScreenHeader("${character.name}的手账", "", onBack)
+            if (loading) {
+                LoadingRow()
+            } else {
+                val d = detail
+                // 0.0.24 手账详情页重设计：大头像 → 三维卡 → 日记摘录 → 九宫格。
+                JournalHead(character, d)
+                if (d != null) JournalGrowthCard(d)
+                JournalDiaryExcerpt(character, onOpenDiary)
+                JournalGrid(
+                    listOf(
+                        JournalGridEntry(
+                            "日记", "${character.pronoun}写下的日子",
+                            showDot = character.journalUpdate.contains("日记"),
+                            onClick = onOpenDiary,
+                        ),
+                        JournalGridEntry("记忆", "记得与淡忘", onClick = onOpenMemory),
+                        JournalGridEntry("解锁", "关系的新事", onClick = onOpenUnlock),
+                        JournalGridEntry("世界书", "${character.pronoun}的设定集", onClick = onOpenWorld),
+                        JournalGridEntry("纪念日", "你们的日子", onClick = onOpenAnniversaries),
+                        JournalGridEntry(
+                            "小剧场",
+                            if ((d?.stage ?: character.stage) >= 2) "一起演一幕" else "再亲近一点解锁",
+                            onClick = onOpenTheater,
+                        ),
+                        JournalGridEntry("状态字段", "剧场状态栏", onClick = onOpenStatusFields),
+                        JournalGridEntry("正则", "只在剧场生效", onClick = onOpenRegex),
+                        JournalGridEntry("角色资料", "名字年龄关系", onClick = onOpenProfile),
+                    ),
+                )
+                Spacer(Modifier.height(6.dp))
+
+                SectionTitle("相处的方式")
+                PaperCard {
+                    val p = prefs
+                    if (p == null) {
+                        Text("正在读取…", color = Palette.Muted)
+                    } else {
+                        Text(
+                            "主动找你的频率",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "现在是：${proactiveLabel(p.proactiveFreq)}",
+                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        ChoiceChips(
+                            PROACTIVE_OPTIONS.map { it.second },
+                            proactiveLabel(p.proactiveFreq),
+                        ) { label ->
+                            val value = PROACTIVE_OPTIONS.first { it.second == label }.first
+                            scope.launch {
+                                runCatching {
+                                    Api.putPrefs(character.id, JSONObject().put("proactive_freq", value))
+                                }.onSuccess { prefs = it }
+                                    .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (callingProactive) return@OutlinedButton
+                                callingProactive = true
+                                scope.launch {
+                                    runCatching { Api.proactive(character.id, force = true) }
+                                        .onSuccess { result ->
+                                            when {
+                                                result.sent -> showMessage(
+                                                    "${character.name}主动找你了，去聊天里看看吧。"
+                                                )
+                                                p.proactiveFreq == "off" ||
+                                                    result.reason.contains("off") ||
+                                                    result.reason.contains("频率") ->
+                                                    showMessage(
+                                                        "先把上面的主动频率改成不是「不要主动找我」，${character.pronoun}才会主动找你。"
+                                                    )
+                                                result.reason.isNotBlank() ->
+                                                    showMessage(chineseErrorText(result.reason, "${character.pronoun}这会儿没想好说什么，稍后再试。"))
+                                                else -> showMessage(
+                                                    "${character.pronoun}这会儿没想好说什么，稍后再试。"
+                                                )
+                                            }
+                                        }
+                                        .onFailure {
+                                            showMessage(
+                                                friendlyError(it, "没能叫动${character.pronoun}，再试一次。")
+                                            )
+                                        }
+                                    callingProactive = false
+                                }
+                            },
+                            enabled = !callingProactive,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) {
+                            Text(
+                                if (callingProactive) "正在叫${character.pronoun}…" else "让${character.pronoun}主动找我"
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+                Button(
+                    onClick = onOpenChat,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                ) { Text("去和${character.name}说话") }
+                Spacer(Modifier.height(32.dp))
+            }
+        }
+    }
+}
+
+
+/** 纪念日独立页面（0.0.18）：增删管理都在这里。 */
+@Composable
+fun AnniversaryScreen(
+    character: CharacterItem,
+    onBack: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        item {
+            ScreenHeader("纪念日", "和" + character.name + "一起记着", onBack)
+            AnniversaryCard(character, showMessage)
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+}
+
+/**
+ * 纪念日（0.0.17）：相识天数自动算；可记几个每年同一天的日子，
+ * 到了那天她聊天时会自然提一句。不做照片墙、不进设置页。
+ */
+@Composable
+private fun AnniversaryCard(character: CharacterItem, showMessage: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var info by remember(character.id) {
+        mutableStateOf<com.tazai.app.data.AnniversaryInfo?>(null)
+    }
+    var title by remember(character.id) { mutableStateOf("") }
+    var month by remember(character.id) { mutableStateOf("") }
+    var day by remember(character.id) { mutableStateOf("") }
+    var busy by remember(character.id) { mutableStateOf(false) }
+
+    fun reload() {
+        scope.launch {
+            runCatching { Api.anniversaries(character.id) }
+                .onSuccess { info = it }
+                .onFailure { showMessage(friendlyError(it, "纪念日加载失败。")) }
+        }
+    }
+    LaunchedEffect(character.id) { reload() }
+
+    PaperCard {
+        val days = info?.daysTogether ?: character.daysTogether
+        Text(
+            if (days != null) "相识第 $days 天" else "你们的故事正在开始",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "记下对你们特别的日子，到了那天，${character.pronoun}会自然地提一句。",
+            style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+        )
+        info?.anniversaries?.forEach { a ->
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        a.title + if (a.isToday) " · 就是今天" else "",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (a.isToday) Palette.Accent else Palette.Ink,
+                    )
+                    Text(
+                        "每年 ${a.dateLabel}",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (busy) return@TextButton
+                        busy = true
+                        scope.launch {
+                            runCatching { Api.deleteAnniversary(a.id) }
+                                .onSuccess { showMessage("这个日子删掉了。"); reload() }
+                                .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                            busy = false
+                        }
+                    },
+                    enabled = !busy,
+                ) { Text("删除", color = Palette.Danger) }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        LabeledField("日子名字", title, { title = it }, "比如：第一次见面")
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f)) {
+                LabeledField(
+                    "月", month, { month = it.filter { ch -> ch.isDigit() }.take(2) },
+                    "1-12", keyboardType = KeyboardType.Number,
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                LabeledField(
+                    "日", day, { day = it.filter { ch -> ch.isDigit() }.take(2) },
+                    "1-31", keyboardType = KeyboardType.Number,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = {
+                if (busy) return@OutlinedButton
+                val m = month.toIntOrNull()
+                val d = day.toIntOrNull()
+                if (title.isBlank() || m == null || d == null) {
+                    showMessage("名字、月、日都填一下。")
+                    return@OutlinedButton
+                }
+                busy = true
+                scope.launch {
+                    runCatching { Api.createAnniversary(character.id, title.trim(), m, d) }
+                        .onSuccess {
+                            title = ""; month = ""; day = ""
+                            showMessage("记下了，到了那天${character.pronoun}会记得。")
+                            reload()
+                        }
+                        .onFailure { showMessage(friendlyError(it, "没记上，检查一下日期。")) }
+                    busy = false
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) { Text(if (busy) "正在记…" else "记下这个日子") }
+    }
+}
+
+@Composable
+fun MemoryScreen(
+    character: CharacterItem,
+    onBack: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    var groups by remember { mutableStateOf<MemoryGroups?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var editing by remember { mutableStateOf<MemoryItem?>(null) }
+    var deleting by remember { mutableStateOf<MemoryItem?>(null) }
+    val scope = rememberCoroutineScope()
+
+    suspend fun reload() {
+        runCatching { Api.memories(character.id) }
+            .onSuccess { groups = it }
+            .onFailure { showMessage(friendlyError(it, "记忆加载失败。")) }
+        loading = false
+    }
+    LaunchedEffect(character.id) { reload() }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            ScreenHeader(
+                "${character.name}的记忆",
+                "分四层放着：小事会慢慢淡，重要的事记得牢。点一条可以改或删。",
+                onBack,
+            )
+            if (loading) LoadingRow()
+        }
+        val g = groups
+        if (!loading && g != null) {
+            if (g.isEmpty) {
+                item {
+                    EmptyState(
+                        "还没记住什么",
+                        "多聊聊，重要的事会被记下来，写进这里。",
+                    )
+                }
+            } else {
+                // 四层都显示，空层留一句说明，不崩也不藏。
+                memorySection(
+                    "快忘",
+                    "刚发生的小事，还没定下来，过几天可能就散了。",
+                    g.quick, onEdit = { editing = it },
+                )
+                memorySection(
+                    "长期",
+                    "重要的事，记得牢，不容易忘。",
+                    g.longTerm, onEdit = { editing = it },
+                )
+                memorySection(
+                    "淡忘",
+                    "正在慢慢变淡，再提起可能会重新记牢。",
+                    g.fading, onEdit = { editing = it },
+                )
+                memorySection(
+                    "归档",
+                    "已经淡出日常，不再主动想起，但还留在这里。",
+                    g.archived, onEdit = { editing = it },
+                )
+            }
+        }
+        item { Spacer(Modifier.height(32.dp)) }
+    }
+
+    editing?.let { item ->
+        MemoryEditDialog(
+            item = item,
+            onDismiss = { editing = null },
+            onDelete = { deleting = item; editing = null },
+            onSave = { content, importance ->
+                scope.launch {
+                    runCatching { Api.updateMemory(item.id, content, importance) }
+                        .onSuccess {
+                            editing = null
+                            showMessage("记好了，之后按这条来。")
+                            reload()
+                        }
+                        .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                }
+            },
+        )
+    }
+    deleting?.let { item ->
+        ConfirmDialog(
+            title = "让${character.pronoun}忘掉这条？",
+            text = "「${item.content}」删掉后${character.pronoun}就不再记得这件事，也不会在聊天里提起。不能恢复。",
+            confirmLabel = "忘掉它",
+            danger = true,
+            onDismiss = { deleting = null },
+            onConfirm = {
+                scope.launch {
+                    runCatching { Api.deleteMemory(item.id) }
+                        .onSuccess {
+                            deleting = null
+                            showMessage("已经忘掉了。")
+                            reload()
+                        }
+                        .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                }
+            },
+        )
+    }
+}
+
+fun importanceLabel(importance: Float): String = when {
+    importance >= 0.85f -> "很重要"
+    importance >= 0.6f -> "重要"
+    importance >= 0.35f -> "一般"
+    else -> "小事"
+}
+
+/** 记忆纠正弹窗（0.1.0）：改内容 + 重要程度四档。 */
+@Composable
+private fun MemoryEditDialog(
+    item: MemoryItem,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+    onSave: (String, Float) -> Unit,
+) {
+    var content by remember(item.id) { mutableStateOf(item.content) }
+    var importance by remember(item.id) { mutableStateOf(item.importance) }
+    ThemedDialog(
+        title = "改这条记忆",
+        onDismiss = onDismiss,
+        content = {
+            Column {
+                LabeledField("内容", content, { content = it }, singleLine = false, minLines = 2)
+                Spacer(Modifier.height(10.dp))
+                Text("重要程度", style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(6.dp))
+                ChoiceChips(
+                    listOf("小事", "一般", "重要", "很重要"),
+                    importanceLabel(importance),
+                ) { label ->
+                    importance = when (label) {
+                        "小事" -> 0.2f
+                        "一般" -> 0.5f
+                        "重要" -> 0.75f
+                        else -> 0.95f
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = onDelete) {
+                    Text("让TA忘掉这条", color = Palette.Danger)
+                }
+            }
+        },
+        buttons = {
+            DialogButtons(
+                confirmLabel = "保存",
+                onDismiss = onDismiss,
+                onConfirm = { onSave(content.trim(), importance) },
+                confirmEnabled = content.isNotBlank(),
+            )
+        },
+    )
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.memorySection(
+    title: String,
+    description: String,
+    items: List<MemoryItem>,
+    onEdit: (MemoryItem) -> Unit,
+) {
+    item {
+        Column {
+            SectionTitle(title)
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            )
+        }
+    }
+    if (items.isEmpty()) {
+        item {
+            Text(
+                "这一层还空着。",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+    } else {
+        items(items, key = { it.id }) { item ->
+            PaperCard(onClick = { onEdit(item) }) {
+                Text(item.content, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "重要程度 ${importanceLabel(item.importance)} · 点按可改/删",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun WorldBookScreen(
+    character: CharacterItem,
+    onBack: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    var entries by remember { mutableStateOf<List<WorldEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var editing by remember { mutableStateOf<WorldEntry?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<WorldEntry?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    var updatingLevelId by remember { mutableStateOf<Long?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    suspend fun reload() {
+        runCatching { Api.worldEntries(character.id) }
+            .onSuccess { entries = it }
+            .onFailure { showMessage(friendlyError(it, "世界书加载失败。")) }
+        loading = false
+    }
+    val bookPicker = rememberSafeFilePicker(showMessage) { uri ->
+        if (importing) return@rememberSafeFilePicker
+        importing = true
+        scope.launch {
+            runCatching {
+                val text = readUriTextBounded(
+                    context, uri,
+                    tooLargeMessage = "这个文件太大了（超过 20MB），不像一本世界书。请重新选一个。",
+                )
+                val book = withContext(Dispatchers.IO) {
+                    runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
+                        .getOrElse {
+                            throw IllegalArgumentException(
+                                "这个文件不是完整的世界书 JSON，请确认是酒馆世界书文件。"
+                            )
+                        }
+                }
+                Api.importWorldBook(character.id, book)
+            }.onSuccess { (imported, skipped) ->
+                showMessage(
+                    "导入了 $imported 条世界书" +
+                        if (skipped > 0) "，跳过 $skipped 条重复的。分级默认日常可见，可逐条改。" else "。分级默认日常可见，可逐条改。"
+                )
+                reload()
+            }.onFailure {
+                showMessage(friendlyError(it, "世界书导入失败，请确认是酒馆世界书 JSON 文件。"))
+            }
+            importing = false
+        }
+    }
+
+    LaunchedEffect(character.id) { reload() }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            ScreenHeader(
+                "${character.name}的世界书",
+                "聊到关键词时，这段设定会自然带进来",
+                onBack,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = { creating = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                ) { Text("＋ 加一条") }
+                OutlinedButton(
+                    onClick = {
+                        if (!importing) bookPicker()
+                    },
+                    enabled = !importing,
+                ) { Text(if (importing) "导入中…" else "导入酒馆世界书") }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (loading) LoadingRow()
+            else if (entries.isEmpty()) {
+                EmptyState(
+                    "还没有世界书条目",
+                    "比如关键词「雨夜」，写怕打雷、会躲进被子。聊到雨夜，画面就有了。",
+                )
+            }
+        }
+        items(entries, key = { it.id }) { entry ->
+            PaperCard(onClick = { editing = entry }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            entry.keywords.ifBlank { "（无关键词）" },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            entry.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Palette.Muted, maxLines = 3,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "分寸 · ${levelLabel(entry.level)}" +
+                                if (entry.enabled) "" else " · 已停用",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Palette.Accent,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        // 分级直接在列表里改：日常 / 暧昧 / 只在剧场，点了立刻保存。
+                        ChoiceChips(
+                            listOf("日常", "暧昧", "只在剧场"),
+                            levelLabel(entry.level),
+                            enabled = updatingLevelId == null,
+                        ) { label ->
+                            val level = when (label) {
+                                "暧昧" -> "L1"
+                                "只在剧场" -> "L2"
+                                else -> "L0"
+                            }
+                            if (level == normalizeLevel(entry.level)) {
+                                return@ChoiceChips
+                            }
+                            updatingLevelId = entry.id
+                            val previous = entries
+                            entries = entries.map {
+                                if (it.id == entry.id) it.copy(level = level) else it
+                            }
+                            scope.launch {
+                                runCatching {
+                                    Api.updateWorldEntry(
+                                        entry.id,
+                                        JSONObject()
+                                            .put("keywords", entry.keywords)
+                                            .put("content", entry.content)
+                                            .put("level", level)
+                                            .put("enabled", entry.enabled),
+                                    )
+                                }.onSuccess { updated ->
+                                    entries = entries.map {
+                                        if (it.id == updated.id) updated else it
+                                    }
+                                    showMessage("这条世界书改成「$label」了。")
+                                }.onFailure {
+                                    entries = previous
+                                    showMessage(friendlyError(it, "分寸没改成，再试一次。"))
+                                }
+                                updatingLevelId = null
+                            }
+                        }
+                        if (updatingLevelId == entry.id) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "正在保存分寸…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Palette.Muted,
+                            )
+                        }
+                    }
+                    TextButton(onClick = { deleting = entry }) {
+                        Text("删除", color = Palette.Danger)
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(32.dp)) }
+    }
+
+    if (creating || editing != null) {
+        WorldEntryEditor(
+            initial = editing,
+            onDismiss = { creating = false; editing = null },
+            onSave = { keywords, content, level, enabled, secondary, isConstant, probability, depth ->
+                scope.launch {
+                    val fields = JSONObject()
+                        .put("keywords", keywords)
+                        .put("content", content)
+                        .put("level", level)
+                        .put("enabled", enabled)
+                        .put("secondary_keywords", secondary)
+                        .put("is_constant", isConstant)
+                        .put("probability", probability)
+                        .put("depth", depth)
+                    runCatching {
+                        if (editing != null) Api.updateWorldEntry(editing!!.id, fields)
+                        else Api.createWorldEntry(character.id, fields)
+                    }.onSuccess {
+                        creating = false; editing = null; reload()
+                    }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                }
+            },
+        )
+    }
+
+    deleting?.let { entry ->
+        ConfirmDialog(
+            title = "删掉这条世界书？",
+            text = "「${entry.keywords}」这条设定会被删除，之后就不会再被想起。",
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { deleting = null },
+            onConfirm = {
+                scope.launch {
+                    runCatching { Api.deleteWorldEntry(entry.id) }
+                        .onSuccess { deleting = null; reload() }
+                        .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WorldEntryEditor(
+    initial: WorldEntry?,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, Boolean, String, Boolean, Double, Int) -> Unit,
+) {
+    var keywords by remember { mutableStateOf(initial?.keywords ?: "") }
+    var content by remember { mutableStateOf(initial?.content ?: "") }
+    var level by remember { mutableStateOf(normalizeLevel(initial?.level)) }
+    var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
+    var secondary by remember { mutableStateOf(initial?.secondaryKeywords ?: "") }
+    var isConstant by remember { mutableStateOf(initial?.isConstant ?: false) }
+    var probability by remember { mutableStateOf((initial?.probability ?: 100.0).toInt().toString()) }
+    var depth by remember { mutableStateOf((initial?.depth ?: 4).toString()) }
+    // 高级选项默认折叠（界面优化批）；已有非默认高级值时展开，免得看不见。
+    var showAdvanced by remember {
+        mutableStateOf(
+            initial != null && (initial.secondaryKeywords.isNotBlank() ||
+                initial.probability != 100.0 || initial.depth != 4)
+        )
+    }
+
+    ThemedDialog(
+        title = if (initial == null) "加一条世界书" else "编辑世界书",
+        onDismiss = onDismiss,
+        content = {
+            // 限高内部滚动，取消/保存固定在底部不随内容滚（界面优化批）。
+            Column(
+                Modifier.heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                LabeledField("关键词（逗号分隔）", keywords, { keywords = it }, "比如：雨夜,打雷")
+                LabeledField(
+                    "设定描述", content, { content = it },
+                    "比如：怕打雷，会躲进被子只露眼睛",
+                    singleLine = false, minLines = 3,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("分寸", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+                Spacer(Modifier.height(8.dp))
+                ChoiceChips(listOf("日常", "暧昧", "只在剧场"), levelLabel(level)) { label ->
+                    level = when (label) {
+                        "暧昧" -> "L1"
+                        "只在剧场" -> "L2"
+                        else -> "L0"
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                // 说明只显示选中档一行。
+                Text(
+                    when (level) {
+                        "L1" -> "暧昧 · 跟随你们的关系"
+                        "L2" -> "只在剧场 · 日常聊天永远不会带进来"
+                        else -> "日常 · 随处可见"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                Spacer(Modifier.height(10.dp))
+                // 常驻与启用并排一行。
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "常驻",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(checked = isConstant, onCheckedChange = { isConstant = it })
+                    }
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "启用",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(checked = enabled, onCheckedChange = { enabled = it })
+                    }
+                }
+                Text(
+                    "常驻不用关键词，每轮都带上。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { showAdvanced = !showAdvanced }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "高级选项",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(if (showAdvanced) "收起" else "展开", color = Palette.Accent)
+                }
+                if (showAdvanced) {
+                    LabeledField(
+                        "次级关键词（选填，逗号分隔）", secondary,
+                        { secondary = it }, "主关键词和它都出现才触发",
+                    )
+                    // 触发概率与深度并排一行。
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        LabeledField(
+                            "触发概率 %", probability,
+                            { probability = it.filter { c -> c.isDigit() } }, "100",
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f),
+                        )
+                        LabeledField(
+                            "深度（0=不限）", depth,
+                            { depth = it.filter { c -> c.isDigit() } }, "4",
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        "深度只看最近几条消息里有没有关键词。",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
+            }
+        },
+        buttons = {
+            DialogButtons(
+                confirmLabel = "保存",
+                onDismiss = onDismiss,
+                onConfirm = {
+                    onSave(
+                        keywords.trim(), content.trim(), level, enabled, secondary.trim(),
+                        isConstant,
+                        (probability.toDoubleOrNull() ?: 100.0).coerceIn(0.0, 100.0),
+                        (depth.toIntOrNull() ?: 4).coerceIn(0, 50),
+                    )
+                },
+                confirmEnabled = content.isNotBlank(),
+            )
+        },
+    )
+}
+
+@Composable
+fun ProfileScreen(
+    character: CharacterItem,
+    onBack: () -> Unit,
+    onDeleted: () -> Unit,
+    onSaved: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var detail by remember { mutableStateOf<CharacterDetail?>(null) }
+    var name by remember { mutableStateOf("") }
+    var age by remember { mutableStateOf("") }
+    var summary by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var relationship by remember { mutableStateOf("陌生人") }
+    var gender by remember { mutableStateOf(character.gender) }
+    var avatarPath by remember { mutableStateOf("") }
+    var city by remember { mutableStateOf("") }
+    var useSystemPrompt by remember { mutableStateOf(false) }
+    var usePostHistory by remember { mutableStateOf(false) }
+    var theaterPrompt by remember { mutableStateOf("") }
+    var metDate by remember { mutableStateOf("") }
+    // 0.1.4：手动称呼输入（自动称呼时为空）与开场白统一列表。
+    var addressTermInput by remember { mutableStateOf("") }
+    var addressTerms by remember { mutableStateOf(List(5) { "" }) }
+    var openings by remember { mutableStateOf<List<String>>(emptyList()) }
+    var openingsSaving by remember { mutableStateOf(false) }
+    var editingPrompt by remember { mutableStateOf<String?>(null) }
+    var showDescription by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(character.id) {
+        runCatching { Api.character(character.id) }
+            .onSuccess { d ->
+                detail = d
+                name = d.name
+                age = d.age?.toString() ?: ""
+                summary = d.summary
+                description = d.description
+                relationship = d.relationship
+                gender = d.gender
+                avatarPath = d.avatarPath
+                city = d.city
+                useSystemPrompt = d.useCardSystemPrompt
+                usePostHistory = d.useCardPostHistory
+                theaterPrompt = d.theaterPrompt
+                metDate = if (d.metDateSet) d.metDate else ""
+                // 自动称呼不回填输入框，只作占位提示，防误置手动标记。
+                addressTermInput = addressTermInputValue(d)
+                addressTerms = d.addressTermsByStage
+                openings = mergeOpenings(d.theaterOpening, d.alternateGreetings)
+            }
+            .onFailure { showMessage(friendlyError(it, "资料加载失败。")) }
+    }
+
+    var pickingAvatar by remember { mutableStateOf(false) }
+    val avatarPicker = rememberSafeFilePicker(showMessage, IMAGE_PICKER_MIME_TYPES) { uri ->
+        if (pickingAvatar) return@rememberSafeFilePicker
+        pickingAvatar = true
+        scope.launch {
+            runCatching {
+                val bytes = readUriBytesBounded(
+                    context, uri,
+                    tooLargeMessage = "这张图太大了（超过 20MB），换一张小一点的。",
+                )
+                withContext(Dispatchers.IO) {
+                    // 只探尺寸不整图解码：选错文件（非图片）在这里拦下。
+                    val bounds = android.graphics.BitmapFactory.Options().apply {
+                        inJustDecodeBounds = true
+                    }
+                    android.graphics.BitmapFactory.decodeByteArray(
+                        bytes, 0, bytes.size, bounds
+                    )
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                        throw IllegalArgumentException("这个文件不是图片，请选一张图片做头像。")
+                    }
+                    val file = File(avatarDir(context.filesDir), "${character.id}.png")
+                    file.writeBytes(bytes)
+                    file.absolutePath
+                }
+            }.onSuccess { avatarPath = it; showMessage("头像换好了，保存后生效。") }
+                .onFailure { showMessage(friendlyError(it, "头像读取失败。")) }
+            pickingAvatar = false
+        }
+    }
+
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        item {
+            ScreenHeader("角色资料", "", onBack)
+            if (detail == null) {
+                LoadingRow()
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(name.ifBlank { character.name }, avatarPath, size = 72)
+                    Spacer(Modifier.width(16.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (!pickingAvatar) {
+avatarPicker()
+                            }
+                        },
+                        enabled = !pickingAvatar,
+                    ) {
+                        Text(if (pickingAvatar) "读取中…" else "换头像")
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LabeledField("名字", name, { name = it })
+                AgeGenderRow(
+                    ageLabel = "年龄",
+                    age = age,
+                    onAgeChange = { age = it },
+                    gender = gender,
+                    onGenderChange = { gender = it },
+                )
+                LabeledField("一句话简介", summary, { summary = it })
+                LabeledField("${character.pronoun}所在的城市（可选）", city, { city = it },
+                    "比如：杭州。填了${character.pronoun}会知道那边的天气")
+                LabeledField(
+                    "相识日期（可选）", metDate, { metDate = it },
+                    if (detail?.daysTogether != null) {
+                        "现在显示相识第 ${detail?.daysTogether} 天。恋人等关系可填你们相识那天（如 2025-06-01），清空按建档日算"
+                    } else {
+                        "比如：2025-06-01。恋人等关系可填你们相识那天；不填按建档日算"
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
+                RelationshipPicker(relationship) { relationship = it }
+                AddressTermsByStageField(
+                    pronoun = pronounForGender(gender),
+                    values = addressTerms,
+                    autoValues = detail?.addressTermsAuto ?: List(5) { "你" },
+                    currentStage = detail?.stage ?: character.stage,
+                    onChange = { addressTerms = it },
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    Modifier.fillMaxWidth().clickable { showDescription = !showDescription }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("长设定", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f))
+                    Text(if (showDescription) "收起" else "展开", color = Palette.Accent)
+                }
+                if (showDescription) {
+                    LabeledField(
+                        "完整设定", description, { description = it },
+                        singleLine = false, minLines = 6,
+                    )
+                } else {
+                    Text(
+                        cleanCharacterSummary("", description).take(60)
+                            .ifBlank { "还没有长设定。" },
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
+                }
+                val d = detail
+                if (d != null && (d.cardSystemPromptLen > 0 || d.cardPostHistoryLen > 0 ||
+                        d.cardSystemPromptOriginal.isNotBlank() || d.cardPostHistoryOriginal.isNotBlank())) {
+                    Spacer(Modifier.height(14.dp))
+                    Text("角色卡指令", style = MaterialTheme.typography.titleMedium)
+                    if (d.cardSystemPromptLen > 0 || d.cardSystemPromptOriginal.isNotBlank()) {
+                        SwitchRow(
+                            title = "启用卡内系统提示词",
+                            hint = "导入时带进来的指令（${d.cardSystemPrompt.length} 字），关掉就不带。点下面可看全文、改、恢复原版。",
+                            checked = useSystemPrompt,
+                        ) { useSystemPrompt = it }
+                        TextButton(onClick = { editingPrompt = "system" }) {
+                            Text("查看/编辑系统提示词原文")
+                        }
+                    }
+                    if (d.cardPostHistoryLen > 0 || d.cardPostHistoryOriginal.isNotBlank()) {
+                        SwitchRow(
+                            title = "启用卡内历史后指令",
+                            hint = "每轮对话最后追加（${d.cardPostHistory.length} 字），影响力很强。点下面可看全文、改、恢复原版。",
+                            checked = usePostHistory,
+                        ) { usePostHistory = it }
+                        TextButton(onClick = { editingPrompt = "post" }) {
+                            Text("查看/编辑历史后指令原文")
+                        }
+                    }
+                }
+                TheaterPromptField(
+                    value = theaterPrompt,
+                    sourceLabel = theaterPromptSourceLabel(
+                        theaterPrompt, detail?.cardPostHistoryOriginal ?: "",
+                    ),
+                    onChange = { theaterPrompt = it },
+                )
+                OpeningsSection(
+                    openings = openings,
+                    saving = openingsSaving,
+                    onSave = { newOpenings, done ->
+                        if (openingsSaving) {
+                            done(false)
+                        } else {
+                            openingsSaving = true
+                            scope.launch {
+                                runCatching {
+                                    Api.updateCharacter(
+                                        character.id, openingUpdateFields(newOpenings),
+                                    )
+                                }.onSuccess { updated ->
+                                    // 以后端返回为准（删主开场后备选顶上的结果也在里面）；
+                                    // 不动称呼输入框，用户未保存的手动称呼不被冲掉。
+                                    detail = updated
+                                    openings = mergeOpenings(
+                                        updated.theaterOpening, updated.alternateGreetings,
+                                    )
+                                    showMessage("开场白保存好了。")
+                                    done(true)
+                                }.onFailure {
+                                    showMessage(friendlyError(it, "开场白保存失败。"))
+                                    done(false)
+                                }
+                                openingsSaving = false
+                            }
+                        }
+                    },
+                )
+                Spacer(Modifier.height(22.dp))
+                Button(
+                    onClick = {
+                        if (name.isBlank()) { showMessage("名字不能为空。"); return@Button }
+                        if (relationship.isBlank()) {
+                            showMessage("选一下你们的关系，或者填一个自定义关系。")
+                            return@Button
+                        }
+                        saving = true
+                        val fields = JSONObject()
+                            .put("name", name.trim())
+                            .put("summary", summary.trim())
+                            .put("description", description.trim())
+                            .put("relationship", relationship.trim())
+                            .put("gender", gender)
+                            .put("avatar_path", avatarPath)
+                            .put("city", city.trim())
+                            .put("use_card_system_prompt", useSystemPrompt)
+                            .put("use_card_post_history", usePostHistory)
+                            .put("met_date", metDate.trim())
+                            .put("theater_prompt", theaterPrompt)
+                            .put(
+                                "address_terms_by_stage",
+                                org.json.JSONArray(addressTerms.map { it.trim() }),
+                            )
+                        age.toIntOrNull()?.let { fields.put("age", it) }
+                        scope.launch {
+                            runCatching { Api.updateCharacter(character.id, fields) }
+                                .onSuccess { showMessage("保存好了。"); onSaved() }
+                                .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                            saving = false
+                        }
+                    },
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                ) { Text("保存") }
+                Spacer(Modifier.height(26.dp))
+                Spacer(Modifier.height(18.dp))
+                TextButton(onClick = { confirmDelete = true }) {
+                    Text("删除角色", color = Palette.Danger)
+                }
+                Spacer(Modifier.height(32.dp))
+            }
+        }
+    }
+
+    val editing = editingPrompt
+    val d0 = detail
+    if (editing != null && d0 != null) {
+        CardPromptEditor(
+            title = if (editing == "system") "卡内系统提示词" else "卡内历史后指令",
+            initial = if (editing == "system") d0.cardSystemPrompt else d0.cardPostHistory,
+            original = if (editing == "system") {
+                d0.cardSystemPromptOriginal
+            } else {
+                d0.cardPostHistoryOriginal
+            },
+            onDismiss = { editingPrompt = null },
+            onSave = { text ->
+                scope.launch {
+                    val field = if (editing == "system") {
+                        "card_system_prompt"
+                    } else {
+                        "card_post_history"
+                    }
+                    runCatching {
+                        Api.updateCharacter(character.id, JSONObject().put(field, text))
+                    }.onSuccess {
+                        detail = it
+                        editingPrompt = null
+                        showMessage("改好了，之后对话用你改的版本。")
+                    }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                }
+            },
+        )
+    }
+
+    if (confirmDelete) {
+        ConfirmDialog(
+            title = "让${character.name}离开？",
+            text = "${character.name}的聊天、记忆、世界书都会一起删除，不能恢复。",
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                scope.launch {
+                    runCatching { Api.deleteCharacter(character.id) }
+                        .onSuccess { confirmDelete = false; onDeleted() }
+                        .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                }
+            },
+        )
+    }
+}
+
+
+/** 卡内指令查看/编辑（0.1.1）：看全文、改、恢复卡内原版。 */
+@Composable
+private fun CardPromptEditor(
+    title: String,
+    initial: String,
+    original: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var text by remember(initial) { mutableStateOf(initial) }
+    ThemedDialog(
+        title = title,
+        onDismiss = onDismiss,
+        content = {
+            Column {
+                Text(
+                    if (text == original) "这是卡内原版。可以直接改，改完保存后对话用你的版本。"
+                    else "已改过（与卡内原版不同）。可以继续改，或恢复原版。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth().height(260.dp),
+                    minLines = 8,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    colors = themedFieldColors(),
+                )
+                if (original.isNotBlank() && text != original) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { text = original }) {
+                        Text("恢复卡内原版")
+                    }
+                }
+            }
+        },
+        buttons = {
+            DialogButtons(
+                confirmLabel = "保存",
+                onDismiss = onDismiss,
+                onConfirm = { onSave(text) },
+            )
+        },
+    )
+}

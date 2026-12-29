@@ -1,0 +1,744 @@
+package com.tazai.app.ui
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.unit.dp
+import com.tazai.app.data.Api
+import com.tazai.app.data.ApiException
+import com.tazai.app.data.CharacterItem
+import com.tazai.app.data.ChatMessage
+import com.tazai.app.data.friendlyError
+import com.tazai.app.data.parseMessageTimeMillis
+import com.tazai.app.data.stripAsteriskMarkers
+import com.tazai.app.data.timeSeparatorLabel
+import kotlinx.coroutines.launch
+
+private const val PAGE_SIZE = 60
+
+/** 聊天行：时间分隔或一条消息（倒序布局渲染，key 稳定防整表重组）。 */
+private data class ChatRow(val key: String, val timeLabel: String?, val msg: ChatMessage?)
+
+private val EMOJIS = listOf("😊", "🥺", "😳", "❤️", "🌙", "☕", "🍰", "🐱")
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ChatScreen(
+    character: CharacterItem,
+    onBack: () -> Unit,
+    onOpenJournal: () -> Unit,
+    onOpenTheater: () -> Unit,
+    onNeedModelSettings: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    val messages = remember { mutableStateListOf<ChatMessage>() }
+    var loading by remember { mutableStateOf(true) }
+    // 分页（0.0.19）：先取最近一窗，上滑再往前取，不一次全量渲染。
+    var hasMore by remember { mutableStateOf(false) }
+    var loadingOlder by remember { mutableStateOf(false) }
+    var input by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var emojiOpen by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
+    // 上一句没发出去时的原文和气泡 id：输入保留、可以一键重试且不重复气泡。
+    var failedText by remember { mutableStateOf<String?>(null) }
+    var failedBubbleId by remember { mutableStateOf<Long?>(null) }
+    var failedQuoteId by remember { mutableStateOf<Long?>(null) }
+    // 0.0.20 长按菜单与引用回复。
+    var quoteTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var menuTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var deleteTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var regenerating by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+
+    suspend fun loadMessages() {
+        loading = true
+        loadFailed = false
+        runCatching { Api.messages(character.id, limit = PAGE_SIZE) }
+            .onSuccess { loaded ->
+                messages.clear()
+                // 开场白只进小剧场：日常永远不渲染 msg_type=opening，
+                // 旧数据里已落库的开场白同样隐藏，不再显示场景引子卡。
+                messages.addAll(loaded.filter { it.msgType != "opening" })
+                hasMore = loaded.size >= PAGE_SIZE
+            }
+            .onFailure {
+                loadFailed = true
+                showMessage(friendlyError(it, "消息加载失败。"))
+            }
+        loading = false
+    }
+
+    // 上滑到顶附近时取更早一页，拼到最前面；游标是最旧一条的 id。
+    suspend fun loadOlder() {
+        if (loadingOlder || !hasMore) return
+        val cursor = messages.firstOrNull { it.id > 0 }?.id ?: return
+        loadingOlder = true
+        runCatching { Api.messages(character.id, limit = PAGE_SIZE, beforeId = cursor) }
+            .onSuccess { older ->
+                val fresh = older.filter { it.msgType != "opening" }
+                messages.addAll(0, fresh)
+                hasMore = older.size >= PAGE_SIZE
+            }
+            .onFailure { showMessage(friendlyError(it, "更早的消息没加载出来，再上滑试试。")) }
+        loadingOlder = false
+    }
+
+    LaunchedEffect(character.id) {
+        loadMessages()
+        // 进对话也检查自动日记（后端保证每天最多一篇、失败不重试），静默后台跑。
+        launch { runCatching { Api.diariesAutoCheck() } }
+        // 0.1.0：后台预加载幕单，点进小剧场秒开。
+        Api.prefetchTheaterScenes(character.id)
+    }
+    // 倒序布局下 index 越大越靠上（越旧）：滑到接近最旧处就预取上一页。
+    LaunchedEffect(listState, hasMore, loadingOlder) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= info.totalItemsCount - 5 && info.totalItemsCount > 0
+        }.collect { nearTop ->
+            if (nearTop) loadOlder()
+        }
+    }
+    // 只有底部来了新消息（自己发的/她回的）才滚到底；
+    // 进屏靠倒序布局直接停在最新消息，绝不动画滚过整段历史。
+    val lastMessageId = messages.lastOrNull()?.id
+    var firstBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(lastMessageId, sending) {
+        if (firstBottom) {
+            firstBottom = false
+            return@LaunchedEffect
+        }
+        runCatching { listState.animateScrollToItem(0) }
+    }
+
+    fun send(retry: Boolean = false) {
+        val text = if (retry) failedText?.trim().orEmpty() else input.trim()
+        if (text.isEmpty() || sending) return
+        // 重试或手动重发同一句时，先撤掉上次失败的气泡，避免重复两条。
+        if (failedText == text) {
+            failedBubbleId?.let { id -> messages.removeAll { it.id == id } }
+            failedText = null
+            failedBubbleId = null
+        }
+        emojiOpen = false
+        // 0.1.1：点发送立即清空输入框、消息立即上屏；失败再回填。
+        if (!retry) input = ""
+        val bubbleId = -System.nanoTime()
+        val quote = if (retry) {
+            messages.firstOrNull { it.id == failedQuoteId } ?: quoteTarget
+        } else {
+            quoteTarget
+        }
+        quoteTarget = null
+        messages.add(
+            ChatMessage(
+                id = bubbleId, kind = "daily", role = "user",
+                content = text, level = "L0", createdAt = java.time.Instant.now().toString(),
+                quoteContent = quote?.content.orEmpty(),
+                quoteRole = quote?.role.orEmpty(),
+            )
+        )
+        sending = true
+        scope.launch {
+            runCatching { Api.chat(character.id, text, quote?.id?.takeIf { it > 0 }) }
+                .onSuccess { result ->
+                    val reply = result.reply
+                    if (reply.isBlank()) {
+                        // 空回复按失败处理：不加空气泡，输入保留可重试。
+                        failedText = text
+                        failedBubbleId = bubbleId
+                        failedQuoteId = quote?.id
+                        if (input.isBlank()) input = text
+                        showMessage("${character.name}这次没说出话来。你的话还留着，再试一次。")
+                    } else {
+                        // 用后端真实 id 回填气泡，长按菜单才能操作刚发的消息。
+                        val idx = messages.indexOfFirst { it.id == bubbleId }
+                        if (idx >= 0 && result.userMessageId > 0) {
+                            messages[idx] = messages[idx].copy(id = result.userMessageId)
+                        }
+                        quoteTarget = null
+                        failedQuoteId = null
+                        messages.add(
+                            ChatMessage(
+                                id = if (result.replyMessageId > 0) {
+                                    result.replyMessageId
+                                } else {
+                                    -System.nanoTime()
+                                },
+                                kind = "daily", role = "assistant",
+                                content = reply, level = "L0", createdAt = java.time.Instant.now().toString(),
+                            )
+                        )
+                        // 成功才清空，而且只清刚发出去的那句；
+                        // 发送期间新打的字保留不动。
+                        if (input.trim() == text) input = ""
+                    }
+                }
+                .onFailure { e ->
+                    failedText = text
+                    failedBubbleId = bubbleId
+                    failedQuoteId = quote?.id
+                    // 失败不清空输入：原文留着，点重试或直接再发都可以。
+                    if (input.isBlank()) input = text
+                    if (e is ApiException && e.code == "no_api_key") {
+                        showMessage("还没填模型密钥，先去「我」里填一下。你的话还留着。")
+                        onNeedModelSettings()
+                    } else {
+                        showMessage(friendlyError(e, "${character.name}没回上，再试一次。"))
+                    }
+                }
+            sending = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize().imePadding()) {
+        // 0.0.22：顶栏/气泡行/底部输入区拆为独立 Composable，
+        // ChatScreen 原 177 寄存器，防同类 VerifyError 风险。
+        ChatHeader(
+            character = character,
+            menuOpen = menuOpen,
+            onMenuOpenChange = { menuOpen = it },
+            onBack = onBack,
+            // 0.1.0：闪退根因是寄存器越界（0.0.22 已拆分治根），
+            // 菜单 180ms 人为延迟去掉，点完立刻导航。
+            onOpenJournal = { onOpenJournal() },
+            onOpenTheater = { onOpenTheater() },
+        )
+
+        Box(Modifier.weight(1f)) {
+            // 沉浸底：角色名字的柔光圆
+            Box(
+                Modifier.align(Alignment.TopCenter).padding(top = 40.dp)
+                    .size(240.dp).clip(CircleShape)
+                    .background(Palette.AccentSoft.copy(alpha = 0.45f))
+            )
+            if (loading) {
+                LoadingRow("正在翻你们的聊天…")
+            } else if (loadFailed && messages.isEmpty()) {
+                Column(
+                    Modifier.fillMaxSize().padding(32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        "聊天没能打开。",
+                        style = MaterialTheme.typography.bodyLarge, color = Palette.Muted,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedButton(onClick = { scope.launch { loadMessages() } }) {
+                        Text("重新加载")
+                    }
+                }
+            } else if (messages.isEmpty()) {
+                Column(
+                    Modifier.fillMaxSize().padding(32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Avatar(character.name, character.avatarPath, size = 72)
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "和${character.name}的第一句话，从你开始。",
+                        style = MaterialTheme.typography.bodyLarge, color = Palette.Muted,
+                    )
+                }
+            } else {
+                // 行构建：时间分隔按相邻消息判断，分页拼接后整表重算，
+                // 边界处不重复不丢失。只在消息集合变化时重算。
+                // B批：derivedStateOf 只在 messages 本身变化时重算行，
+                // 打字触发的重组不再每键全量 fold 哈希；重新生成原地换
+                // content 也会触发重算，不再显示旧气泡（0.0.21 根因）。
+                val rows by remember {
+                    derivedStateOf {
+                    val now = System.currentTimeMillis()
+                    val out = mutableListOf<ChatRow>()
+                    var prevMillis: Long? = null
+                    for (msg in messages) {
+                        val millis = parseMessageTimeMillis(msg.createdAt)
+                        val label = timeSeparatorLabel(prevMillis, millis, now)
+                        if (label != null) {
+                            out.add(ChatRow("time-" + msg.id, label, null))
+                        }
+                        out.add(ChatRow("msg-" + msg.id, null, msg))
+                        if (millis != null) prevMillis = millis
+                    }
+                    out.asReversed()
+                    }
+                }
+                LazyColumn(
+                    state = listState,
+                    // 倒序布局：进屏直接停在最新消息，不动画滚过历史（0.0.19）。
+                    reverseLayout = true,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item(key = "bottom-spacer") { Spacer(Modifier.height(6.dp)) }
+                    if (sending) {
+                        item(key = "sending") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Avatar(character.name, character.avatarPath, size = 34)
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(18.dp))
+                                        .background(Palette.Card)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Text("${character.name}正在想…", color = Palette.Muted,
+                                        style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
+                    itemsIndexed(rows, key = { _, row -> row.key }) { _, row ->
+                        ChatRowItem(
+                            character = character,
+                            row = row,
+                            onLongClick = { menuTarget = it },
+                        )
+                    }
+                    if (loadingOlder || hasMore) {
+                        item(key = "older-hint") {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (loadingOlder) "正在翻更早的聊天…" else "上滑看更早的聊天",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Palette.Muted,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        ChatBottomBar(
+            character = character,
+            emojiOpen = emojiOpen,
+            input = input,
+            onInputChange = { input = it },
+            onToggleEmoji = { emojiOpen = !emojiOpen },
+            onAppendEmoji = { input += it },
+            failedText = failedText,
+            sending = sending,
+            onRetry = { send(retry = true) },
+            quoteTarget = quoteTarget,
+            onClearQuote = { quoteTarget = null },
+            onSend = { send() },
+        )
+    }
+
+
+    // 长按消息菜单（0.0.20）：引用 / 让TA记住这句 / 重新生成 / 删除 / 复制。
+    menuTarget?.let { target ->
+        val isAssistant = target.role == "assistant"
+        val items = buildList {
+            add(ThemedMenuItem("↩", "引用") {
+                menuTarget = null
+                quoteTarget = target
+            })
+            add(ThemedMenuItem("📌", "让${character.pronoun}记住这句") {
+                menuTarget = null
+                if (target.id <= 0) {
+                    showMessage("这条还没存好，稍后再试。")
+                } else {
+                    scope.launch {
+                        runCatching { Api.rememberMessage(character.id, target.id) }
+                            .onSuccess { showMessage("记住了，这句不会淡忘。") }
+                            .onFailure { showMessage(friendlyError(it, "没能记住，再试一次。")) }
+                    }
+                }
+            })
+            if (isAssistant) {
+                add(ThemedMenuItem("↻", if (regenerating) "重新生成中…" else "重新生成") {
+                    if (regenerating) return@ThemedMenuItem
+                    menuTarget = null
+                    if (target.id <= 0) {
+                        showMessage("这条还没存好，稍后再试。")
+                    } else {
+                        regenerating = true
+                        scope.launch {
+                            runCatching { Api.regenerateMessage(character.id, target.id) }
+                                .onSuccess { newReply ->
+                                    val idx = messages.indexOfFirst { it.id == target.id }
+                                    when {
+                                        idx >= 0 && newReply.isNotBlank() -> {
+                                            messages[idx] =
+                                                messages[idx].copy(content = newReply)
+                                            showMessage("换了一句。")
+                                        }
+                                        // 没真换上就不报喜，原文保留。
+                                        else -> showMessage("重新生成没成功，原来的还在。")
+                                    }
+                                }
+                                .onFailure {
+                                    showMessage(friendlyError(it, "重新生成没成功，原来的还在。"))
+                                }
+                            regenerating = false
+                        }
+                    }
+                })
+            }
+            add(ThemedMenuItem("🗑", "删除") {
+                menuTarget = null
+                deleteTarget = target
+            })
+            add(ThemedMenuItem("⧉", "复制") {
+                menuTarget = null
+                clipboard.setText(AnnotatedString(target.content))
+                showMessage("已复制。")
+            })
+        }
+        ChatLongPressMenu(items = items, onDismiss = { menuTarget = null })
+    }
+
+    deleteTarget?.let { target ->
+        ConfirmDialog(
+            title = "删除这条消息？",
+            text = "删掉后聊天记录里就看不到了。",
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget = null
+                if (target.id <= 0) {
+                    messages.removeAll { it.id == target.id }
+                } else {
+                    scope.launch {
+                        runCatching { Api.deleteMessage(character.id, target.id) }
+                            .onSuccess { messages.removeAll { it.id == target.id } }
+                            .onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
+                    }
+                }
+            },
+        )
+    }
+}
+
+/** 聊天顶栏（0.0.22 从 ChatScreen 拆出，纯 UI）。 */
+@Composable
+private fun ChatHeader(
+    character: CharacterItem,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    onOpenJournal: () -> Unit,
+    onOpenTheater: () -> Unit,
+) {
+    // 顶部（0.0.20 设计稿 B）：名字与状态行居中、取消头像，
+    // 左侧只留返回、右侧「···」进手账/剧场。只改布局不改配色。
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Text(
+            "‹", style = MaterialTheme.typography.headlineMedium, color = Palette.Accent,
+            modifier = Modifier.align(Alignment.CenterStart)
+                .clickable { onBack() }.padding(end = 10.dp),
+        )
+        Column(
+            Modifier.align(Alignment.Center).padding(horizontal = 44.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                character.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                listOfNotNull(
+                    character.statusLine.ifBlank { character.relationship }
+                        .takeIf { it.isNotBlank() },
+                    character.routineStatus.takeIf { it.isNotBlank() },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(Modifier.align(Alignment.CenterEnd)) {
+            Text(
+                "···", style = MaterialTheme.typography.titleLarge, color = Palette.Muted,
+                modifier = Modifier.clickable { onMenuOpenChange(true) }.padding(6.dp),
+            )
+            ThemedMenu(
+                expanded = menuOpen,
+                onDismiss = { onMenuOpenChange(false) },
+                items = listOf(
+                    // 0.0.21：先关菜单、等弹窗退出动画走完再导航。
+                    // 同一帧关菜单+切页会让弹窗锚点随聊天页一起被
+                    // 销毁，荣耀机上点「进入小剧场」直接闪退。
+                    ThemedMenuItem("📖", "${character.name}的手账") {
+                        onMenuOpenChange(false)
+                        onOpenJournal()
+                    },
+                    ThemedMenuItem("🎭", "进入小剧场") {
+                        onMenuOpenChange(false)
+                        onOpenTheater()
+                    },
+                ),
+            )
+        }
+    }
+}
+
+/** 聊天单行：时间分隔或一条气泡（0.0.22 从 ChatScreen 拆出）。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatRowItem(
+    character: CharacterItem,
+    row: ChatRow,
+    onLongClick: (ChatMessage) -> Unit,
+) {
+    val msg = row.msg
+    if (msg == null) {
+        // 微信式时间分隔：居中小字，看清上次聊到几点、这次几点开始。
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(
+                row.timeLabel.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.Muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Palette.Card.copy(alpha = 0.7f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
+    } else {
+        val mine = msg.role == "user"
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.Top,
+        ) {
+            if (!mine) {
+                Avatar(character.name, character.avatarPath, size = 34)
+                Spacer(Modifier.width(8.dp))
+            }
+            Box(
+                Modifier.widthIn(max = 290.dp)
+                    .clip(
+                        RoundedCornerShape(
+                            topStart = 18.dp, topEnd = 18.dp,
+                            bottomStart = if (mine) 18.dp else 4.dp,
+                            bottomEnd = if (mine) 4.dp else 18.dp,
+                        )
+                    )
+                    .background(if (mine) Palette.OwnBubble else Palette.Card)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = { onLongClick(msg) },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Column {
+                    if (msg.quoteContent.isNotBlank()) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(10.dp))
+                                .background(Palette.AccentSoft.copy(alpha = 0.65f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                (if (msg.quoteRole == "assistant") {
+                                    character.name
+                                } else {
+                                    "我"
+                                }) + "：" + msg.quoteContent,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Palette.Muted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    // 星号兜底（B批）：TA 的消息剥残留标记，你自己打的原样保留。
+                    Text(
+                        if (mine) msg.content else stripAsteriskMarkers(msg.content),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 聊天底部：表情/重试/引用条/输入框（0.0.22 从 ChatScreen 拆出）。 */
+@Composable
+private fun ChatBottomBar(
+    character: CharacterItem,
+    emojiOpen: Boolean,
+    input: String,
+    onInputChange: (String) -> Unit,
+    onToggleEmoji: () -> Unit,
+    onAppendEmoji: (String) -> Unit,
+    failedText: String?,
+    sending: Boolean,
+    onRetry: () -> Unit,
+    quoteTarget: ChatMessage?,
+    onClearQuote: () -> Unit,
+    onSend: () -> Unit,
+) {
+    if (emojiOpen) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            EMOJIS.forEach { e ->
+                Text(
+                    e, style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.clickable { onAppendEmoji(e) },
+                )
+            }
+        }
+    }
+
+    if (failedText != null && !sending) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "上一句没发出去，输入还留着。",
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = { onRetry() }) { Text("重试发送") }
+        }
+    }
+
+    quoteTarget?.let { quote ->
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Palette.AccentSoft)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "引用" + (if (quote.role == "assistant") character.name else "我") +
+                    "：「" + quote.content + "」",
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "✕", color = Palette.Muted,
+                modifier = Modifier.clickable { onClearQuote() }.padding(start = 8.dp),
+            )
+        }
+    }
+
+    Row(
+        Modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "☺", style = MaterialTheme.typography.titleLarge, color = Palette.Muted,
+            modifier = Modifier.clickable { onToggleEmoji() }.padding(6.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        OutlinedTextField(
+            value = input,
+            onValueChange = { onInputChange(it) },
+            modifier = Modifier.weight(1f),
+            placeholder = { Text("和${character.name}说点什么…", color = Palette.Muted) },
+            shape = RoundedCornerShape(22.dp),
+            maxLines = 4,
+            colors = themedFieldColors(),
+        )
+        Spacer(Modifier.width(10.dp))
+        Button(
+            onClick = { onSend() },
+            enabled = input.isNotBlank() && !sending,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Palette.WeChatGreen,
+                contentColor = Color.White,
+            ),
+            shape = RoundedCornerShape(22.dp),
+        ) { Text("发送") }
+    }
+}
+
+/** 长按菜单弹窗（0.0.22 从 ChatScreen 拆出）。 */
+@Composable
+private fun ChatLongPressMenu(items: List<ThemedMenuItem>, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = Palette.Card),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(vertical = 6.dp)) {
+                items.forEachIndexed { index, item ->
+                    if (index > 0) HorizontalDivider(color = Palette.Line)
+                    Row(
+                        Modifier.fillMaxWidth().clickable { item.onClick() }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(item.icon, style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            item.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (item.label == "删除") Palette.Danger else Palette.Ink,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

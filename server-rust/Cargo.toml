@@ -1,0 +1,21 @@
+[package]
+name = "tazai-server"
+version = "0.1.2"
+edition = "2021"
+description = "《TA在》本地后端：axum + SQLite，JNI 内嵌于 Android 单 APK"
+
+[lib]
+name = "tazai_server"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+axum = { version = "0.7.9", features = ["macros"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+jni = "0.21"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+regex = "1"

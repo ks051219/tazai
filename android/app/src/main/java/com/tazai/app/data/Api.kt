@@ -1,0 +1,979 @@
+package com.tazai.app.data
+
+import com.tazai.app.core.LocalServer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class ApiException(val code: String, message: String) : Exception(message)
+
+/**
+ * 备份导入结果：带回的角色数 + 导入时跳过的无效数据条数。
+ * skippedCount 来自后端导入响应的 skipped；旧后端没这个字段时为 0，
+ * 界面只在 >0 时明示，不把「没计数」误报成「不完整」。
+ */
+data class BackupImportResult(
+    val importedCharacters: Int,
+    val skippedCount: Int,
+)
+
+/**
+ * 容错读后端跳过计数：导出响应 export_skipped、导入响应 skipped
+ * （兼容旧预留名 skipped_count）；缺失、类型不对、负数都按 0。
+ */
+fun backupSkippedCount(obj: JSONObject): Int = maxOf(
+    obj.optInt("export_skipped", 0),
+    obj.optInt("skipped", 0),
+    obj.optInt("skipped_count", 0),
+).coerceAtLeast(0)
+
+/** 后端 export_complete=false 表示导出不完整；字段缺失（旧后端）按完整处理，不误报。 */
+fun backupMarkedIncomplete(obj: JSONObject): Boolean =
+    (obj.has("export_complete") && !obj.optBoolean("export_complete", true)) ||
+        (obj.has("complete") && !obj.optBoolean("complete", true))
+
+fun parseBackupImportResult(obj: JSONObject): BackupImportResult = BackupImportResult(
+    importedCharacters = obj.optInt("imported_characters"),
+    skippedCount = backupSkippedCount(obj),
+)
+
+/**
+ * 把失败翻成一句中文人话。模型/网络失败时给可重试的提示，
+ * 后端已给中文 message 时原样用；空消息落回 fallback。
+ */
+fun friendlyError(e: Throwable, fallback: String): String {
+    if (e is ApiException) {
+        when (e.code) {
+            "no_api_key" -> return "还没填模型密钥，先去「我」里填一下。"
+            "timeout", "model_timeout" -> return "等太久了，模型没回上。你的话还留着，再试一次。"
+            "network" -> return "连不上本地服务。你的话还留着，稍后再试一次。"
+            "theater_level_locked" -> return chineseErrorText(
+                e.message, "这一幕的分寸当前不可用。",
+            )
+        }
+    }
+    if (e is ApiException && (e.code == "db_error" || e.code.startsWith("http_"))) {
+        val detail = e.message?.trim().orEmpty().take(160)
+        return if (detail.isBlank()) fallback else "$fallback 详情：${e.code} $detail"
+    }
+    // The coroutine scope left the composition 等英文异常统一翻成中文。
+    val base = chineseErrorText(e.message, fallback)
+    val detail = e.message?.trim().orEmpty()
+    return if (base == fallback && detail.isNotBlank() && detail != fallback) {
+        "$fallback 详情：${e.javaClass.simpleName} ${detail.take(160)}"
+    } else base
+}
+
+/**
+ * 日志脱敏：写日志前、显示/导出日志前都过一遍。
+ * 后端报错详情里可能夹带密钥、令牌、密码或带参数的地址，
+ * 这些绝不能进运行日志，更不能随导出的 tazai-log.txt 流出去。
+ * 只抹凭据形状的值，事件、计数、角色 id 等排查信息原样保留。
+ */
+fun sanitizeLogText(text: String): String {
+    var out = text
+    // Authorization: Bearer xxx / 裸 Bearer xxx
+    out = out.replace(
+        Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+"""),
+        "Bearer ***",
+    )
+    // "api_key":"xxx"、api_key=xxx、token: xxx、password=xxx 等键值对
+    // （含 URL 查询参数 ?token=xxx，值到 & 或空白为止）。
+    out = out.replace(
+        Regex(
+            """(?i)("?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|""" +
+                """password|passwd|secret|authorization|cookie|pin)"?\s*[:=]\s*)""" +
+                """("[^"]*"|'[^']*'|[^\s,;&}\]]+)"""
+        ),
+    ) { m -> m.groupValues[1] + "***" }
+    // 常见密钥形状：sk-…、GitHub token、AWS access key、JWT。
+    out = out.replace(Regex("""\bsk-[A-Za-z0-9_\-]{8,}"""), "sk-***")
+    out = out.replace(
+        Regex("""\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}"""), "***",
+    )
+    out = out.replace(Regex("""\bgithub_pat_[A-Za-z0-9_]{8,}"""), "***")
+    out = out.replace(Regex("""\bAKIA[A-Z0-9]{12,}"""), "***")
+    out = out.replace(
+        Regex("""\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}"""),
+        "***",
+    )
+    // 长十六进制串多半是摘要/密钥（时间戳、id 不会这么长），一并抹掉。
+    out = out.replace(Regex("""\b[0-9a-fA-F]{32,}\b"""), "***")
+    return out
+}
+
+/**
+ * 开场白全量写请求组装（0.1.4）：统一列表第一条作 theater_opening、
+ * 其余作 alternate_greetings 字符串数组，一次 PUT 全量覆盖。
+ * 删光时两边都空（主开场空串 + 空数组），后端据此清掉全部开场。
+ */
+fun openingUpdateFields(openings: List<String>): JSONObject {
+    val split = splitOpenings(openings)
+    return JSONObject()
+        .put("theater_opening", split.theaterOpening)
+        .put("alternate_greetings", JSONArray(split.alternateGreetings))
+}
+
+/** 本地 Rust 服务客户端；端口由 LocalServer 按包名选择并在占用时自动顺延。 */
+object Api {
+    private val base: String get() = "http://127.0.0.1:${LocalServer.port}"
+
+    /** 本地时间字符串，后端靠它感知时段（"yyyy-MM-dd HH:mm"）。 */
+    private fun localTimeNow(): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date())
+
+    private suspend fun request(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        timeoutMs: Int = 15_000,
+    ): String = withContext(Dispatchers.IO) {
+        val conn = (URL(base + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 5_000
+            readTimeout = timeoutMs
+            setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+        try {
+            if (body != null) {
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val status = conn.responseCode
+            val text = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
+            if (status !in 200..299) {
+                val err = runCatching { JSONObject(text).optJSONObject("error") }.getOrNull()
+                throw ApiException(
+                    err?.optString("code").orEmpty().ifBlank { "http_$status" },
+                    err?.optString("message").orEmpty().ifBlank { "请求失败（$status）" },
+                )
+            }
+            text
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: CancellationException) {
+            // 协程取消不是失败，绝不能吞掉改成网络错误。
+            throw e
+        } catch (e: SocketTimeoutException) {
+            throw ApiException("timeout", "等太久了，模型没回上。再试一次。")
+        } catch (e: ConnectException) {
+            throw ApiException("network", "连不上本地服务，请稍后再试。")
+        } catch (e: Exception) {
+            throw ApiException("network", "连不上本地服务，请稍后再试。")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun waitHealthy(retries: Int = 40): Boolean {
+        repeat(retries) {
+            val ok = runCatching {
+                JSONObject(request("GET", "/health", timeoutMs = 2_000)).optBoolean("ok")
+            }.getOrDefault(false)
+            if (ok) return true
+            delay(250)
+        }
+        return false
+    }
+
+    /**
+     * 上次已记过的「过滤异常项」签名。切 tab/回前台都会刷新列表，
+     * 同一批异常项不反复刷日志；异常构成一变（或恢复正常后再出现）
+     * 就重新记，绝不静默吞掉。
+     */
+    @Volatile
+    private var lastCharacterFilterSignature: String? = null
+
+    suspend fun characters(): List<CharacterItem> {
+        val text = request("GET", "/characters")
+        val arr = runCatching { JSONArray(text) }.getOrElse {
+            JSONObject(text).optJSONArray("characters") ?: JSONArray()
+        }
+        // 逐项容错：一项坏不拖死全表；id<=0/重复过滤防列表 key 崩溃。
+        // 被过滤的每一类都计数记日志（只记 id 和数量，不记名字等内容），
+        // 免得角色「凭空消失」时无从排查。
+        val seen = mutableSetOf<Long>()
+        val result = mutableListOf<CharacterItem>()
+        val invalidIds = mutableListOf<Long>()
+        val duplicateIds = mutableListOf<Long>()
+        var unparsable = 0
+        var firstParseError: String? = null
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i)
+            val item = obj?.let {
+                runCatching { parseCharacterItem(it) }
+                    .onFailure { e ->
+                        if (firstParseError == null) {
+                            firstParseError =
+                                e.javaClass.simpleName + ": " + (e.message ?: "").take(120)
+                        }
+                    }
+                    .getOrNull()
+            }
+            when {
+                item == null -> unparsable++
+                item.id <= 0 -> invalidIds.add(item.id)
+                !seen.add(item.id) -> duplicateIds.add(item.id)
+                else -> result.add(item)
+            }
+        }
+        if (invalidIds.isEmpty() && duplicateIds.isEmpty() && unparsable == 0) {
+            lastCharacterFilterSignature = null
+        } else {
+            val signature =
+                "invalid=$invalidIds duplicate=$duplicateIds unparsable=$unparsable"
+            if (signature != lastCharacterFilterSignature) {
+                lastCharacterFilterSignature = signature
+                logEventAsync(
+                    "characters_filtered",
+                    "角色列表过滤了异常项：" +
+                        "id≤0 共 ${invalidIds.size} 项（ids=${invalidIds.take(10)}），" +
+                        "重复 id 共 ${duplicateIds.size} 项（ids=${duplicateIds.take(10)}），" +
+                        "解析失败共 $unparsable 项" +
+                        (firstParseError?.let { "（首个错误：$it）" } ?: "") +
+                        "；实际返回 ${result.size} 位。",
+                )
+            }
+        }
+        return result
+    }
+
+    suspend fun character(id: Long): CharacterDetail =
+        parseCharacterDetail(JSONObject(request("GET", "/characters/$id")))
+
+    suspend fun createCharacter(
+        name: String, age: Int?, summary: String, description: String, relationship: String,
+        gender: String = "女",
+        metDate: String = "",
+    ): CharacterDetail {
+        val body = JSONObject()
+            .put("name", name)
+            .put("met_date", metDate)
+            .put("summary", summary)
+            .put("description", description)
+            .put("relationship", relationship)
+            .put("gender", gender)
+        if (age != null) body.put("age", age)
+        return parseCharacterDetail(JSONObject(request("POST", "/characters", body)))
+    }
+
+    /** 导入确认页预览（0.1.0）：只解析不落库，取消不写数据。 */
+    suspend fun importPreview(card: JSONObject): ImportPreview =
+        parseImportPreview(
+            JSONObject(request("POST", "/characters/import/preview",
+                JSONObject().put("card", card)))
+        )
+
+    suspend fun importCharacter(
+        card: JSONObject, age: Int?, relationship: String, gender: String = "女",
+        useCardSystemPrompt: Boolean = false, phiPlacement: String = "theater_prompt",
+        metDate: String = "",
+    ): CharacterDetail {
+        val body = JSONObject().put("card", card).put("relationship", relationship)
+            .put("met_date", metDate)
+            .put("gender", gender)
+            .put("use_card_system_prompt", useCardSystemPrompt)
+            .put("phi_placement", phiPlacement)
+        if (age != null) body.put("age", age)
+        return parseCharacterDetail(JSONObject(request("POST", "/characters/import", body)))
+    }
+
+    /**
+     * 更新角色资料：fields 原样透传给后端（PUT /characters/{id}）。
+     * 0.1.4 起资料页会带 address_term（非空=手动称呼，空串=清空恢复自动）、
+     * theater_opening + alternate_greetings（开场白全量写，见 openingUpdateFields）。
+     */
+    suspend fun updateCharacter(id: Long, fields: JSONObject): CharacterDetail =
+        parseCharacterDetail(JSONObject(request("PUT", "/characters/$id", fields)))
+
+    suspend fun deleteCharacter(id: Long) {
+        request("DELETE", "/characters/$id")
+    }
+
+    /**
+     * 取一窗消息（最新在后）。beforeId 为分页游标：只取更早的消息。
+     * 解析在 IO 线程做，不占主线程（0.0.19 流畅度）。
+     */
+    suspend fun messages(
+        id: Long,
+        kind: String = "daily",
+        limit: Int = 60,
+        beforeId: Long? = null,
+    ): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val cursor = if (beforeId != null && beforeId > 0) "&before_id=$beforeId" else ""
+        val arr = JSONArray(
+            request("GET", "/characters/$id/messages?kind=$kind&limit=$limit$cursor")
+        )
+        // optJSONObject+mapNotNull：单个非对象元素只跳过它自己，不拖死整表。
+        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseMessage) }
+    }
+
+    /** 聊天可能等模型，放宽超时。带本地时间，后端据此感知时段。 */
+    suspend fun chat(id: Long, text: String, quoteMessageId: Long? = null): ChatSendResult {
+        val body = JSONObject().put("text", text).put("local_time", localTimeNow())
+        if (quoteMessageId != null && quoteMessageId > 0) {
+            body.put("quote_message_id", quoteMessageId)
+        }
+        val o = JSONObject(request("POST", "/characters/$id/chat", body, timeoutMs = 120_000))
+        return ChatSendResult(
+            reply = o.optString("reply"),
+            userMessageId = o.optLong("user_message_id"),
+            replyMessageId = o.optLong("reply_message_id"),
+        )
+    }
+
+    /** 让她记住这句（钉重要记忆不淡忘）。 */
+    suspend fun rememberMessage(id: Long, messageId: Long) {
+        request("POST", "/characters/$id/messages/$messageId/remember", JSONObject())
+    }
+
+    /** 删除一条日常消息。 */
+    suspend fun deleteMessage(id: Long, messageId: Long) {
+        request("DELETE", "/characters/$id/messages/$messageId")
+    }
+
+    /** 重新生成她的一条回复，返回新内容。 */
+    suspend fun regenerateMessage(id: Long, messageId: Long): String {
+        val body = JSONObject().put("local_time", localTimeNow())
+        return JSONObject(
+            request(
+                "POST", "/characters/$id/messages/$messageId/regenerate",
+                body, timeoutMs = 120_000,
+            )
+        ).optString("reply")
+    }
+
+    /** 手账已读：点进手账后清更新提示/红点。失败静默由调用方处理。 */
+    suspend fun journalSeen(id: Long) {
+        request("POST", "/characters/$id/journal/seen", JSONObject())
+    }
+
+    /**
+     * 日记自动写检查（0.0.20）：后台静默调用，每天每角色最多一篇、
+     * 失败当天不重试（后端保证）。返回新写篇数。
+     */
+    suspend fun diariesAutoCheck(): Int {
+        val body = JSONObject().put("local_time", localTimeNow())
+        return JSONObject(request("POST", "/diaries/auto-check", body, timeoutMs = 180_000))
+            .optInt("created", 0)
+    }
+
+    // ---- 小剧场 ----
+
+    /** 幕单 + 已删预设幕数量（恢复入口据此显示）。兼容旧版纯数组形状。 */
+    /**
+     * 幕单逐项容错（0.0.21）：一项坏/重复 id 只跳过那一项，
+     * 不拖死整张幕单，更不让进剧场闪退。
+     */
+    private fun parseTheaterScenes(arr: JSONArray): List<TheaterScene> {
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<TheaterScene>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val scene = runCatching { parseTheaterScene(obj) }.getOrNull() ?: continue
+            if (scene.id.isBlank() || !seen.add(scene.id)) continue
+            out.add(scene)
+        }
+        return out
+    }
+
+    // 0.1.0 进剧场延迟修复：幕单缓存。进聊天/手账时后台预加载，
+    // 点进小剧场先用缓存秒开、再后台刷新；缓存只存最近一位角色。
+    @Volatile private var theaterCacheId: Long = -1L
+    @Volatile private var theaterCache: TheaterSceneList? = null
+
+    fun cachedTheaterScenes(id: Long): TheaterSceneList? =
+        if (theaterCacheId == id) theaterCache else null
+
+    /** 插件装/卸/开关变化后幕单口径变了，清缓存防选幕页先闪旧状态。 */
+    fun invalidateTheaterCache() {
+        theaterCacheId = -1L
+        theaterCache = null
+    }
+
+    /** 后台预加载幕单（失败静默，进剧场时正常加载兜底）。 */
+    fun prefetchTheaterScenes(id: Long) {
+        if (cachedTheaterScenes(id) != null) return
+        logScope.launch { runCatching { theaterScenes(id) } }
+    }
+
+    suspend fun theaterScenes(id: Long): TheaterSceneList {
+        val result = theaterScenesFresh(id)
+        theaterCacheId = id
+        theaterCache = result
+        return result
+    }
+
+    private suspend fun theaterScenesFresh(id: Long): TheaterSceneList = withContext(Dispatchers.IO) {
+        val text = request("GET", "/characters/$id/theater/scenes")
+        val trimmed = text.trimStart()
+        if (trimmed.startsWith("[")) {
+            val arr = JSONArray(text)
+            TheaterSceneList(
+                scenes = parseTheaterScenes(arr),
+                hiddenPresetCount = 0,
+            )
+        } else {
+            val obj = JSONObject(text)
+            val arr = obj.optJSONArray("scenes") ?: JSONArray()
+            val personasArr = obj.optJSONArray("personas")
+            val greetingsArr = obj.optJSONArray("greetings")
+            val activeObj = obj.optJSONObject("active_session")
+            TheaterSceneList(
+                scenes = parseTheaterScenes(arr),
+                hiddenPresetCount = obj.optInt("hidden_preset_count", 0),
+                personas = if (personasArr == null) emptyList() else
+                    (0 until personasArr.length()).mapNotNull { i ->
+                        val p = personasArr.optJSONObject(i) ?: return@mapNotNull null
+                        TheaterPersona(p.optLong("id"), p.optSafeText("name"), p.optSafeText("description"))
+                    }.filter { it.name.isNotBlank() },
+                greetings = if (greetingsArr == null) emptyList() else
+                    (0 until greetingsArr.length()).mapNotNull { i ->
+                        val g = greetingsArr.optJSONObject(i) ?: return@mapNotNull null
+                        parseTheaterGreeting(g, i)
+                    },
+                theaterLevelAvailable = obj.optFlexibleBoolean("theater_level_available", false),
+                activeSession = activeObj?.let {
+                    TheaterActiveSession(
+                        it.optLong("session_id"), it.optSafeText("title"),
+                        it.optSafeText("level"), it.optSafeText("persona_name"),
+                    )
+                }?.takeIf { it.sessionId > 0 },
+            )
+        }
+    }
+
+    /** 删除一幕预设（仅 category=preset）；返回删除后已删总数。 */
+    suspend fun deletePresetScene(id: Long, sceneId: String): Int {
+        val body = JSONObject().put("scene_id", sceneId)
+        return JSONObject(request("POST", "/characters/$id/theater/presets/delete", body))
+            .optInt("hidden_preset_count", 0)
+    }
+
+    /**
+     * 开演。预设幕传 sceneId；自定义幕传 title/prompt/level（L0/L1/L2）。
+     * 分级不满足时后端返回 403，code=theater_level_locked。
+     */
+    suspend fun theaterStart(
+        id: Long,
+        sceneId: String? = null,
+        title: String? = null,
+        prompt: String? = null,
+        level: String? = null,
+        personaId: Long? = null,
+        personaName: String? = null,
+        personaDesc: String? = null,
+        greetingIndex: Int = 0,
+    ): TheaterStart {
+        val body = JSONObject().put("local_time", localTimeNow())
+        if (sceneId != null) body.put("scene_id", sceneId)
+        if (!title.isNullOrBlank()) body.put("title", title)
+        if (!prompt.isNullOrBlank()) body.put("prompt", prompt)
+        if (!level.isNullOrBlank()) body.put("level", level)
+        if (personaId != null && personaId > 0) body.put("persona_id", personaId)
+        if (!personaName.isNullOrBlank()) body.put("persona_name", personaName.trim())
+        if (!personaDesc.isNullOrBlank()) body.put("persona_desc", personaDesc.trim())
+        if (greetingIndex > 0) body.put("greeting_index", greetingIndex)
+        return parseTheaterStart(
+            JSONObject(request("POST", "/characters/$id/theater/start", body, timeoutMs = 120_000))
+        )
+    }
+
+    suspend fun theaterChat(id: Long, sessionId: Long, text: String): TheaterReply {
+        val body = JSONObject()
+            .put("session_id", sessionId)
+            .put("text", text)
+            .put("local_time", localTimeNow())
+        return parseTheaterReply(
+            JSONObject(request("POST", "/characters/$id/theater/chat", body, timeoutMs = 120_000))
+        )
+    }
+
+    suspend fun theaterResume(id: Long, sessionId: Long): TheaterStart {
+        val body = JSONObject().put("session_id", sessionId)
+        return parseTheaterStart(
+            JSONObject(request("POST", "/characters/$id/theater/resume", body, timeoutMs = 60_000))
+        )
+    }
+
+    /** 结束演出，返回余韵文本。carry=false 就留在剧场，日常不提。 */
+    suspend fun theaterEnd(id: Long, sessionId: Long, carryToDaily: Boolean = true): String {
+        val body = JSONObject().put("session_id", sessionId)
+            .put("carry_to_daily", carryToDaily)
+        return JSONObject(
+            request("POST", "/characters/$id/theater/end", body, timeoutMs = 120_000)
+        ).optString("afterglow")
+    }
+
+    suspend fun theaterMessages(id: Long, sessionId: Long): List<ChatMessage> {
+        val arr = JSONArray(
+            request("GET", "/characters/$id/messages?kind=theater&session_id=$sessionId")
+        )
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseMessage) }
+    }
+
+    // ---- 纪念日（0.0.17）----
+
+    suspend fun anniversaries(characterId: Long): AnniversaryInfo =
+        parseAnniversaryInfo(JSONObject(request("GET", "/characters/$characterId/anniversaries")))
+
+    suspend fun createAnniversary(characterId: Long, title: String, month: Int, day: Int) {
+        val body = JSONObject().put("title", title).put("month", month).put("day", day)
+        request("POST", "/characters/$characterId/anniversaries", body)
+    }
+
+    suspend fun deleteAnniversary(anniversaryId: Long) {
+        request("DELETE", "/anniversaries/$anniversaryId")
+    }
+
+    // ---- 关系变化（0.0.18）----
+
+    suspend fun relationshipEvents(characterId: Long): List<RelationshipEvent> =
+        parseRelationshipEvents(
+            JSONObject(request("GET", "/characters/$characterId/relationship-events"))
+        )
+
+    // ---- 备份 ----
+
+    /** 导出备份 JSON 对象（密钥不进备份，后端保证）。大 JSON 解析移后台（B批）。 */
+    suspend fun exportBackup(): JSONObject = withContext(Dispatchers.IO) {
+        JSONObject(request("GET", "/backup/export", timeoutMs = 60_000))
+    }
+
+    /**
+     * 导入备份，mode 为 "merge"（合并）或 "replace"（覆盖恢复）。
+     * 返回带回的角色数和跳过的无效数据条数（后端 skipped）。
+     */
+    suspend fun importBackup(backup: JSONObject, mode: String): BackupImportResult {
+        val body = JSONObject().put("backup", backup).put("mode", mode)
+        return parseBackupImportResult(
+            JSONObject(request("POST", "/backup/import", body, timeoutMs = 120_000))
+        )
+    }
+
+    /**
+     * 分角色导出：借全量备份在本机过滤出这一位，文件里只留她的数据，
+     * 不带全局设置和模型配置。聊天、记忆、世界书、日记、正则和状态字段都跟她走。
+     * 返回 (文件内容, 全量导出时未能包含的条数)：计数只给界面提示，
+     * 不写进文件，免得污染备份格式。
+     */
+    suspend fun exportCharacterBackup(characterId: Long): Pair<JSONObject, Int> =
+        withContext(Dispatchers.IO) {
+        val backup = exportBackup()
+        val characters = backup.optJSONArray("characters")
+            ?: throw IllegalArgumentException("没能导出这位角色，再试一次。")
+        var selected: JSONObject? = null
+        for (i in 0 until characters.length()) {
+            val character = characters.optJSONObject(i) ?: continue
+            if (character.optLong("id") == characterId) {
+                selected = character
+                break
+            }
+        }
+        val character = selected
+            ?: throw IllegalArgumentException("没找到这位角色，可能已经被删除。")
+        val file = JSONObject()
+            .put("app", "tazai")
+            .put("backup_version", 1)
+            .put("export_scope", "character")
+            .put("exported_at", backup.optString("exported_at"))
+            .put("character_name", character.optString("name"))
+            .put("characters", JSONArray().put(character))
+        file to backupSkippedCount(backup)
+        }
+
+    /** 单角色文件里那位角色的名字，导入前给用户确认；读不出返回空串。 */
+    fun characterBackupName(file: JSONObject): String {
+        val character = singleCharacterFromFile(file) ?: return ""
+        return character.optSafeText("name").trim()
+    }
+
+    /**
+     * 分角色导入：只接受一位角色的文件，作为新角色合并进来，
+     * 不覆盖当前角色，也不带入文件里的全局设置/模型配置。
+     * 兼容本应用单角色导出、全量备份里只有一位、以及 {character:{...}} 形状。
+     * 返回 (导入的那位角色名字, 跳过的无效数据条数)。
+     */
+    suspend fun importCharacterBackup(file: JSONObject): Pair<String, Int> {
+        val character = singleCharacterFromFile(file)
+            ?: throw IllegalArgumentException(
+                "这不是单角色导出文件。请选择从「数据与备份」里导出的那一位角色文件。"
+            )
+        val name = character.optSafeText("name").trim()
+        if (name.isBlank()) {
+            throw IllegalArgumentException("这个文件里没有角色名字，没法导入。")
+        }
+        val backup = JSONObject()
+            .put("app", "tazai")
+            .put("backup_version", 1)
+            .put("export_scope", "character")
+            .put("characters", JSONArray().put(character))
+        val imported = importBackup(backup, "merge")
+        if (imported.importedCharacters <= 0) {
+            throw IllegalArgumentException("没能导入这位角色，请确认文件完整后再试。")
+        }
+        return name to imported.skippedCount
+    }
+
+    private fun singleCharacterFromFile(file: JSONObject): JSONObject? {
+        file.optJSONObject("character")?.let { return it }
+        val characters = file.optJSONArray("characters")
+        if (characters != null) {
+            if (file.has("app") && file.optString("app") != "tazai") return null
+            if (file.has("backup_version") && file.optInt("backup_version", -1) != 1) {
+                return null
+            }
+            // 多位角色是全量备份，不在这里悄悄全导入。
+            if (characters.length() != 1) return null
+            return characters.optJSONObject(0)
+        }
+        // 裸角色对象：至少要有名字和设定/简介之一。
+        val looksLikeCharacter = file.optSafeText("name").isNotBlank() &&
+            (file.has("description") || file.has("summary") ||
+                file.has("world_entries") || file.has("messages"))
+        return if (looksLikeCharacter) file else null
+    }
+
+    // ---- 运行日志 ----
+
+    /**
+     * 读取运行日志全文，后端回 {"text": "..."}；纯文本响应也接受。
+     * 显示和导出共用这一份，返回前统一脱敏：后端日志里万一夹了
+     * 密钥形状的内容，也不能原样显示或随导出文件流出去。
+     * 后端空日志回占位句「暂无日志。」，归一成空串，页面走空状态。
+     */
+    suspend fun logs(): String {
+        val text = request("GET", "/logs", timeoutMs = 30_000)
+        val trimmed = text.trim()
+        val raw = if (!trimmed.startsWith("{")) {
+            text
+        } else {
+            val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+            when {
+                obj == null -> text
+                obj.has("text") -> obj.optString("text")
+                obj.has("logs") -> obj.optString("logs")
+                else -> text
+            }
+        }
+        if (raw.trim() == "暂无日志。") return ""
+        return sanitizeLogText(raw)
+    }
+
+    /** 清空运行日志。 */
+    suspend fun clearLogs() {
+        request("DELETE", "/logs")
+    }
+
+    /**
+     * 记一条运行日志（POST /logs，{event, message}）。
+     * 日志只是排查辅助：写失败一律吞掉，绝不能把原本成功的操作
+     * 变成失败，也不能在本地服务已出问题时再叠一层报错。
+     * 协程取消不是失败，照常抛出。message 写入前统一脱敏：
+     * 调用方传进来的报错详情里可能夹带密钥形状的内容。
+     */
+    suspend fun logEvent(event: String, message: String) {
+        try {
+            request(
+                "POST", "/logs",
+                JSONObject().put("event", event)
+                    .put("message", sanitizeLogText(message).take(1_000)),
+                timeoutMs = 5_000,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 静默：记不上日志不打扰用户。
+        }
+    }
+
+    /**
+     * 记日志的独立作用域：不挂在页面协程上，用户记日志途中切页/
+     * 返回也不会把这条日志取消掉；也不阻塞调用方等它写完
+     * （导入后先刷新列表、日志在后台慢慢记，就是靠它）。
+     */
+    private val logScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 后台记一条运行日志，立即返回；脱敏与吞错同 [logEvent]。 */
+    fun logEventAsync(event: String, message: String) {
+        logScope.launch { logEvent(event, message) }
+    }
+
+    suspend fun settings(): AppSettings = parseSettings(JSONObject(request("GET", "/settings")))
+
+    suspend fun putSettings(fields: JSONObject): AppSettings =
+        parseSettings(JSONObject(request("PUT", "/settings", fields)))
+
+    /** 手动查天气（0.1.1）：双城市都查，结果在设置页可见。 */
+    suspend fun weatherRefresh(): List<WeatherStatus> =
+        parseWeatherStatus(JSONObject(request("POST", "/weather/refresh", JSONObject())))
+
+    // ---- 模型配置（多套：主用 + 备用） ----
+
+    /** 全部模型配置，密钥只有掩码与是否已填。 */
+    suspend fun modelProfiles(): List<ModelProfile> =
+        parseModelProfiles(request("GET", "/model-profiles"))
+
+    /**
+     * 新增一套配置。fields: name/base_url/model，api_key 可选。
+     * 后端回配置对象时解析它，只回确认/空体时返回 null，
+     * 调用方随后重拉列表拿权威状态（含主用/备用标记）。
+     */
+    suspend fun createModelProfile(fields: JSONObject): ModelProfile? =
+        parseModelProfileResponse(request("POST", "/model-profiles", fields))
+
+    /**
+     * 改一套配置：name/base_url/model/is_primary/is_fallback 按需传，
+     * api_key 不传表示不改已保存密钥。设主用/备用也走这里改标记。
+     */
+    suspend fun updateModelProfile(id: Long, fields: JSONObject): ModelProfile? =
+        parseModelProfileResponse(request("PUT", "/model-profiles/$id", fields))
+
+    suspend fun deleteModelProfile(id: Long) {
+        request("DELETE", "/model-profiles/$id")
+    }
+
+    /** 测试这套已保存配置能不能连通；要等远端接口，放宽超时。 */
+    suspend fun testModelProfile(id: Long): ModelTestResult =
+        parseModelTestResult(
+            request("POST", "/model-profiles/$id/test", JSONObject(), timeoutMs = 60_000)
+        )
+
+    /** 拉这套已保存配置在接口那边的可用模型名，供点选填入。 */
+    suspend fun modelProfileModels(id: Long): List<String> =
+        parseModelNames(request("GET", "/model-profiles/$id/models", timeoutMs = 60_000))
+
+    /** POST/PUT 响应容错：配置对象或 {profile:{...}} 包装，其余返回 null。 */
+    private fun parseModelProfileResponse(text: String): ModelProfile? {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith("{")) return null
+        val o = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+        val inner = o.optJSONObject("profile") ?: o
+        val parsed = runCatching { parseModelProfile(inner) }.getOrNull() ?: return null
+        return parsed.takeIf { it.id != 0L || it.name.isNotBlank() }
+    }
+
+    suspend fun prefs(id: Long): CharacterPrefs =
+        parsePrefs(JSONObject(request("GET", "/characters/$id/prefs")))
+
+    suspend fun putPrefs(id: Long, fields: JSONObject): CharacterPrefs =
+        parsePrefs(JSONObject(request("PUT", "/characters/$id/prefs", fields)))
+
+    suspend fun worldEntries(id: Long): List<WorldEntry> {
+        val arr = JSONArray(request("GET", "/characters/$id/world-entries"))
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseWorldEntry) }
+    }
+
+    /** 独立导入酒馆世界书 JSON，返回 (导入数, 跳过重复数)。分级默认 L0。 */
+    suspend fun importWorldBook(id: Long, book: JSONObject, level: String = "L0"): Pair<Int, Int> {
+        val body = JSONObject().put("book", book).put("level", level)
+        val r = JSONObject(request("POST", "/characters/$id/world-entries/import", body))
+        return r.optInt("imported") to r.optInt("skipped")
+    }
+
+    suspend fun createWorldEntry(id: Long, fields: JSONObject): WorldEntry =
+        parseWorldEntry(JSONObject(request("POST", "/characters/$id/world-entries", fields)))
+
+    suspend fun updateWorldEntry(entryId: Long, fields: JSONObject): WorldEntry =
+        parseWorldEntry(JSONObject(request("PUT", "/world-entries/$entryId", fields)))
+
+    suspend fun deleteWorldEntry(entryId: Long) {
+        request("DELETE", "/world-entries/$entryId")
+    }
+
+    suspend fun memories(id: Long): MemoryGroups =
+        parseMemories(JSONObject(request("GET", "/characters/$id/memories")))
+
+    /** 记忆纠正（0.1.0）：改内容/重要程度。 */
+    suspend fun updateMemory(memoryId: Long, content: String, importance: Float) {
+        request("PUT", "/memories/$memoryId",
+            JSONObject().put("content", content).put("importance", importance.toDouble()))
+    }
+
+    suspend fun deleteMemory(memoryId: Long) {
+        request("DELETE", "/memories/$memoryId")
+    }
+
+    // ---- 自定义状态字段 ----
+
+    /** GET 返回数组 [{id, character_id, label, value, enabled, level}]。 */
+    suspend fun statusFields(id: Long): List<CustomStatusField> =
+        parseCustomStatusFields(request("GET", "/characters/$id/status-fields"))
+
+    suspend fun createStatusField(id: Long, fields: JSONObject): CustomStatusField {
+        val text = request("POST", "/characters/$id/status-fields", fields)
+        return parseStatusFieldResponse(text, fallbackId = 0, characterId = id, sent = fields)
+    }
+
+    suspend fun updateStatusField(fieldId: Long, fields: JSONObject): CustomStatusField {
+        val text = request("PUT", "/status-fields/$fieldId", fields)
+        return parseStatusFieldResponse(text, fallbackId = fieldId, characterId = 0, sent = fields)
+    }
+
+    suspend fun deleteStatusField(fieldId: Long) {
+        request("DELETE", "/status-fields/$fieldId")
+    }
+
+    /**
+     * POST/PUT 契约返回字段对象；若后端只回空体/确认信息，
+     * 用刚提交的 fields 拼一个对象兜底，页面不因响应形状崩。
+     */
+    private fun parseStatusFieldResponse(
+        text: String,
+        fallbackId: Long,
+        characterId: Long,
+        sent: JSONObject,
+    ): CustomStatusField {
+        val trimmed = text.trim()
+        if (trimmed.startsWith("{")) {
+            val parsed = runCatching {
+                parseCustomStatusField(JSONObject(trimmed))
+            }.getOrNull()
+            if (parsed != null && (parsed.id != 0L || parsed.label.isNotBlank())) {
+                return parsed.copy(
+                    id = if (parsed.id != 0L) parsed.id else fallbackId,
+                    characterId = if (parsed.characterId != 0L) {
+                        parsed.characterId
+                    } else characterId,
+                )
+            }
+        }
+        return CustomStatusField(
+            id = fallbackId,
+            characterId = characterId,
+            label = sent.optSafeText("label").trim(),
+            value = sent.optSafeText("value").trim(),
+            enabled = sent.optFlexibleBoolean("enabled", true),
+            level = normalizeLevel(sent.optSafeText("level")),
+        )
+    }
+
+    // ---- 正则规则（仅剧场生效） ----
+
+    suspend fun regexRules(id: Long): List<RegexRule> {
+        val arr = JSONArray(request("GET", "/characters/$id/regex-rules"))
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseRegexRule) }
+    }
+
+    suspend fun createRegexRule(id: Long, fields: JSONObject): RegexRule =
+        parseRegexRule(JSONObject(request("POST", "/characters/$id/regex-rules", fields)))
+
+    suspend fun updateRegexRule(ruleId: Long, fields: JSONObject): RegexRule =
+        parseRegexRule(JSONObject(request("PUT", "/regex-rules/$ruleId", fields)))
+
+    suspend fun deleteRegexRule(ruleId: Long) {
+        request("DELETE", "/regex-rules/$ruleId")
+    }
+
+    /** 导入正则规则数组，返回 (导入数, 跳过数, 语法不支持数)。 */
+    suspend fun importRegexRules(id: Long, rules: JSONArray): Triple<Int, Int, Int> {
+        val body = JSONObject().put("rules", rules)
+        val r = JSONObject(request("POST", "/characters/$id/regex-rules/import", body))
+        return Triple(
+            r.optInt("imported"), r.optInt("skipped"), r.optInt("unsupported"),
+        )
+    }
+
+    // ---- 主动消息与日记 ----
+
+    /** 让角色主动找用户。force=false 时后端按频率与间隔决定是否发。等模型，放宽超时。 */
+    suspend fun proactive(id: Long, force: Boolean): ProactiveResult {
+        val body = JSONObject().put("local_time", localTimeNow()).put("force", force)
+        return parseProactive(
+            JSONObject(request("POST", "/characters/$id/proactive", body, timeoutMs = 120_000))
+        )
+    }
+
+    suspend fun diaries(id: Long): List<DiaryItem> {
+        val arr = JSONArray(request("GET", "/characters/$id/diaries"))
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseDiary) }
+    }
+
+    /** 写今天的日记；今天已写过时 created=false，diary 为已有那篇。 */
+    suspend fun generateDiary(id: Long, force: Boolean = false): DiaryGenerateResult {
+        val body = JSONObject().put("local_time", localTimeNow()).put("force", force)
+        return parseDiaryGenerate(
+            JSONObject(
+                request("POST", "/characters/$id/diaries/generate", body, timeoutMs = 120_000)
+            )
+        )
+    }
+
+    // ---------- 插件地基（plugin 分支） ----------
+
+    suspend fun plugins(): List<InstalledPluginInfo> =
+        parsePluginList(JSONObject(request("GET", "/plugins")))
+
+    suspend fun pluginPreview(pkg: JSONObject): PluginPreview =
+        parsePluginPreview(
+            JSONObject(request("POST", "/plugins/preview", JSONObject().put("package", pkg)))
+        )
+
+    suspend fun pluginInstall(pkg: JSONObject, enableInstructions: List<String>) {
+        val body = JSONObject()
+            .put("package", pkg)
+            .put("enable_instructions", org.json.JSONArray(enableInstructions))
+        request("POST", "/plugins/install", body, timeoutMs = 60_000)
+        invalidateTheaterCache()
+    }
+
+    suspend fun pluginUninstall(id: String) {
+        request("DELETE", "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}")
+        invalidateTheaterCache()
+    }
+
+    suspend fun pluginExport(id: String): JSONObject = JSONObject(
+        request("GET", "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}/export")
+    )
+
+    suspend fun pluginSetInstructions(id: String, enableInstructions: List<String>) {
+        val body = JSONObject()
+            .put("enable_instructions", org.json.JSONArray(enableInstructions))
+        request(
+            "PUT",
+            "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}/instructions",
+            body,
+        )
+    }
+
+    suspend fun pluginSetCharacterEnabled(id: String, characterId: Long, enabled: Boolean) {
+        request(
+            "PUT",
+            "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}/characters/$characterId",
+            JSONObject().put("enabled", enabled),
+        )
+    }
+
+    suspend fun pluginApplyStatusTemplate(
+        id: String, templateId: String, characterId: Long,
+    ): Pair<Int, Int> {
+        val body = JSONObject()
+            .put("template_id", templateId)
+            .put("character_id", characterId)
+        val out = JSONObject(
+            request(
+                "POST",
+                "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}/status-template/apply",
+                body,
+            )
+        )
+        return out.optInt("added", 0) to out.optInt("skipped", 0)
+    }
+}

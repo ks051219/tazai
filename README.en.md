@@ -1,0 +1,96 @@
+# TA在 (TA Zai)
+
+[中文](README.md) | **English** | [日本語](README.ja.md)
+
+A single-user, multi-character AI companionship app for Android. It is not another SillyTavern: character cards and lorebooks are just the doorway to bring characters in. The core is **long-term, raising-style companionship** — a character's personality, forms of address, and relationship with you evolve as you spend time together; they reach out to you proactively, remember what matters, and let small things fade.
+
+Current version: 0.1.5 (early development; features and UI are still changing quickly).
+
+New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/images/characters.svg" width="220" alt="Character list (design mockup)" />
+  <img src="docs/images/chat.svg" width="220" alt="Daily chat (design mockup)" />
+  <img src="docs/images/journal.svg" width="220" alt="Journal detail page (design mockup)" />
+</p>
+<p align="center"><em>Character list · Daily chat · Journal detail page (design mockups; characters and dialogue are examples)</em></p>
+
+<p align="center">
+  <img src="docs/images/theater.svg" width="220" alt="Little theater co-performance (design mockup)" />
+  <img src="docs/images/anniversary.svg" width="220" alt="Anniversaries (real device screenshot)" />
+</p>
+<p align="center"><em>Little theater co-performance (design mockup) · Anniversaries (real device screenshot, cropped)</em></p>
+
+## Design principles
+
+- **Lifelikeness first**: daily-routine status follows real time, forms of address grow closer gradually, and proactive messages feel like sharing small everyday moments rather than customer-service greetings.
+- **Long-term continuity**: layered memory (fast-forgetting / long-term / fading / archived) — small things fade, important things stay. Journal, diary, and memories are visible to you.
+- **Daily life vs. small theater**: everyday chat stays grounded in daily life; the small theater is a separate space where you perform scenes together with the character. Flirtation in daily chat follows the relationship setting, and theater-level content stays inside the theater.
+- **On-device first**: a single APK with an embedded Rust backend. No remote server; your data stays on your phone.
+
+## Features (0.1.5)
+
+- Multi-character raising-style companionship: import SillyTavern character cards or create your own; import and edit lorebooks (world books); confirm gender (female / male / other) on creation or import, and pronouns follow across the app (she / he / TA)
+- Daily chat with real-time awareness; long-press a message to quote it, pin it as an important memory, regenerate, delete, or copy
+- Routine status and status capsule: see what a character is doing now in the character list, chat header, and journal; it changes with the time of day
+- Gradual forms of address: reserved when you are strangers, growing more affectionate in stages as you get closer
+- Proactive messages: per-character frequency, favoring small everyday shares that fit the time of day
+- Five-stage unlocks: new / familiar / close / confiding / exclusive, tied to closeness, trust, and initiative as evidence (not chat-turn counts); relationship type sets the starting stage and can be adjusted manually; unlocks special forms of address, dates, and new theater scenes, with relationship-change notes in the journal; unlocks are not revoked if things cool down
+- Journal detail page: large avatar and one-line intro, a compact three-dimension card (bars plus plain-language notes) and yesterday's diary excerpt up top, and a nine-tile entry grid below (diary / memory / unlocks, lorebook / anniversaries / small theater, status fields / regex / character profile) that adapts to two columns on small screens or large font sizes
+- Four-layer memory and automatic diary: at most one entry per character per day, generated in the background only when there is enough material, with a red dot on the journal when done; manual diary writing remains
+- Anniversaries: its own page — days since you met, plus yearly dates you record
+- Small theater: co-perform scenes with the character — one-line choices that never parrot the dialogue; a default status panel (card-provided fields first, otherwise generated from personality / stage / scene; fields can be added, edited, or toggled; numbers render as bars, text as rows); narration in grey-brown italics and dialogue in warm white, split within a paragraph so actions and lines never blur; on ending, optionally carry the afterglow into daily chat or leave it in the theater; long scenes can be paused and resumed from "unfinished"; switch who you are in the scene ({{user}}); deep lorebook triggering (secondary keywords, constant entries, probability, depth); alternate greetings from imported cards are selectable when choosing a scene and stay in the theater; preset scenes can be deleted and restored; ending a scene asks first, so a stray tap cannot cut it short
+- Import confirmation page: preview card contents before importing (world-book counts, regex rules, status-bar recognition); system prompt / post-history instructions only take effect when checked (off by default, guarding against crafted cards), and can later be viewed, edited, or restored to the card original in the character profile
+
+- Memory correction / deletion: open a memory in the journal to edit its content and importance, or make the character forget it
+
+- Persistent emotional state: moods carry across days and settle gradually; the journal shows the current mood and why
+
+- Life-event pool + dual-city weather: the character has small daily events of their own, kept consistent across shares, diary, and chat; you and the character each set a city and they know the weather in both, with a manual weather check in Settings
+
+- Settable first-met date; messages clear and appear immediately on send; theater warm-paper / dark-tea-ink themes switchable and remembered; scene picking jumps first with a curtain loading state
+
+- Backup robustness: large backups restore, skipped items are reported on import/export, file-picker fallbacks; avatars travel with backups; exports can optionally be passphrase-encrypted (AES-256-GCM, your choice), API keys never enter backups, and app data is excluded from system cloud backup
+- Polish guards: status-block/asterisk residue stripped from replies, status fields filtered by scene rating (no theater-level fields in daily scenes), weather kept as background awareness instead of unprompted broadcasts, opening preview follows your pick with locked openings masked, openings editable/deletable, and you can set exactly what a character calls you
+
+- Smoothness: paged chat loading, opens straight at the latest message, WeChat-style time separators; chat and journal tabs are visually distinct and Back returns to where you came from
+- Content ratings & plugin packs: theater-level content comes from plugin packs, with global + per-character switches; daily flirtation follows the relationship, theater-level stays in the theater
+- App lock (password + fingerprint)
+- Backup and restore, per-character import/export (under Me → Data & Backup)
+- In-app updates (checks GitHub Releases)
+- Viewable/exportable run log (redacted)
+
+## Roadmap
+
+- Later plugins: optional TTS plugin pack (not embedded in the main app), scene / interaction / personality packs
+- To evaluate later: prompt-cache optimization, a second cheaper model for background extraction, formal signing, a remote server (only after discussing encryption and accounts)
+
+## Privacy and data
+
+- Characters, chats, memories, and lorebooks are stored locally (SQLite). Nothing passes through any server of ours — this project has no server.
+- Network traffic goes to only three places: **the model API you configure yourself** (chat content is sent to the model provider you enter, which is inherent to using a large language model); a weather service when cities are set (city names only); and GitHub for update checks.
+- Model API keys stay on the device; backup files never contain keys.
+- You need your own model API. The app supports OpenAI-compatible `/chat/completions` endpoints, prefilled with DeepSeek (`https://api.deepseek.com`) by default; multiple model profiles with primary/fallback are supported.
+
+## Install
+
+1. Download the latest APK from [GitHub Releases](https://github.com/ks051219/tazai/releases).
+2. Install over the existing app to upgrade; your data is kept. Requires Android 8.0+ on an arm64 device.
+3. Early versions change quickly — exporting a backup from Me → Data & Backup before upgrading is recommended.
+
+## Development and builds
+
+- `android/`: Kotlin + Jetpack Compose frontend (package `com.tazai.app`).
+- `server-rust/`: Rust backend (axum + SQLite), embedded into the APK as a native library and reached over loopback.
+- Cloud builds run on GitHub Actions (`.github/workflows/android-build.yml`): pushing to `main` runs Rust tests, Android unit tests, builds the native library and APK, verifies the signature, and publishes to Releases.
+- Local Rust development: run `cargo test` in `server-rust/`. The Android project builds with Gradle 8.9 / JDK 17 / Android SDK 35 (no Gradle Wrapper is checked in; CI installs it).
+
+## License
+
+This project is licensed under the [MIT License](LICENSE). You may freely use, copy, modify, and redistribute it, provided the copyright and permission notices are retained.
+
+## Notes
+
+Replies are generated by the third-party model you configure, and content limits are governed by that model's own policies; this app does not promise to bypass a model's refusal floor. Only import character cards and lorebooks you have the right to use, and keep your backup files safe.

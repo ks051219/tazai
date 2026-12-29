@@ -1,0 +1,1697 @@
+package com.tazai.app.ui
+
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.tazai.app.core.AppUpdate
+import com.tazai.app.core.UpdateInfo
+import com.tazai.app.data.Api
+import com.tazai.app.data.ApiException
+import com.tazai.app.data.BackupCrypto
+import com.tazai.app.data.backupMarkedIncomplete
+import com.tazai.app.data.backupSkippedCount
+import com.tazai.app.data.AppSettings
+import com.tazai.app.data.CharacterItem
+import com.tazai.app.data.CharacterPrefs
+import com.tazai.app.data.DEFAULT_BASE_URL
+import com.tazai.app.data.DEFAULT_MODEL_NAME
+import com.tazai.app.data.ModelProfile
+import com.tazai.app.data.PROACTIVE_OPTIONS
+import com.tazai.app.data.friendlyError
+import com.tazai.app.data.modelErrorChinese
+import com.tazai.app.data.proactiveLabel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class SettingsPage { Hub, ChatPrefs, Plugins, Model, Data, AppLock, Update, Logs }
+
+@Composable
+fun SettingsHubScreen(onOpen: (SettingsPage) -> Unit) {
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Spacer(Modifier.height(28.dp))
+            Text("我", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "设置都在这里，其余都围着角色转。",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+            )
+            Spacer(Modifier.height(18.dp))
+        }
+        item {
+            SettingsEntry("聊天偏好", "每位角色主动找你的频率") { onOpen(SettingsPage.ChatPrefs) }
+        }
+        item {
+            SettingsEntry("插件", "导入数据包：剧场幕、世界书、词包、模板") { onOpen(SettingsPage.Plugins) }
+        }
+        item {
+            SettingsEntry("模型与密钥", "角色说话用的模型，密钥只存本机") { onOpen(SettingsPage.Model) }
+        }
+        item {
+            SettingsEntry("数据与备份", "全部数据都在这台手机里") { onOpen(SettingsPage.Data) }
+        }
+        item {
+            SettingsEntry("应用锁", "指纹与密码，打开应用先确认是你") { onOpen(SettingsPage.AppLock) }
+        }
+        item {
+            SettingsEntry("运行日志", "看看运行记录，出问题时导出排查") { onOpen(SettingsPage.Logs) }
+        }
+        item {
+            val context = LocalContext.current
+            SettingsEntry(
+                "检查更新",
+                "当前版本 ${AppUpdate.currentVersionName(context)}，有新版一键升级",
+            ) { onOpen(SettingsPage.Update) }
+        }
+        item { Spacer(Modifier.height(28.dp)) }
+    }
+}
+
+@Composable
+private fun SettingsEntry(title: String, hint: String, onClick: () -> Unit) {
+    PaperCard(onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(3.dp))
+                Text(hint, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+            }
+            Text("›", color = Palette.Muted, style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
+
+/** 每位角色的主动频率。 */
+@Composable
+fun ChatPrefsScreen(
+    characters: List<CharacterItem>,
+    onBack: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    val prefsMap = remember { mutableStateMapOf<Long, CharacterPrefs>() }
+    val scope = rememberCoroutineScope()
+    var userName by remember { mutableStateOf("") }
+    var userCity by remember { mutableStateOf("") }
+    var savingName by remember { mutableStateOf(false) }
+    var weatherStatus by remember { mutableStateOf<List<com.tazai.app.data.WeatherStatus>>(emptyList()) }
+    var checkingWeather by remember { mutableStateOf(false) }
+    var theaterChoices by remember { mutableStateOf(true) }
+
+    LaunchedEffect(characters) {
+        runCatching { Api.settings() }.onSuccess {
+            userName = it.userName; userCity = it.userCity; weatherStatus = it.weatherStatus
+            theaterChoices = it.theaterChoicesEnabled
+        }
+        characters.forEach { c ->
+            runCatching { Api.prefs(c.id) }.onSuccess { prefsMap[c.id] = it }
+        }
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            ScreenHeader("聊天偏好", "主动找你，多久一次由你定", onBack)
+            PaperCard {
+                Text("你的名字", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "酒馆卡里的 {{user}} 会换成这个名字，TA也会这样称呼你。不填的话就用「你」。",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
+                LabeledField("名字", userName, { userName = it }, "比如：阿哲")
+                LabeledField("你所在的城市（可选）", userCity, { userCity = it },
+                    "比如：泉州。填了TA会知道你那边的天气")
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        savingName = true
+                        scope.launch {
+                            runCatching {
+                                Api.putSettings(
+                                    JSONObject().put("user_name", userName.trim())
+                                        .put("user_city", userCity.trim())
+                                )
+                            }.onSuccess {
+                                userName = it.userName
+                                userCity = it.userCity
+                                showMessage("记住了，TA会叫你「${it.userName.ifBlank { "你" }}」。")
+                            }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                            savingName = false
+                        }
+                    },
+                    enabled = !savingName,
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                ) { Text("保存") }
+                Spacer(Modifier.height(14.dp))
+                Text("天气查询", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                if (weatherStatus.isEmpty()) {
+                    Text(
+                        "还没查过天气。填好你和TA的城市，点下面查一下，查到什么这里会显示。",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
+                } else {
+                    weatherStatus.forEach { w ->
+                        Text(
+                            if (w.ok) "· ${w.city}：${w.text}（${weatherTimeLabel(w.at)}查的）"
+                            else "· ${w.city}：没查到——${w.error}（${weatherTimeLabel(w.at)}）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (w.ok) Palette.Ink else Palette.Danger,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        checkingWeather = true
+                        scope.launch {
+                            // 先保存城市再查，确保查的是刚填的。
+                            runCatching {
+                                Api.putSettings(
+                                    JSONObject().put("user_name", userName.trim())
+                                        .put("user_city", userCity.trim())
+                                )
+                                Api.weatherRefresh()
+                            }.onSuccess { weatherStatus = it }
+                                .onFailure { showMessage(friendlyError(it, "查天气失败。")) }
+                            checkingWeather = false
+                        }
+                    },
+                    enabled = !checkingWeather,
+                ) { Text(if (checkingWeather) "正在查…" else "查一下天气") }
+            }
+            SectionTitle("小剧场")
+            PaperCard {
+                SwitchRow(
+                    "剧场选项",
+                    "开着时每轮演出下方给三个短选项；关掉只留输入框，自己写台词或动作",
+                    theaterChoices,
+                ) { on ->
+                    theaterChoices = on
+                    scope.launch {
+                        runCatching {
+                            Api.putSettings(JSONObject().put("theater_choices_enabled", on))
+                        }.onSuccess { theaterChoices = it.theaterChoicesEnabled }
+                            .onFailure {
+                                theaterChoices = !on
+                                showMessage(friendlyError(it, "保存失败。"))
+                            }
+                    }
+                }
+            }
+            SectionTitle("主动频率")
+        }
+        if (characters.isEmpty()) {
+            item { EmptyState("还没有角色", "先让一位角色住进来，再回来定频率。") }
+        }
+        items(characters, key = { it.id }) { c ->
+            PaperCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(c.name, c.avatarPath, size = 44)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(c.name, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "现在是：${proactiveLabel(prefsMap[c.id]?.proactiveFreq ?: "normal")}",
+                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                ChoiceChips(
+                    PROACTIVE_OPTIONS.map { it.second },
+                    proactiveLabel(prefsMap[c.id]?.proactiveFreq ?: "normal"),
+                ) { label ->
+                    val value = PROACTIVE_OPTIONS.first { it.second == label }.first
+                    scope.launch {
+                        runCatching {
+                            Api.putPrefs(c.id, JSONObject().put("proactive_freq", value))
+                        }.onSuccess { prefsMap[c.id] = it }
+                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(32.dp)) }
+    }
+}
+
+/** 模型相关失败统一翻成中文：后端中文原样用，英文按原因归类。 */
+private fun modelChineseError(e: Throwable, fallback: String): String {
+    val code = (e as? ApiException)?.code
+    val message = e.message?.takeIf { it.isNotBlank() }
+    if (message == null && code.isNullOrBlank()) return fallback
+    return modelErrorChinese(message, code)
+}
+
+@Composable
+private fun ModelRolePill(text: String, primary: Boolean) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (primary) Palette.Accent else Palette.AccentSoft)
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (primary) Palette.Card else Palette.Accent,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+/**
+ * 模型设置：多套配置列表。日常用主用，主用连不上自动切备用；
+ * 可新增/编辑/删除、设主用/设备用、测试连接。密钥只显示已填与掩码。
+ */
+@Composable
+fun ModelSettingsScreen(
+    onBack: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    var profiles by remember { mutableStateOf<List<ModelProfile>?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var busyAction by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<ModelProfile?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<ModelProfile?>(null) }
+    val testResults = remember { mutableStateMapOf<Long, String>() }
+    val testOk = remember { mutableStateMapOf<Long, Boolean>() }
+    val scope = rememberCoroutineScope()
+
+    suspend fun refreshProfiles(): Boolean =
+        runCatching { Api.modelProfiles() }
+            .onSuccess { profiles = it; loadError = null }
+            .onFailure {
+                loadError = modelChineseError(it, "模型配置加载失败，再试一次。")
+            }
+            .isSuccess
+
+    LaunchedEffect(Unit) { refreshProfiles() }
+
+    if (creating || editing != null) {
+        ModelProfileForm(
+            initial = editing,
+            onCancel = { creating = false; editing = null },
+            onSaved = { wasNew ->
+                creating = false
+                editing = null
+                scope.launch {
+                    if (refreshProfiles()) {
+                        showMessage(if (wasNew) "新增好了。" else "保存好了。")
+                    } else {
+                        showMessage("已经保存，但列表没刷新出来，点重试看看。")
+                    }
+                }
+            },
+            showMessage = showMessage,
+        )
+        return
+    }
+
+    fun setRole(profile: ModelProfile, primary: Boolean) {
+        if (busyAction != null) return
+        busyAction = (if (primary) "primary-" else "fallback-") + profile.id
+        scope.launch {
+            val result = runCatching {
+                // 带全字段提交（密钥不传表示不改），部分更新和全量替换的后端都吃；
+                // 一套配置只占一个角色，设主用时同时清掉自己的备用标记，反之亦然。
+                Api.updateModelProfile(
+                    profile.id,
+                    JSONObject()
+                        .put("name", profile.name)
+                        .put("base_url", profile.baseUrl)
+                        .put("model", profile.model)
+                        .put("is_primary", primary)
+                        .put("is_fallback", !primary),
+                )
+            }
+            if (result.isSuccess) {
+                if (refreshProfiles()) {
+                    showMessage(
+                        "已把「${profile.name.ifBlank { "未命名配置" }}」设为" +
+                            if (primary) "主用。" else "备用，主用连不上时会自动切过来。"
+                    )
+                } else {
+                    showMessage("已经设好了，但列表没刷新出来，点重试看看。")
+                }
+            } else {
+                showMessage(
+                    modelChineseError(
+                        result.exceptionOrNull() ?: Exception(),
+                        "设置失败，再试一次。",
+                    )
+                )
+            }
+            busyAction = null
+        }
+    }
+
+    fun testConnection(profile: ModelProfile) {
+        if (busyAction != null) return
+        busyAction = "test-${profile.id}"
+        testResults.remove(profile.id)
+        testOk.remove(profile.id)
+        scope.launch {
+            runCatching { Api.testModelProfile(profile.id) }
+                .onSuccess {
+                    testResults[profile.id] = it.message
+                    testOk[profile.id] = it.ok
+                }
+                .onFailure {
+                    val reason = modelChineseError(it, "再试一次。")
+                    testResults[profile.id] =
+                        if (reason.startsWith("连接失败")) reason else "连接失败：$reason"
+                    testOk[profile.id] = false
+                }
+            busyAction = null
+        }
+    }
+
+    fun deleteProfile(profile: ModelProfile) {
+        if (busyAction != null) return
+        busyAction = "delete-${profile.id}"
+        scope.launch {
+            val result = runCatching { Api.deleteModelProfile(profile.id) }
+            if (result.isSuccess) {
+                testResults.remove(profile.id)
+                testOk.remove(profile.id)
+                if (refreshProfiles()) {
+                    showMessage("已删除「${profile.name.ifBlank { "未命名配置" }}」。")
+                } else {
+                    showMessage("已经删除，但列表没刷新出来，点重试看看。")
+                }
+            } else {
+                showMessage(
+                    modelChineseError(
+                        result.exceptionOrNull() ?: Exception(),
+                        "删除失败，再试一次。",
+                    )
+                )
+            }
+            busyAction = null
+        }
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            ScreenHeader("模型与密钥", "主用不通时自动换备用，密钥只存本机", onBack)
+            Text(
+                "日常聊天先用主用那套，连不上会自动切到备用。" +
+                    "以前填的已停用模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+            )
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = { creating = true },
+                enabled = busyAction == null,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+            ) { Text("＋ 新增配置") }
+        }
+        if (loadError != null) {
+            item {
+                PaperCard {
+                    Text(
+                        loadError ?: "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Danger,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { scope.launch { refreshProfiles() } },
+                        enabled = busyAction == null,
+                    ) { Text("重试") }
+                }
+            }
+        }
+        if (profiles == null && loadError == null) {
+            item { LoadingRow("正在打开模型配置…") }
+        }
+        if (profiles?.isEmpty() == true) {
+            item {
+                EmptyState(
+                    "还没有模型配置",
+                    "点上面的「新增配置」，填接口地址、模型名和密钥就能开始聊。" +
+                        "默认模型是 $DEFAULT_MODEL_NAME。",
+                )
+            }
+        }
+        items(profiles.orEmpty(), key = { it.id }) { profile ->
+            PaperCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        profile.name.ifBlank { "未命名配置" },
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (profile.isPrimary) {
+                        ModelRolePill("主用", primary = true)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    if (profile.isFallback) {
+                        ModelRolePill("备用", primary = false)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "模型：${profile.model.ifBlank { "还没填模型名" }}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (profile.baseUrl.isNotBlank()) {
+                    Text(
+                        profile.baseUrl,
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
+                Text(
+                    if (profile.apiKeySet) {
+                        "密钥：已填" +
+                            if (profile.apiKeyMasked.isNotBlank()) {
+                                " ${profile.apiKeyMasked}"
+                            } else ""
+                    } else "密钥：还没填",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                testResults[profile.id]?.let { result ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        result,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (testOk[profile.id] == true) {
+                            Palette.Accent
+                        } else Palette.Danger,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row {
+                    OutlinedButton(
+                        onClick = { testConnection(profile) },
+                        enabled = busyAction == null,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            if (busyAction == "test-${profile.id}") "测试中…" else "测试连接"
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { editing = profile },
+                        enabled = busyAction == null,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("编辑") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { confirmDelete = profile },
+                        enabled = busyAction == null,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("删除", color = Palette.Danger) }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row {
+                    OutlinedButton(
+                        onClick = { setRole(profile, primary = true) },
+                        enabled = busyAction == null && !profile.isPrimary,
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (profile.isPrimary) "已是主用" else "设为主用") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { setRole(profile, primary = false) },
+                        enabled = busyAction == null && !profile.isFallback,
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (profile.isFallback) "已是备用" else "设为备用") }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(32.dp)) }
+    }
+
+    confirmDelete?.let { profile ->
+        ConfirmDialog(
+            title = "删除这套配置？",
+            text = buildString {
+                append("「${profile.name.ifBlank { "未命名配置" }}」会被删掉，保存的密钥也一起删。")
+                if (profile.isPrimary) {
+                    append("它现在是主用，删掉后如果没有主用了，记得把另一套设为主用。")
+                } else if (profile.isFallback) {
+                    append("它现在是备用，删掉后主用连不上时就没有自动切换了。")
+                }
+            },
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { confirmDelete = null },
+            onConfirm = {
+                confirmDelete = null
+                deleteProfile(profile)
+            },
+        )
+    }
+}
+
+/**
+ * 新增/编辑一套模型配置。失败时停留在表单并中文提示，已填内容原样保留；
+ * 编辑时密钥留空表示不改。已保存的配置可拉取接口模型列表点选填入。
+ */
+@Composable
+private fun ModelProfileForm(
+    initial: ModelProfile?,
+    onCancel: () -> Unit,
+    onSaved: (Boolean) -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var baseUrl by remember {
+        mutableStateOf(initial?.baseUrl?.ifBlank { DEFAULT_BASE_URL } ?: DEFAULT_BASE_URL)
+    }
+    var model by remember {
+        mutableStateOf(initial?.model?.ifBlank { DEFAULT_MODEL_NAME } ?: DEFAULT_MODEL_NAME)
+    }
+    var apiKey by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var fetching by remember { mutableStateOf(false) }
+    var formError by remember { mutableStateOf<String?>(null) }
+    var fetchError by remember { mutableStateOf<String?>(null) }
+    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fetchedOnce by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    // 拉取列表用的是已保存的地址和密钥；这两样改过就先保存再拉，
+    // 免得拉到旧接口的列表还以为是新接口的。
+    val savedConfigChanged = initial != null &&
+        (baseUrl.trim() != initial.baseUrl || apiKey.isNotBlank())
+
+    fun save() {
+        if (saving) return
+        formError = when {
+            name.isBlank() -> "给这套配置起个名字吧，比如 DeepSeek。"
+            baseUrl.isBlank() -> "接口地址还没填。"
+            !baseUrl.trim().startsWith("http://") &&
+                !baseUrl.trim().startsWith("https://") ->
+                "接口地址要以 http:// 或 https:// 开头。"
+            model.isBlank() -> "模型名还没填，比如 $DEFAULT_MODEL_NAME。"
+            else -> null
+        }
+        if (formError != null) return
+        saving = true
+        val fields = JSONObject()
+            .put("name", name.trim())
+            .put("base_url", baseUrl.trim())
+            .put("model", model.trim())
+        // 编辑时带上当前主用/备用标记，免得全量替换把角色清掉；
+        // 新增不传，交给后端定（第一套通常自动成主用）。
+        if (initial != null) {
+            fields.put("is_primary", initial.isPrimary)
+            fields.put("is_fallback", initial.isFallback)
+        }
+        // 密钥留空不传：编辑时表示不改已保存的，新增时表示先不填。
+        if (apiKey.isNotBlank()) fields.put("api_key", apiKey.trim())
+        scope.launch {
+            runCatching {
+                if (initial == null) Api.createModelProfile(fields)
+                else Api.updateModelProfile(initial.id, fields)
+            }.onSuccess {
+                onSaved(initial == null)
+            }.onFailure {
+                // 失败保留表单：已填内容（含刚输入的密钥）都不动，改好再保存。
+                formError = "保存失败：" + modelChineseError(it, "再试一次。") +
+                    " 你填的内容都还在，改好再保存。"
+            }
+            saving = false
+        }
+    }
+
+    fun fetchModels() {
+        val id = initial?.id ?: return
+        if (fetching || saving || savedConfigChanged) return
+        fetching = true
+        fetchError = null
+        scope.launch {
+            runCatching { Api.modelProfileModels(id) }
+                .onSuccess {
+                    fetchedModels = it
+                    fetchedOnce = true
+                    if (it.isEmpty()) {
+                        fetchError = "这个接口没返回可用模型，可以手动填模型名。"
+                    }
+                }
+                .onFailure {
+                    fetchError = "拉取失败：" + modelChineseError(it, "再试一次。") +
+                        " 表单内容都还在，也可以手动填模型名。"
+                }
+            fetching = false
+        }
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            ScreenHeader(
+                if (initial == null) "新增模型配置" else "编辑模型配置",
+                if (initial == null) "填好就能聊，之后随时能改" else "密钥留空就不改已保存的",
+                onCancel,
+            )
+            PaperCard {
+                LabeledField("配置名称", name, { name = it }, "比如 DeepSeek")
+                LabeledField(
+                    "接口地址", baseUrl, { baseUrl = it },
+                    "比如 $DEFAULT_BASE_URL",
+                    keyboardType = KeyboardType.Uri,
+                )
+                LabeledField("模型名", model, { model = it }, "比如 $DEFAULT_MODEL_NAME")
+                Text(
+                    "默认模型是 $DEFAULT_MODEL_NAME；以前填的已停用模型会自动切换为它，" +
+                        "不用手动改。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                LabeledField(
+                    "密钥", apiKey, { apiKey = it },
+                    when {
+                        initial == null -> "填入你的 API 密钥（本地模型可留空）"
+                        initial.apiKeySet && initial.apiKeyMasked.isNotBlank() ->
+                            "已保存 ${initial.apiKeyMasked}，不填则不改"
+                        initial.apiKeySet -> "已保存，不填则不改"
+                        else -> "还没填密钥，填入你的 API 密钥"
+                    },
+                    password = true,
+                    keyboardType = KeyboardType.Password,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "密钥只存本机，不随备份导出；列表里只显示已填和掩码。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+            }
+            formError?.let {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Danger,
+                )
+            }
+        }
+        if (initial == null) {
+            item {
+                Text(
+                    "保存后，回到这套配置点「编辑」，就能拉取接口的模型列表点选填入；" +
+                        "也可以现在直接手填模型名。",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
+            }
+        } else {
+            item {
+                PaperCard {
+                    Text("从接口拉取模型", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (savedConfigChanged) {
+                            "接口地址或密钥改过了，先保存再拉取，拉到的才是新接口的列表。"
+                        } else {
+                            "按已保存的地址和密钥拉取，点一个模型名就填进上面的模型名。"
+                        },
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { fetchModels() },
+                        enabled = !fetching && !saving && !savedConfigChanged,
+                    ) { Text(if (fetching) "正在拉取…" else "拉取模型列表") }
+                    fetchError?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Palette.Danger,
+                        )
+                    }
+                    if (fetchedOnce && fetchedModels.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "点选填入：",
+                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                        )
+                    }
+                }
+            }
+            items(fetchedModels, key = { it }) { modelName ->
+                PaperCard(
+                    onClick = {
+                        model = modelName
+                        formError = null
+                        showMessage("已填入模型 $modelName，记得点保存。")
+                    }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            modelName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (modelName == model.trim()) {
+                            Text(
+                                "已填入 ✓",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Palette.Accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Button(
+                onClick = { save() },
+                enabled = !saving && !fetching,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+            ) {
+                Text(
+                    when {
+                        saving -> "正在保存…"
+                        initial == null -> "新增配置"
+                        else -> "保存修改"
+                    }
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onCancel,
+                enabled = !saving,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("取消") }
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+}
+
+/**
+ * 分角色导出 / 导入（0.0.17 起统一放在数据与备份页）：
+ * 导出只带选中的一位（聊天、记忆、世界书等都跟着她），
+ * 导入把文件里的那一位作为新角色加入，不覆盖现有角色和全局设置。
+ */
+@Composable
+private fun CharacterTransferCard(
+    characters: List<CharacterItem>,
+    showMessage: (String) -> Unit,
+    onCharacterImported: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var selectedId by remember(characters) {
+        mutableStateOf(characters.firstOrNull()?.id ?: -1L)
+    }
+    val character = characters.firstOrNull { it.id == selectedId }
+        ?: characters.firstOrNull()
+    var exporting by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var pendingImport by remember { mutableStateOf<JSONObject?>(null) }
+    var pendingImportName by remember { mutableStateOf("") }
+    // D批口令加密：导出先选不加密/设口令，口令只暂存到写完文件就清；
+    // 导入遇到加密信封先弹口令框，解开前不进确认导入。
+    var showExportEncryption by remember { mutableStateOf(false) }
+    var exportPassword by remember { mutableStateOf<String?>(null) }
+    var pendingEncryptedImport by remember { mutableStateOf<JSONObject?>(null) }
+    var importPasswordError by remember { mutableStateOf<String?>(null) }
+    var unlocking by remember { mutableStateOf(false) }
+
+    val exportCreator = rememberSafeFileCreator(
+        showMessage,
+        onCreated = { uri ->
+            val password = exportPassword
+            exportPassword = null
+            scope.launch {
+                runCatching {
+                    val (file, skipped) =
+                        Api.exportCharacterBackup(character?.id ?: error("还没有角色"))
+                    // 加密与大 JSON 序列化移后台，不卡主线程（B批/D批）。
+                    val text = withContext(Dispatchers.IO) {
+                        encryptBackupTextIfNeeded(file, password)
+                    }
+                    writeUriTextSafely(context, uri, text)
+                    skipped
+                }.onSuccess { skipped ->
+                    showMessage(
+                        "已导出" + (character?.name ?: "这一位") +
+                            (if (password != null) "（已用口令加密，导入时要输口令，忘了就打不开了）。" else "。") +
+                            "这个文件只带TA一位，导入时会作为新角色加入。" +
+                            if (skipped > 0) "但有 $skipped 项数据未能包含进备份，详情见运行日志。" else ""
+                    )
+                }.onFailure {
+                    showMessage(friendlyError(it, "导出失败，再试一次。"))
+                }
+                exporting = false
+            }
+        },
+        onCancelled = {
+            exporting = false
+            exportPassword = null
+        },
+    )
+    val importPicker = rememberSafeFilePicker(showMessage) { uri ->
+        if (importing || exporting) return@rememberSafeFilePicker
+        importing = true
+        scope.launch {
+            runCatching {
+                val text = readUriTextBounded(
+                    context, uri,
+                    maxBytes = MAX_BACKUP_BYTES,
+                    tooLargeMessage = "这个文件太大了（超过 50MB），不像单角色导出文件。请重新选一个。",
+                )
+                withContext(Dispatchers.IO) {
+                    val parsed = runCatching {
+                        JSONObject(text.trim().trimStart('\uFEFF'))
+                    }.getOrElse {
+                        throw IllegalArgumentException(
+                            "这个文件读不出来，请选择从这里导出的单角色文件。"
+                        )
+                    }
+                    // 加密信封先弹口令框（name=null 标记），解开后再验形状；
+                    // 旧明文照常直接验。
+                    if (BackupCrypto.isEncryptedBackup(parsed)) {
+                        parsed to null
+                    } else {
+                        val name = Api.characterBackupName(parsed)
+                        if (name.isBlank()) {
+                            throw IllegalArgumentException(
+                                "这不是单角色导出文件。请选择从这里导出的那一位角色文件；" +
+                                    "全量备份请用上面的「导入备份」。"
+                            )
+                        }
+                        parsed to name
+                    }
+                }
+            }.onSuccess { (file, name) ->
+                if (name == null) {
+                    pendingEncryptedImport = file
+                    importPasswordError = null
+                } else {
+                    pendingImport = file
+                    pendingImportName = name
+                }
+            }.onFailure {
+                showMessage(friendlyError(it, "这个文件读不出来，请重新选一个。"))
+            }
+            importing = false
+        }
+    }
+
+    PaperCard {
+        Text("分角色导出 / 导入", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "只导出选中的一位，连同TA的聊天、记忆、世界书和日记，导出时可以选不加密或设口令加密；" +
+                "也可以把之前导出的单角色文件带回来，会作为新角色加入，不会覆盖现有的角色。",
+            style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+        )
+        if (characters.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            ChoiceChips(
+                characters.map { it.name },
+                character?.name ?: "",
+            ) { name ->
+                characters.firstOrNull { it.name == name }?.let { selectedId = it.id }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = {
+                    if (exporting || importing) return@Button
+                    // 先选不加密/设口令（D批），选完再打开保存选择器。
+                    showExportEncryption = true
+                },
+                enabled = !exporting && !importing && character != null,
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+            ) { Text(if (exporting) "正在导出…" else "导出这一位") }
+            OutlinedButton(
+                onClick = { if (!exporting && !importing) importPicker() },
+                enabled = !exporting && !importing,
+            ) { Text(if (importing) "正在读取…" else "导入一位角色") }
+        }
+    }
+
+    BackupEncryptionDialogs(
+        exportTitle = "导出「${character?.name ?: "这一位"}」",
+        showExportEncryption = showExportEncryption,
+        onDismissExportEncryption = { showExportEncryption = false },
+        onChooseExportEncryption = { password ->
+            showExportEncryption = false
+            exportPassword = password
+            exporting = true
+            val safeName = (character?.name ?: "角色")
+                .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "")
+                .ifBlank { "角色" }
+            val date = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
+            exportCreator("tazai-$safeName-$date.json")
+        },
+        showImportPassword = pendingEncryptedImport != null,
+        importPasswordError = importPasswordError,
+        unlocking = unlocking,
+        onDismissImportPassword = {
+            pendingEncryptedImport = null
+            importPasswordError = null
+        },
+        onSubmitImportPassword = { password ->
+            val envelope = pendingEncryptedImport
+            if (envelope != null && !unlocking) {
+                unlocking = true
+                importPasswordError = null
+                scope.launch {
+                    // 解密+验形状都在后台；错口令只报错、弹窗不关，
+                    // 没解开之前绝不导入，也不碰现有数据。
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            val plain = decryptBackupWithPassword(envelope, password)
+                            val name = Api.characterBackupName(plain)
+                            if (name.isBlank()) {
+                                throw IllegalArgumentException(
+                                    "这不是单角色导出文件。请选择从这里导出的那一位角色文件；" +
+                                        "全量备份请用上面的「导入备份」。"
+                                )
+                            }
+                            plain to name
+                        }
+                    }.onSuccess { (file, name) ->
+                        pendingEncryptedImport = null
+                        pendingImport = file
+                        pendingImportName = name
+                    }.onFailure {
+                        importPasswordError = backupUnlockErrorText(it)
+                    }
+                    unlocking = false
+                }
+            }
+        },
+    )
+
+    pendingImport?.let { file ->
+        ConfirmDialog(
+            title = "导入「$pendingImportName」？",
+            text = "TA会作为一位新角色加入，聊天、记忆和世界书一起带回来；" +
+                "不会覆盖现有的角色，也不会改你的模型和全局设置。",
+            confirmLabel = "导入",
+            onDismiss = { if (!importing) pendingImport = null },
+            onConfirm = {
+                if (importing) return@ConfirmDialog
+                importing = true
+                scope.launch {
+                    runCatching { Api.importCharacterBackup(file) }
+                        .onSuccess { (name, skipped) ->
+                            pendingImport = null
+                            showMessage(
+                                "「$name」带回来了，去对话列表里就能找到TA。" +
+                                    if (skipped > 0) "有 $skipped 项无效数据被跳过。" else ""
+                            )
+                            // 先刷新角色列表，再后台记日志：
+                            // 记日志慢也不能挡住新角色出现在列表里。
+                            // 只记成败，不记角色名字和文件内容。
+                            onCharacterImported()
+                            Api.logEventAsync(
+                                "character_import_success",
+                                "单角色备份导入成功（新增 1 位角色）",
+                            )
+                        }
+                        .onFailure {
+                            val message =
+                                friendlyError(it, "导入失败，请确认这是单角色导出文件。")
+                            showMessage(message + "已选的文件还在，可以再试一次。")
+                            Api.logEventAsync(
+                                "character_import_failed",
+                                "单角色备份导入失败：$message",
+                            )
+                        }
+                    importing = false
+                }
+            },
+        )
+    }
+}
+
+
+/** 导出文本：设了口令就加密成信封，没设就明文（D批）。在后台线程调用。 */
+private fun encryptBackupTextIfNeeded(backup: JSONObject, password: String?): String {
+    if (password == null) return backup.toString()
+    val chars = password.toCharArray()
+    try {
+        return BackupCrypto.encryptBackup(backup, chars).toString()
+    } finally {
+        chars.fill('\u0000')
+    }
+}
+
+/** 解密加密信封（D批）。在后台线程调用；错口令抛中文报错，不产生部分结果。 */
+private fun decryptBackupWithPassword(envelope: JSONObject, password: String): JSONObject {
+    val chars = password.toCharArray()
+    try {
+        return BackupCrypto.decryptBackup(envelope, chars)
+    } finally {
+        chars.fill('\u0000')
+    }
+}
+
+/** 打开加密备份失败的提示：中文报错原样，其余走通用翻译。 */
+private fun backupUnlockErrorText(e: Throwable): String =
+    (e as? IllegalArgumentException)?.message?.takeIf { it.isNotBlank() }
+        ?: friendlyError(e, "这份加密备份打不开，请确认口令后再试。")
+
+/** 验全量备份形状，返回角色数；形状不对抛中文报错（明文/解密后共用）。 */
+private fun validateFullBackup(parsed: JSONObject): Int {
+    if (parsed.optString("app") != "tazai") {
+        throw IllegalArgumentException("这不是《TA在》的备份文件，没法导入。")
+    }
+    if (parsed.optInt("backup_version", -1) != 1) {
+        throw IllegalArgumentException("备份版本不支持，请用当前版本重新导出。")
+    }
+    val characters = parsed.optJSONArray("characters")
+        ?: throw IllegalArgumentException("备份里没有角色数据，文件可能损坏。")
+    return characters.length()
+}
+
+/**
+ * 数据与备份：导出为 JSON 文件（密钥不进备份，可选口令加密），
+ * 导入可选合并或覆盖恢复。导入成功后经 onImported 刷新角色列表。
+ */
+@Composable
+fun DataScreen(
+    characters: List<CharacterItem>,
+    onBack: () -> Unit,
+    showMessage: (String) -> Unit,
+    onImported: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var exporting by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var pendingImport by remember { mutableStateOf<JSONObject?>(null) }
+    var pendingImportCount by remember { mutableStateOf(0) }
+    var confirmReplace by remember { mutableStateOf(false) }
+    // D批口令加密：与单角色同一套，口令只暂存到写完/解开就清。
+    var showExportEncryption by remember { mutableStateOf(false) }
+    var exportPassword by remember { mutableStateOf<String?>(null) }
+    var pendingEncryptedImport by remember { mutableStateOf<JSONObject?>(null) }
+    var importPasswordError by remember { mutableStateOf<String?>(null) }
+    var unlocking by remember { mutableStateOf(false) }
+
+    // CreateDocument 恢复 application/json：部分荣耀机型对通配 mime
+    // 匹配不稳定，会误报没有文件管理器；备份本身就是 JSON 文件。
+    val exportLauncher = rememberSafeFileCreator(
+        showMessage,
+        onCreated = { uri ->
+        // 选好位置后再取备份数据并写文件：不在打开选择器前长时间异步等待
+        // 再 launch（页面状态变化时 launch 容易抛异常），也不把整份备份
+        // 一直攥在内存里等用户选位置。
+        val password = exportPassword
+        exportPassword = null
+        scope.launch {
+            runCatching {
+                val backup = Api.exportBackup()
+                // 紧凑格式写出：不做缩进美化，省内存、文件也更小。
+                // 加密与大 JSON 序列化移后台，不卡主线程（B批/D批）。
+                val text = withContext(Dispatchers.IO) {
+                    encryptBackupTextIfNeeded(backup, password)
+                }
+                writeUriTextSafely(context, uri, text)
+                backupSkippedCount(backup) to backupMarkedIncomplete(backup)
+            }.onSuccess { (skipped, incomplete) ->
+                showMessage(
+                    (if (password != null) {
+                        "备份已加密导出，导入时要输口令，忘了就打不开了。"
+                    } else {
+                        "备份已导出。"
+                    }) + "密钥不在备份里，换手机后要重新填。" + when {
+                        skipped > 0 -> "但有 $skipped 项数据未能包含进备份，详情见运行日志。"
+                        incomplete -> "但备份可能不完整，详情见运行日志。"
+                        else -> ""
+                    }
+                )
+            }.onFailure {
+                showMessage(
+                    friendlyError(it, "备份导出失败，再试一次。")
+                )
+            }
+            exporting = false
+        }
+        },
+        onCancelled = {
+            exporting = false
+            exportPassword = null
+        },
+    )
+
+    fun doImport(backup: JSONObject, mode: String) {
+        if (importing) return
+        importing = true
+        scope.launch {
+            val modeLabel = if (mode == "replace") "覆盖恢复" else "合并导入"
+            var failureMessage: String? = null
+            val result = runCatching { Api.importBackup(backup, mode) }
+            result
+                .onSuccess { imported ->
+                    pendingImport = null
+                    val skippedNote =
+                        if (imported.skippedCount > 0) {
+                            "有 ${imported.skippedCount} 项无效数据被跳过。"
+                        } else ""
+                    showMessage(
+                        (if (mode == "replace") {
+                            "恢复完成，带回了 ${imported.importedCharacters} 位角色。"
+                        } else {
+                            "合并导入完成，带回了 ${imported.importedCharacters} 位角色。"
+                        }) + skippedNote
+                    )
+                    // 导入成功立刻刷新角色列表，不等记日志。
+                    onImported()
+                }
+                .onFailure {
+                    // 失败保留已选备份，可以换一种方式或直接重试，不用重选文件。
+                    val message =
+                        friendlyError(it, "导入失败，请确认这是《TA在》的备份文件。")
+                    failureMessage = message
+                    showMessage(message + "已选的备份还在，可以再试一次。")
+                }
+            importing = false
+            // 成功/失败都记一笔运行日志，方便事后排查。后台记：
+            // 不等它写完才放行，用户立刻切页也不会把这条取消掉；
+            // 内部吞错并脱敏，记不上也不影响导入结果。
+            // 只记方式和人数，不记备份内容、角色名字。
+            val imported = result.getOrNull()
+            if (imported != null) {
+                Api.logEventAsync(
+                    "backup_import_success",
+                    "备份导入成功（$modeLabel，带回 ${imported.importedCharacters} 位角色，" +
+                        "跳过 ${imported.skippedCount} 项）",
+                )
+            } else {
+                Api.logEventAsync(
+                    "backup_import_failed",
+                    "备份导入失败（$modeLabel）：${failureMessage ?: "导入失败。"}",
+                )
+            }
+        }
+    }
+
+    val importLauncher = rememberSafeFilePicker(showMessage) { uri ->
+        if (importing) return@rememberSafeFilePicker
+        importing = true
+        scope.launch {
+            runCatching {
+                val text = readUriTextBounded(
+                    context, uri,
+                    maxBytes = MAX_BACKUP_BYTES,
+                    tooLargeMessage = "这个备份文件太大了（超过 50MB），请确认选对了文件。",
+                )
+                withContext(Dispatchers.IO) {
+                    val parsed = runCatching {
+                        JSONObject(text.trim().trimStart('\uFEFF'))
+                    }.getOrElse {
+                        throw IllegalArgumentException(
+                            "这个文件读不出来，请确认是《TA在》的备份 JSON。"
+                        )
+                    }
+                    // 加密信封先弹口令框（count=-1 标记），解开后再验形状；
+                    // 旧明文先在本地验备份形状，选错文件立刻中文提示。
+                    if (BackupCrypto.isEncryptedBackup(parsed)) {
+                        parsed to -1
+                    } else {
+                        parsed to validateFullBackup(parsed)
+                    }
+                }
+            }.onSuccess { (backup, count) ->
+                if (count < 0) {
+                    pendingEncryptedImport = backup
+                    importPasswordError = null
+                } else {
+                    pendingImport = backup
+                    pendingImportCount = count
+                }
+            }
+                .onFailure {
+                    // 选错文件/文件损坏也算导入失败，同样记一笔
+                    // （只记原因，不记文件名和文件内容）。
+                    val message =
+                        friendlyError(it, "这个文件读不出来，请确认是备份 JSON。")
+                    showMessage(message)
+                    Api.logEventAsync(
+                        "backup_import_failed",
+                        "备份导入失败（读取备份文件）：$message",
+                    )
+                }
+            importing = false
+        }
+    }
+
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        item {
+            ScreenHeader("数据与备份", "", onBack)
+            PaperCard {
+                Text("全部在本机", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "角色、聊天、记忆、世界书都存在这台手机的本地数据库里，不经过任何服务器（模型接口除外）。覆盖安装新版本不会丢数据。" +
+                        "系统自动备份已关闭，整库和密钥都不会随系统备份带走；换手机或重装前，请先在下面手动导出备份。",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            PaperCard {
+                Text("导出备份", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "把全部角色、聊天、记忆和世界书存成一个 JSON 文件，换手机或重装时可以带回来。导出时可以选不加密或设口令加密；" +
+                        "模型密钥不进备份文件（加密也不带），恢复后要重新填。",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        if (exporting || importing) return@Button
+                        // 先选不加密/设口令（D批），选完再打开保存选择器。
+                        showExportEncryption = true
+                    },
+                    enabled = !exporting && !importing,
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                ) { Text(if (exporting) "正在导出…" else "导出备份文件") }
+            }
+            Spacer(Modifier.height(14.dp))
+            PaperCard {
+                Text("导入备份", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "选一个之前导出的备份文件。合并导入会把备份里的角色加进来，不动现有的；覆盖恢复会用备份替换现在的一切。",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (!exporting && !importing) {
+                            importLauncher()
+                        }
+                    },
+                    enabled = !exporting && !importing,
+                ) { Text(if (importing) "正在导入…" else "选择备份文件") }
+            }
+            Spacer(Modifier.height(14.dp))
+            CharacterTransferCard(characters, showMessage, onImported)
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    BackupEncryptionDialogs(
+        exportTitle = "导出备份",
+        showExportEncryption = showExportEncryption,
+        onDismissExportEncryption = { showExportEncryption = false },
+        onChooseExportEncryption = { password ->
+            showExportEncryption = false
+            exportPassword = password
+            exporting = true
+            val date = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
+            // 选完加密方式立刻打开保存选择器；launch 失败把状态复位，
+            // 不能卡在「导出中」，更不能闪退。
+            exportLauncher("tazai-backup-$date.json")
+        },
+        showImportPassword = pendingEncryptedImport != null,
+        importPasswordError = importPasswordError,
+        unlocking = unlocking,
+        onDismissImportPassword = {
+            pendingEncryptedImport = null
+            importPasswordError = null
+        },
+        onSubmitImportPassword = { password ->
+            val envelope = pendingEncryptedImport
+            if (envelope != null && !unlocking) {
+                unlocking = true
+                importPasswordError = null
+                scope.launch {
+                    // 解密+验形状都在后台；错口令只报错、弹窗不关，
+                    // 没解开之前绝不导入，也不碰现有数据。
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            val plain = decryptBackupWithPassword(envelope, password)
+                            plain to validateFullBackup(plain)
+                        }
+                    }.onSuccess { (backup, count) ->
+                        pendingEncryptedImport = null
+                        pendingImport = backup
+                        pendingImportCount = count
+                    }.onFailure {
+                        importPasswordError = backupUnlockErrorText(it)
+                        Api.logEventAsync(
+                            "backup_import_failed",
+                            "备份导入失败（打开加密备份）：${importPasswordError ?: "口令不对。"}",
+                        )
+                    }
+                    unlocking = false
+                }
+            }
+        },
+    )
+
+    pendingImport?.let { backup ->
+        ThemedDialog(
+            title = "导入备份",
+            onDismiss = { if (!importing) pendingImport = null },
+            content = {
+                Column {
+                    Text(
+                        "这份备份里有 $pendingImportCount 位角色。想怎么导入？",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = { doImport(backup, "merge") },
+                        enabled = !importing,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                    ) { Text("合并导入（保留现有角色）") }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { confirmReplace = true },
+                        enabled = !importing,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) { Text("覆盖恢复（替换现在的一切）", color = Palette.Danger) }
+                }
+            },
+            buttons = {
+                OutlinedButton(
+                    onClick = { pendingImport = null },
+                    enabled = !importing,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Palette.AccentSoft,
+                        contentColor = Palette.Ink,
+                    ),
+                    border = null,
+                ) { Text("取消") }
+            },
+        )
+    }
+
+    if (confirmReplace) {
+        ConfirmDialog(
+            title = "真的要覆盖恢复？",
+            text = "现在这台手机上的全部角色、聊天、记忆和世界书都会被备份内容替换，删掉的找不回来。建议先导出一份当前备份再继续。",
+            confirmLabel = "覆盖恢复",
+            danger = true,
+            onDismiss = { confirmReplace = false },
+            onConfirm = {
+                confirmReplace = false
+                pendingImport?.let { doImport(it, "replace") }
+            },
+        )
+    }
+}
+
+/**
+ * 运行日志（「我」→运行日志）：GET /logs 显示全文，可刷新、
+ * 导出为 tazai-log.txt、清空（清空前弹确认）。
+ * 导出复用全局文件创建器（rememberSafeFileCreator），和备份导出同一条路；
+ * 选好位置后再拉最新日志写入，不把旧内容导出出去。
+ * 显示与导出拿到的都是 Api.logs() 脱敏后的文本，密钥形状的内容
+ * 不会原样出现在页面上或导出文件里。
+ */
+@Composable
+fun LogsScreen(
+    onBack: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var logText by remember { mutableStateOf<String?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val busy = refreshing || exporting || clearing
+
+    suspend fun refreshLogs() {
+        if (refreshing) return
+        refreshing = true
+        runCatching { Api.logs() }
+            .onSuccess {
+                logText = it
+                loadError = null
+            }
+            .onFailure {
+                // 刷新失败保留已显示的旧日志，只提示，不把页面清空。
+                loadError = friendlyError(it, "日志读取失败，再试一次。")
+                if (logText != null) showMessage(loadError ?: "日志读取失败，再试一次。")
+            }
+        refreshing = false
+    }
+
+    LaunchedEffect(Unit) { refreshLogs() }
+
+    val exportLauncher = rememberSafeFileCreator(
+        showMessage,
+        onCreated = { uri ->
+            scope.launch {
+                runCatching {
+                    val text = Api.logs()
+                    logText = text
+                    loadError = null
+                    writeUriTextSafely(context, uri, text)
+                    text
+                }.onSuccess { text ->
+                    showMessage(
+                        if (text.isBlank()) "日志已导出（当前没有日志内容）。"
+                        else "日志已导出。"
+                    )
+                }.onFailure {
+                    showMessage(friendlyError(it, "日志导出失败，再试一次。"))
+                }
+                exporting = false
+            }
+        },
+        onCancelled = { exporting = false },
+    )
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            ScreenHeader("运行日志", "出问题时看看，或导出发出来排查", onBack)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { scope.launch { refreshLogs() } },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (refreshing) "刷新中…" else "刷新") }
+                Button(
+                    onClick = {
+                        if (busy) return@Button
+                        exporting = true
+                        exportLauncher("tazai-log.txt")
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                ) { Text(if (exporting) "导出中…" else "导出日志") }
+                OutlinedButton(
+                    onClick = { confirmClear = true },
+                    enabled = !busy && !logText.isNullOrBlank(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        if (clearing) "清空中…" else "清空",
+                        color = Palette.Danger,
+                    )
+                }
+            }
+        }
+        when {
+            logText == null && loadError == null -> item {
+                LoadingRow("正在读取日志…")
+            }
+            logText == null -> item {
+                PaperCard {
+                    Text(
+                        loadError ?: "日志读取失败，再试一次。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Danger,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { scope.launch { refreshLogs() } },
+                        enabled = !busy,
+                    ) { Text("重试") }
+                }
+            }
+            logText.isNullOrBlank() -> item {
+                EmptyState("暂无日志", "应用运行后，关键事件会记在这里。")
+            }
+            else -> item {
+                PaperCard {
+                    SelectionContainer {
+                        Text(
+                            logText.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = Palette.Ink,
+                        )
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(32.dp)) }
+    }
+
+    if (confirmClear) {
+        ConfirmDialog(
+            title = "清空运行日志？",
+            text = "清空后这些记录就找不回来了。如果正要排查问题，建议先导出一份再清空。",
+            confirmLabel = "清空",
+            danger = true,
+            onDismiss = { confirmClear = false },
+            onConfirm = {
+                confirmClear = false
+                if (busy) return@ConfirmDialog
+                clearing = true
+                scope.launch {
+                    runCatching { Api.clearLogs() }
+                        .onSuccess {
+                            logText = ""
+                            loadError = null
+                            showMessage("日志已清空。")
+                        }
+                        .onFailure {
+                            showMessage(friendlyError(it, "清空失败，再试一次。"))
+                        }
+                    clearing = false
+                }
+            },
+        )
+    }
+}
+
+/** 检查更新：手动强制刷新 GitHub 最新发布（不走限流的 REST API），有新版弹下载安装窗。 */
+@Composable
+fun UpdateScreen(
+    onBack: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var update by remember { mutableStateOf<UpdateInfo?>(null) }
+    var resultText by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        item {
+            ScreenHeader("检查更新", "", onBack)
+            PaperCard {
+                Text(
+                    "《TA在》${AppUpdate.currentVersionName(context)}",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "新版本发布后，打开应用会自动提醒；也可以在这里手动检查。升级是覆盖安装，角色、聊天和记忆都不会丢。",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
+                resultText?.let {
+                    Spacer(Modifier.height(10.dp))
+                    Text(it, style = MaterialTheme.typography.bodyMedium, color = Palette.Accent)
+                }
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        checking = true
+                        resultText = null
+                        scope.launch {
+                            runCatching { AppUpdate.checkForUpdate(context, forceRefresh = true) }
+                                .onSuccess { info ->
+                                    if (info != null) {
+                                        update = info
+                                    } else {
+                                        resultText = "已经是最新版本了。"
+                                    }
+                                }
+                                .onFailure {
+                                    showMessage(friendlyError(it, "检查更新失败，稍后再试。"))
+                                }
+                            checking = false
+                        }
+                    },
+                    enabled = !checking,
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                ) { Text(if (checking) "正在检查…" else "检查更新") }
+            }
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    update?.let { info ->
+        UpdateDialog(info = info, onDismiss = { update = null })
+    }
+}
+
+
+/** 天气查询时间人话：ISO 时间戳转「今天 10:32」一类，读不出原样截断。 */
+private fun weatherTimeLabel(iso: String): String {
+    return runCatching {
+        val instant = java.time.Instant.parse(iso)
+        val local = instant.atZone(java.time.ZoneId.systemDefault())
+        val today = java.time.LocalDate.now()
+        val day = when (local.toLocalDate()) {
+            today -> "今天"
+            today.minusDays(1) -> "昨天"
+            else -> "${local.monthValue}月${local.dayOfMonth}日"
+        }
+        day + " " + String.format("%02d:%02d", local.hour, local.minute)
+    }.getOrDefault(iso.take(16))
+}
