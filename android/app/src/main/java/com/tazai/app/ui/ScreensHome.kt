@@ -62,6 +62,7 @@ import com.tazai.app.data.friendlyError
 import com.tazai.app.data.ImportPreview
 import com.tazai.app.data.parseMessageTimeMillis
 import com.tazai.app.data.PluginTemplateInfo
+import com.tazai.app.data.defaultModeSwitches
 import com.tazai.app.data.timeSeparatorLabel
 import com.tazai.app.data.statusCapsuleInnerWidthDp
 import com.tazai.app.data.statusCapsuleOverflowPx
@@ -87,16 +88,16 @@ fun CharacterListScreen(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.headlineMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(2.dp))
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                 }
                 Column {
                     Button(
@@ -117,7 +118,7 @@ fun CharacterListScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(10.dp))
         }
         if (loading) {
             item { LoadingRow() }
@@ -153,15 +154,15 @@ fun CharacterListScreen(
             items(characters, key = { it.id }) { c ->
                 if (journalMode) {
                     // 手账页（0.0.20 精简）：标题+阶段徽章，仅更新时多一行提示+红点。
-                    PaperCard(onClick = { onOpen(c) }) {
+                    PaperCard(onClick = { onOpen(c) }, contentPadding = 12.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(c.name, c.avatarPath)
-                            Spacer(Modifier.width(14.dp))
+                            Avatar(c.name, c.avatarPath, size = 44)
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         c.name + "的手账",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.bodyLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -203,15 +204,15 @@ fun CharacterListScreen(
                     }
                 } else {
                     // 对话页：聊天列表——最近一条消息与时间，像微信列表。
-                    PaperCard(onClick = { onOpen(c) }) {
+                    PaperCard(onClick = { onOpen(c) }, contentPadding = 12.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(c.name, c.avatarPath)
-                            Spacer(Modifier.width(14.dp))
+                            Avatar(c.name, c.avatarPath, size = 44)
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         c.name,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.bodyLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         // 名字长时先省略名字，胶囊固定宽不被挤。
@@ -235,7 +236,7 @@ fun CharacterListScreen(
                                         )
                                     }
                                 }
-                                Spacer(Modifier.height(3.dp))
+                                Spacer(Modifier.height(2.dp))
                                 Text(
                                     when {
                                         c.lastMessage.isNotBlank() && c.lastMessageRole == "user" ->
@@ -246,7 +247,7 @@ fun CharacterListScreen(
                                             "还没聊过，点进去说第一句",
                                         ).joinToString(" · ")
                                     },
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = Palette.Muted,
                                     maxLines = 1,
                                 )
@@ -256,7 +257,7 @@ fun CharacterListScreen(
                 }
             }
         }
-        item { Spacer(Modifier.height(28.dp)) }
+        item { Spacer(Modifier.height(18.dp)) }
     }
 }
 
@@ -293,16 +294,16 @@ fun StatusCapsule(text: String) {
     )
     Box(
         Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(Palette.AccentSoft)
             // 固定宽且不被同行名字/时间挤压：5 字必须完整露出。
             .requiredWidth(capsuleWidth.dp)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .padding(horizontal = 6.dp, vertical = 1.dp),
     ) {
         Text(
             text,
             style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 letterSpacing = 0.sp,
             ),
             color = Palette.Accent,
@@ -378,6 +379,8 @@ fun CreateCharacterScreen(
     var relationship by remember { mutableStateOf("陌生人") }
     var gender by remember { mutableStateOf("女") }
     var metDate by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf("long") }
+    var modeSwitches by remember { mutableStateOf(defaultModeSwitches("long")) }
     var saving by remember { mutableStateOf(false) }
     var templates by remember { mutableStateOf<List<PluginTemplateInfo>>(emptyList()) }
     val scope = rememberCoroutineScope()
@@ -435,6 +438,8 @@ fun CreateCharacterScreen(
                 "相识日期（可选）", metDate, { metDate = it },
                 "比如：2025-06-01。恋人等关系可填你们相识那天；不填按今天算",
             )
+            Spacer(Modifier.height(10.dp))
+            ModePicker(mode, modeSwitches, { m, sw -> mode = m; modeSwitches = sw })
             Spacer(Modifier.height(22.dp))
             Button(
                 onClick = {
@@ -453,7 +458,7 @@ fun CreateCharacterScreen(
                     }
                     scope.launch {
                         runCatching {
-                            Api.createCharacter(name.trim(), ageInt, summary.trim(), description, relationship.trim(), gender, metDate.trim())
+                            Api.createCharacter(name.trim(), ageInt, summary.trim(), description, relationship.trim(), gender, metDate.trim(), mode, modeSwitches)
                         }.onSuccess { onDone(it) }
                             .onFailure { showMessage(friendlyError(it, "创建失败。")) }
                         saving = false
@@ -488,6 +493,8 @@ fun ImportCharacterScreen(
     var preview by remember { mutableStateOf<ImportPreview?>(null) }
     var useSystemPrompt by remember { mutableStateOf(false) }
     var phiPlacement by remember { mutableStateOf("theater_prompt") }
+    var mode by remember { mutableStateOf("long") }
+    var modeSwitches by remember { mutableStateOf(defaultModeSwitches("long")) }
 
     val picker = rememberSafeFilePicker(showMessage) { uri ->
         if (reading) return@rememberSafeFilePicker
@@ -594,6 +601,8 @@ fun ImportCharacterScreen(
                 "相识日期（可选）", metDate, { metDate = it },
                 "比如：2025-06-01。恋人等关系可填你们相识那天；不填按今天算",
             )
+            Spacer(Modifier.height(10.dp))
+            ModePicker(mode, modeSwitches, { m, sw -> mode = m; modeSwitches = sw })
             Spacer(Modifier.height(22.dp))
             Button(
                 onClick = {
@@ -607,7 +616,7 @@ fun ImportCharacterScreen(
                     }
                     saving = true
                     scope.launch {
-                        runCatching { Api.importCharacter(c, ageInt, relationship.trim(), gender, useSystemPrompt, phiPlacement, metDate.trim()) }
+                        runCatching { Api.importCharacter(c, ageInt, relationship.trim(), gender, useSystemPrompt, phiPlacement, metDate.trim(), mode, modeSwitches) }
                             .onSuccess { detail ->
                                 val n = detail.importedWorldEntries ?: 0
                                 showMessage(

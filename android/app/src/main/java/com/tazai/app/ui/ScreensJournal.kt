@@ -39,13 +39,10 @@ import androidx.compose.ui.unit.dp
 import com.tazai.app.data.Api
 import com.tazai.app.data.CharacterDetail
 import com.tazai.app.data.CharacterItem
-import com.tazai.app.data.CharacterPrefs
 import com.tazai.app.data.MemoryGroups
 import com.tazai.app.data.MemoryItem
-import com.tazai.app.data.PROACTIVE_OPTIONS
 import com.tazai.app.data.WorldEntry
 import com.tazai.app.data.addressTermInputValue
-import com.tazai.app.data.chineseErrorText
 import com.tazai.app.data.cleanCharacterSummary
 import com.tazai.app.data.mergeOpenings
 import com.tazai.app.data.openingUpdateFields
@@ -53,7 +50,6 @@ import com.tazai.app.data.pronounForGender
 import com.tazai.app.data.normalizeLevel
 import com.tazai.app.data.friendlyError
 import com.tazai.app.data.levelLabel
-import com.tazai.app.data.proactiveLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,9 +78,7 @@ fun JournalScreen(
 ) {
     var heartOpenCount by remember { mutableStateOf(0) }
     var detail by remember { mutableStateOf<CharacterDetail?>(null) }
-    var prefs by remember { mutableStateOf<CharacterPrefs?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var callingProactive by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(character.id) {
@@ -96,7 +90,6 @@ fun JournalScreen(
         runCatching { Api.character(character.id) }
             .onSuccess { detail = it }
             .onFailure { showMessage(friendlyError(it, "手账加载失败。")) }
-        runCatching { Api.prefs(character.id) }.onSuccess { prefs = it }
         launch {
             runCatching { Api.hearts(character.id) }
                 .onSuccess { list -> heartOpenCount = list.count { it.status == "open" } }
@@ -141,79 +134,6 @@ fun JournalScreen(
                         JournalGridEntry("角色资料", "名字年龄关系", onClick = onOpenProfile),
                     ),
                 )
-                Spacer(Modifier.height(6.dp))
-
-                SectionTitle("相处的方式")
-                PaperCard {
-                    val p = prefs
-                    if (p == null) {
-                        Text("正在读取…", color = Palette.Muted)
-                    } else {
-                        Text(
-                            "主动找你的频率",
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "现在是：${proactiveLabel(p.proactiveFreq)}",
-                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        ChoiceChips(
-                            PROACTIVE_OPTIONS.map { it.second },
-                            proactiveLabel(p.proactiveFreq),
-                        ) { label ->
-                            val value = PROACTIVE_OPTIONS.first { it.second == label }.first
-                            scope.launch {
-                                runCatching {
-                                    Api.putPrefs(character.id, JSONObject().put("proactive_freq", value))
-                                }.onSuccess { prefs = it }
-                                    .onFailure { showMessage(friendlyError(it, "保存失败。")) }
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        OutlinedButton(
-                            onClick = {
-                                if (callingProactive) return@OutlinedButton
-                                callingProactive = true
-                                scope.launch {
-                                    runCatching { Api.proactive(character.id, force = true) }
-                                        .onSuccess { result ->
-                                            when {
-                                                result.sent -> showMessage(
-                                                    "${character.name}主动找你了，去聊天里看看吧。"
-                                                )
-                                                p.proactiveFreq == "off" ||
-                                                    result.reason.contains("off") ||
-                                                    result.reason.contains("频率") ->
-                                                    showMessage(
-                                                        "先把上面的主动频率改成不是「不要主动找我」，${character.pronoun}才会主动找你。"
-                                                    )
-                                                result.reason.isNotBlank() ->
-                                                    showMessage(chineseErrorText(result.reason, "${character.pronoun}这会儿没想好说什么，稍后再试。"))
-                                                else -> showMessage(
-                                                    "${character.pronoun}这会儿没想好说什么，稍后再试。"
-                                                )
-                                            }
-                                        }
-                                        .onFailure {
-                                            showMessage(
-                                                friendlyError(it, "没能叫动${character.pronoun}，再试一次。")
-                                            )
-                                        }
-                                    callingProactive = false
-                                }
-                            },
-                            enabled = !callingProactive,
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                        ) {
-                            Text(
-                                if (callingProactive) "正在叫${character.pronoun}…" else "让${character.pronoun}主动找我"
-                            )
-                        }
-                    }
-                }
-
                 Spacer(Modifier.height(22.dp))
                 Button(
                     onClick = onOpenChat,
@@ -942,6 +862,10 @@ fun ProfileScreen(
     var addressTerms by remember { mutableStateOf(List(5) { "" }) }
     var openings by remember { mutableStateOf<List<String>>(emptyList()) }
     var openingsSaving by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(character.mode) }
+    var modeSwitches by remember {
+        mutableStateOf(com.tazai.app.data.defaultModeSwitches(character.mode))
+    }
     var editingPrompt by remember { mutableStateOf<String?>(null) }
     var showDescription by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -966,6 +890,8 @@ fun ProfileScreen(
                 // 自动称呼不回填输入框，只作占位提示，防误置手动标记。
                 addressTermInput = addressTermInputValue(d)
                 addressTerms = d.addressTermsByStage
+                mode = d.mode
+                modeSwitches = d.modeSwitches
                 openings = mergeOpenings(d.theaterOpening, d.alternateGreetings)
             }
             .onFailure { showMessage(friendlyError(it, "资料加载失败。")) }
@@ -1044,6 +970,12 @@ avatarPicker()
                 )
                 Spacer(Modifier.height(10.dp))
                 RelationshipPicker(relationship) { relationship = it }
+                Spacer(Modifier.height(10.dp))
+                ModePicker(
+                    mode, modeSwitches,
+                    { m, sw -> mode = m; modeSwitches = sw },
+                    showSwitches = true,
+                )
                 AddressTermsByStageField(
                     pronoun = pronounForGender(gender),
                     values = addressTerms,
@@ -1163,6 +1095,8 @@ avatarPicker()
                                 "address_terms_by_stage",
                                 org.json.JSONArray(addressTerms.map { it.trim() }),
                             )
+                            .put("mode", com.tazai.app.data.normalizeCharacterMode(mode))
+                            .put("mode_switches", modeSwitches.toJson())
                         age.toIntOrNull()?.let { fields.put("age", it) }
                         scope.launch {
                             runCatching { Api.updateCharacter(character.id, fields) }

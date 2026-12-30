@@ -3827,4 +3827,111 @@ mod integration_tests {
         let _ = http("DELETE", "/plugins/com.example.life.test", None);
         let _ = http("DELETE", &format!("/characters/{cid}"), None);
     }
+
+    #[test]
+    fn v0115_themes_random_events_and_character_mode() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        // 主题包 + 随机事件包预览/安装/列表（含 counts 与 themes 明细供前端读）
+        let pkg = json!({
+            "format":"tazai-plugin","format_version":1,"id":"com.example.v0115",
+            "name":"0.1.15 示例","version":"1.0.0",
+            "contents":{
+                "themes":[{"id":"warm","name":"暖纸",
+                    "colors":{"primary":"#C96F4A","background":"#FFF8EC","text":"#333333"},
+                    "font":"Noto Serif SC","corner_radius":18,"bubble_style":"tail",
+                    "background":{"type":"color","value":"#FFF8EC"},
+                    "auto_switch":{"dates":["12-25"],"advance_days":2}}],
+                "random_events":[{"id":"rain","text":"窗外忽然下起雨。",
+                    "probability":1.0,"scope":"both","cooldown_days":3}]
+            }
+        });
+        let (status, v) = http("POST", "/plugins/preview", Some(&json!({"package": pkg})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["counts"]["themes"], 1);
+        assert_eq!(v["counts"]["random_events"], 1);
+        assert_eq!(v["themes"][0]["name"], "暖纸");
+        let (status, v) = http("POST", "/plugins/install", Some(&json!({"package": pkg})));
+        assert_eq!(status, 201, "{v}");
+        assert_eq!(v["themes"][0]["colors"]["primary"], "#c96f4a");
+        assert_eq!(v["random_events"][0]["scope"], "both");
+        let (_, v) = http("GET", "/plugins", None);
+        let installed = v["plugins"].as_array().unwrap().iter()
+            .find(|p| p["id"] == "com.example.v0115").unwrap();
+        assert_eq!(installed["counts"]["themes"], 1);
+        assert_eq!(installed["themes"][0]["auto_switch"]["dates"][0], "12-25");
+
+        // 创建即 oneshot + 单项开日记：详情回 mode 与生效开关
+        let (status, v) = http("POST", "/characters", Some(&json!({
+            "name":"模式测试员","relationship":"朋友","mode":"oneshot",
+            "mode_switches":{"diary":true}})));
+        assert_eq!(status, 201, "{v}");
+        let cid = v["id"].as_i64().unwrap();
+        assert_eq!(v["mode"], "oneshot");
+        assert_eq!(v["mode_switches"]["diary"], true);
+        assert_eq!(v["mode_switches"]["proactive"], false);
+        assert_eq!(v["mode_switches"]["memory_extract"], false);
+        // 门控：主动（force 也不发）/ 提取（跳过不报错）
+        let (status, v) = http("POST", &format!("/characters/{cid}/proactive"),
+            Some(&json!({"force": true})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["sent"], false);
+        assert_eq!(v["reason"], "mode_off");
+        let (status, v) = http("POST", &format!("/characters/{cid}/extract"), Some(&json!({})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["skipped"], true);
+        assert_eq!(v["reason"], "mode_off");
+        // 更新模式为 light（开关按预设重置）再单关主动
+        let (status, v) = http("PUT", &format!("/characters/{cid}"),
+            Some(&json!({"mode":"light"})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["mode"], "light");
+        assert_eq!(v["mode_switches"]["diary"], false);
+        assert_eq!(v["mode_switches"]["proactive"], false);
+        let (status, v) = http("PUT", &format!("/characters/{cid}"),
+            Some(&json!({"mode_switches":{"proactive":false}})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["mode"], "light");
+        assert_eq!(v["mode_switches"]["proactive"], false);
+        assert_eq!(v["mode_switches"]["memory_extract"], true);
+        // 非法 mode 400 且不改原值
+        let (status, _) = http("PUT", &format!("/characters/{cid}"),
+            Some(&json!({"mode":"turbo"})));
+        assert_eq!(status, 400);
+        let (_, v) = http("GET", &format!("/characters/{cid}"), None);
+        assert_eq!(v["mode"], "light");
+        // 日记关（light 预设）手动生成跳过不报错、不落日记
+        let (status, v) = http("POST", &format!("/characters/{cid}/diaries/generate"),
+            Some(&json!({"force": true})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["created"], false);
+        assert_eq!(v["skipped"], true);
+        assert_eq!(v["reason"], "mode_off");
+        // 备份带 mode/开关；导入往返保留；旧备份无字段默认 long 全开
+        let (_, backup) = http("GET", "/backup/export", None);
+        let ch = backup["characters"].as_array().unwrap().iter()
+            .find(|c| c["id"] == cid).unwrap().clone();
+        assert_eq!(ch["mode"], "light");
+        assert_eq!(ch["mode_switches"]["proactive"], false);
+        let import_pkg = json!({"app":"tazai","character_export_version":1,"character": ch});
+        let (status, v) = http("POST", "/characters/import-package",
+            Some(&json!({"package": import_pkg})));
+        assert_eq!(status, 201, "{v}");
+        assert_eq!(v["mode"], "light");
+        assert_eq!(v["mode_switches"]["proactive"], false);
+        assert_eq!(v["mode_switches"]["diary"], false);
+        let imported_id = v["id"].as_i64().unwrap();
+        let legacy = json!({"app":"tazai","character_export_version":1,
+            "character":{"name":"旧备份角色"}});
+        let (status, v) = http("POST", "/characters/import-package",
+            Some(&json!({"package": legacy})));
+        assert_eq!(status, 201, "{v}");
+        assert_eq!(v["mode"], "long");
+        assert_eq!(v["mode_switches"]["diary"], true);
+        let legacy_id = v["id"].as_i64().unwrap();
+        // 清理
+        let _ = http("DELETE", "/plugins/com.example.v0115", None);
+        for id in [cid, imported_id, legacy_id] {
+            let _ = http("DELETE", &format!("/characters/{id}"), None);
+        }
+    }
 }

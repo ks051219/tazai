@@ -241,10 +241,11 @@ fun PluginsScreen(
                         "剧情" -> plugins.count { it.sceneCount > 0 }
                         "生活" -> plugins.count {
                             it.worldCount > 0 || it.lifeEventCount > 0 ||
-                                it.routineCount > 0 || it.festivalCount > 0
+                                it.routineCount > 0 || it.festivalCount > 0 ||
+                                it.randomEventCount > 0
                         }
                         "角色" -> 0
-                        "功能" -> plugins.count { it.packCount > 0 }
+                        "功能" -> plugins.count { it.packCount > 0 || it.themeCount > 0 }
                         else -> plugins.size
                     }
                     if (selected) {
@@ -293,8 +294,8 @@ fun PluginsScreen(
                             plugin.statusTemplateCount > 0 || plugin.lifeEventCount > 0 ||
                             plugin.routineCount > 0 || plugin.festivalCount > 0 ||
                             plugin.growthRouteCount > 0 || plugin.tonePackCount > 0 ||
-                            plugin.memoryTraitCount > 0
-                        "功能" -> plugin.packCount > 0
+                            plugin.memoryTraitCount > 0 || plugin.randomEventCount > 0
+                        "功能" -> plugin.packCount > 0 || plugin.themeCount > 0
                         else -> true
                     }
                 },
@@ -384,6 +385,7 @@ fun PluginsScreen(
                             pendingIgnored = 0
                             expandedId = pv.id
                             reload()
+                            scope.launch { ThemeStore.refresh(context) }
                         }
                         .onFailure { showMessage(friendlyError(it, "安装失败，原有数据没动。")) }
                     busy = false
@@ -399,7 +401,8 @@ fun PluginsScreen(
             preview = cp,
             busy = busy,
             onDismiss = { charPreview = null; charBody = null },
-            onConfirm = { relationship, enableRules, enableStatus, enableRegex ->
+            onConfirm = { relationship, enableRules, enableStatus, enableRegex,
+                          mode, modeSwitches ->
                 busy = true
                 scope.launch {
                     val body = JSONObject(cb.toString())
@@ -407,6 +410,8 @@ fun PluginsScreen(
                         .put("enable_theater_rules", enableRules)
                         .put("enable_status_fields", enableStatus)
                         .put("enable_regex_rules", enableRegex)
+                        .put("mode", com.tazai.app.data.normalizeCharacterMode(mode))
+                        .put("mode_switches", modeSwitches.toJson())
                     if (cp.addressTermSuggestion.isNotBlank()) {
                         body.put("address_term", cp.addressTermSuggestion)
                     }
@@ -440,6 +445,8 @@ fun PluginsScreen(
                         .onSuccess {
                             showMessage("插件已卸载，它的数据已删除。")
                             reload()
+                            // 主题包被卸：正在用的主题自动退回暖纸/深茶墨。
+                            scope.launch { ThemeStore.refresh(context) }
                         }
                         .onFailure { showMessage(friendlyError(it, "卸载失败。")) }
                 }
@@ -481,6 +488,7 @@ private fun PluginCard(
                         plugin.lifeEventCount, plugin.routineCount,
                         plugin.festivalCount, plugin.growthRouteCount,
                         plugin.tonePackCount, plugin.memoryTraitCount,
+                        plugin.randomEventCount, plugin.themeCount,
                     ) + if (plugin.attachmentCount > 0) {
                         " · 场景图 ${plugin.attachmentCount} 张"
                     } else {
@@ -661,6 +669,7 @@ private fun PluginImportConfirmDialog(
                         preview.lifeEventCount, preview.routineCount,
                         preview.festivalCount, preview.growthRouteCount,
                         preview.tonePackCount, preview.memoryTraitCount,
+                        preview.randomEventCount, preview.themeCount,
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -781,10 +790,15 @@ private fun CharacterExtensionConfirmDialog(
     preview: CharacterExtensionPreview,
     busy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (String, Boolean, Boolean, Boolean) -> Unit,
+    onConfirm: (String, Boolean, Boolean, Boolean, String,
+        com.tazai.app.data.ModeSwitches) -> Unit,
 ) {
     var relationship by remember(preview.name) {
         mutableStateOf(preview.relationshipSuggestion.ifBlank { "陌生人" })
+    }
+    var mode by remember { mutableStateOf("long") }
+    var modeSwitches by remember {
+        mutableStateOf(com.tazai.app.data.defaultModeSwitches("long"))
     }
     var enableRules by remember { mutableStateOf(false) }
     var enableStatus by remember { mutableStateOf(false) }
@@ -854,6 +868,9 @@ private fun CharacterExtensionConfirmDialog(
                     "你们的关系起点", relationship, { relationship = it },
                     "比如 陌生人、朋友、恋人、青梅竹马",
                 )
+                Spacer(Modifier.height(10.dp))
+                ModePicker(mode, modeSwitches, { m, sw -> mode = m; modeSwitches = sw })
+                Spacer(Modifier.height(10.dp))
                 Text(
                     "下面三项默认关，勾选才生效：",
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
@@ -883,7 +900,10 @@ private fun CharacterExtensionConfirmDialog(
                 confirmLabel = if (busy) "正在入住…" else "确认入住",
                 onDismiss = onDismiss,
                 onConfirm = {
-                    onConfirm(relationship.trim(), enableRules, enableStatus, enableRegex)
+                    onConfirm(
+                        relationship.trim(), enableRules, enableStatus, enableRegex,
+                        mode, modeSwitches,
+                    )
                 },
                 confirmEnabled = !busy && relationship.isNotBlank(),
                 dismissEnabled = !busy,

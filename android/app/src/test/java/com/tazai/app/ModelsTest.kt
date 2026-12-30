@@ -709,14 +709,14 @@ class ModelsTest {
 
     @Test
     fun statusCapsuleFitsFiveChineseCharsAndScrollsBeyond() {
-        // 5 个中文字符（13sp）必须完整放下：内宽 >= 5*13*fontScale。
+        // 5 个中文字符（12sp，0.1.15 列表压扁）必须完整放下：内宽 >= 5*12*fontScale。
         for (scale in listOf(0.85f, 1.0f, 1.15f, 1.3f)) {
             val inner = statusCapsuleInnerWidthDp(scale)
             assertTrue(
                 "fontScale=$scale inner=$inner",
-                inner >= 5 * 13f * scale,
+                inner >= 5 * 12f * scale,
             )
-            assertEquals(inner + 16f, statusCapsuleWidthDp(scale), 0.01f)
+            assertEquals(inner + 12f, statusCapsuleWidthDp(scale), 0.01f)
         }
         // 不超出不滚动，超出才滚动且距离等于超出量。
         assertEquals(0f, statusCapsuleOverflowPx(60, 67f), 0.01f)

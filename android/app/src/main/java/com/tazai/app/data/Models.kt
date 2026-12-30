@@ -31,6 +31,8 @@ data class CharacterItem(
     val journalUpdate: String = "",
     // 0.0.20 角色性别：女/男/其他，存量与旧后端默认「女」。
     val gender: String = "女",
+    // 0.1.15 角色模式预设：long/light/oneshot，旧后端缺字段按长期养成。
+    val mode: String = "long",
 ) {
     /** 第三人称代词：女→她，男→他，其他→TA。 */
     val pronoun: String get() = pronounForGender(gender)
@@ -52,16 +54,16 @@ fun pronounForGender(gender: String): String = when (normalizeGender(gender)) {
 val GENDERS = listOf("女", "男", "其他")
 
 /**
- * 状态胶囊尺寸（0.0.21 修复）：胶囊固定宽 = 5 个中文字符 + 左右内边距。
- * 中文字符宽约等于字号（13sp），随系统字号 fontScale 放大；
- * 另留 2dp 余量防字距/字体度量把第 5 个字挤掉一半。
+ * 状态胶囊尺寸（0.0.21 修复，0.1.15 列表压扁降到 12sp）：胶囊固定宽 =
+ * 5 个中文字符 + 左右内边距。中文字符宽约等于字号（12sp），随系统字号
+ * fontScale 放大；另留 2dp 余量防字距/字体度量把第 5 个字挤掉一半。
  */
 fun statusCapsuleWidthDp(fontScale: Float): Float =
-    5 * 13f * fontScale.coerceIn(0.85f, 1.6f) + 16f + 2f
+    5 * 12f * fontScale.coerceIn(0.85f, 1.6f) + 12f + 2f
 
-/** 胶囊内可视文字宽（dp）：总宽减左右内边距 16dp。 */
+/** 胶囊内可视文字宽（dp）：总宽减左右内边距 12dp。 */
 fun statusCapsuleInnerWidthDp(fontScale: Float): Float =
-    statusCapsuleWidthDp(fontScale) - 16f
+    statusCapsuleWidthDp(fontScale) - 12f
 
 /** 跑马灯需要滚动的距离（px）：文字真实宽超出可视宽的部分，不超出为 0。 */
 fun statusCapsuleOverflowPx(textWidthPx: Int, innerWidthPx: Float): Float =
@@ -121,6 +123,9 @@ data class CharacterDetail(
     /** 五阶段称呼栏（空=该阶段自动）与各阶段自动值（占位提示）。 */
     val addressTermsByStage: List<String> = List(5) { "" },
     val addressTermsAuto: List<String> = List(5) { "你" },
+    // 0.1.15 角色模式预设与单项开关，旧后端缺字段按长期养成全开。
+    val mode: String = "long",
+    val modeSwitches: ModeSwitches = ModeSwitches(),
 ) {
     val pronoun: String get() = pronounForGender(gender)
 }
@@ -1003,6 +1008,7 @@ fun parseCharacterItem(o: JSONObject): CharacterItem {
         journalUpdate = o.optSafeText("journal_update").trim(),
         gender = normalizeGender(o.optSafeText("gender")),
         nextAnniversary = o.optSafeText("next_anniversary").trim(),
+        mode = parseCharacterMode(o),
     )
 }
 
@@ -1066,6 +1072,8 @@ fun parseCharacterDetail(o: JSONObject): CharacterDetail {
         addressTermsByStage = parseStageTerms(o.optJSONArray("address_terms_by_stage")),
         addressTermsAuto = parseStageTerms(o.optJSONArray("address_terms_auto"))
             .map { it.ifBlank { "你" } },
+        mode = parseCharacterMode(o),
+        modeSwitches = parseModeSwitches(o.opt("mode_switches"), parseCharacterMode(o)),
     )
 }
 
@@ -1771,6 +1779,10 @@ data class InstalledPluginInfo(
     val growthRouteCount: Int = 0,
     val tonePackCount: Int = 0,
     val memoryTraitCount: Int = 0,
+    // 0.1.15：随机事件包与主题包计数 + 主题本体（外观设置直接用）。
+    val randomEventCount: Int = 0,
+    val themeCount: Int = 0,
+    val themes: List<ThemeSpec> = emptyList(),
     val instructions: List<PluginInstruction>,
     val enabledInstructions: List<String>,
     val personalityTemplates: List<PluginTemplateInfo>,
@@ -1796,6 +1808,8 @@ data class PluginPreview(
     val growthRouteCount: Int = 0,
     val tonePackCount: Int = 0,
     val memoryTraitCount: Int = 0,
+    val randomEventCount: Int = 0,
+    val themeCount: Int = 0,
     val instructions: List<PluginInstruction>,
     val warnings: List<String>,
     val alreadyInstalled: Boolean,
@@ -1840,6 +1854,8 @@ fun parsePluginPreview(o: JSONObject): PluginPreview = PluginPreview(
     growthRouteCount = o.pluginCount("growth_routes"),
     tonePackCount = o.pluginCount("tone_packs"),
     memoryTraitCount = o.pluginCount("memory_traits"),
+    randomEventCount = pluginContentCount(o, "random_events"),
+    themeCount = maxOf(pluginContentCount(o, "themes"), parseThemesFromPlugin(o).size),
     instructions = parsePluginInstructions(o),
     warnings = o.optJSONArray("warnings")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->
@@ -1903,6 +1919,9 @@ fun parseInstalledPlugin(o: JSONObject): InstalledPluginInfo? {
         growthRouteCount = o.pluginCount("growth_routes"),
         tonePackCount = o.pluginCount("tone_packs"),
         memoryTraitCount = o.pluginCount("memory_traits"),
+        randomEventCount = pluginContentCount(o, "random_events"),
+        themeCount = maxOf(pluginContentCount(o, "themes"), parseThemesFromPlugin(o).size),
+        themes = parseThemesFromPlugin(o),
         instructions = parsePluginInstructions(o),
         enabledInstructions = o.optJSONArray("enabled_instructions")?.let { arr ->
             (0 until arr.length()).mapNotNull { i ->
@@ -1928,6 +1947,7 @@ fun pluginCountsText(
     scenes: Int, world: Int, packs: Int, personality: Int, statusTemplates: Int,
     lifeEvents: Int = 0, routines: Int = 0,
     festivals: Int = 0, growthRoutes: Int = 0, tonePacks: Int = 0, memoryTraits: Int = 0,
+    randomEvents: Int = 0, themes: Int = 0,
 ): String {
     val parts = mutableListOf<String>()
     if (scenes > 0) parts += "剧场幕 $scenes"
@@ -1941,6 +1961,8 @@ fun pluginCountsText(
     if (growthRoutes > 0) parts += "成长路线 $growthRoutes 条"
     if (tonePacks > 0) parts += "称呼语气 $tonePacks 套"
     if (memoryTraits > 0) parts += "记忆性格 $memoryTraits 套"
+    if (randomEvents > 0) parts += "随机事件 $randomEvents 条"
+    if (themes > 0) parts += "主题 $themes 套"
     return if (parts.isEmpty()) "没有内容" else parts.joinToString(" · ")
 }
 

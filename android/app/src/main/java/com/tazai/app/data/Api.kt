@@ -340,6 +340,9 @@ object Api {
         name: String, age: Int?, summary: String, description: String, relationship: String,
         gender: String = "女",
         metDate: String = "",
+        // 0.1.15 模式预设：mode + mode_switches 随创建发送。
+        mode: String = "long",
+        modeSwitches: ModeSwitches = defaultModeSwitches(mode),
     ): CharacterDetail {
         val body = JSONObject()
             .put("name", name)
@@ -348,6 +351,8 @@ object Api {
             .put("description", description)
             .put("relationship", relationship)
             .put("gender", gender)
+            .put("mode", normalizeCharacterMode(mode))
+            .put("mode_switches", modeSwitches.toJson())
         if (age != null) body.put("age", age)
         return parseCharacterDetail(JSONObject(request("POST", "/characters", body)))
     }
@@ -363,12 +368,16 @@ object Api {
         card: JSONObject, age: Int?, relationship: String, gender: String = "女",
         useCardSystemPrompt: Boolean = false, phiPlacement: String = "theater_prompt",
         metDate: String = "",
+        mode: String = "long",
+        modeSwitches: ModeSwitches = defaultModeSwitches(mode),
     ): CharacterDetail {
         val body = JSONObject().put("card", card).put("relationship", relationship)
             .put("met_date", metDate)
             .put("gender", gender)
             .put("use_card_system_prompt", useCardSystemPrompt)
             .put("phi_placement", phiPlacement)
+            .put("mode", normalizeCharacterMode(mode))
+            .put("mode_switches", modeSwitches.toJson())
         if (age != null) body.put("age", age)
         return parseCharacterDetail(JSONObject(request("POST", "/characters/import", body)))
     }

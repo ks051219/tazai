@@ -28,7 +28,16 @@
 //!                        "min_closeness","address_term","change"}]}],
 //!     "tone_packs": [{"id","name","address_terms":[阶段0..4称呼],"tone"}],
 //!     "memory_traits": [{"id","name","description","importance_weight",
-//!                        "decay_rate","positive_weight","negative_weight"}]
+//!                        "decay_rate","positive_weight","negative_weight"}],
+//!     // 0.1.15 功能扩展（主题包）/ 剧情扩展（随机事件包）：
+//!     "themes": [{"id","name","description",
+//!                 "colors":{"primary","background","surface","text","muted",
+//!                           "accent","bubble_self","bubble_other"},
+//!                 "font","corner_radius","bubble_style",
+//!                 "background":{"type":"color|image","value|path"},
+//!                 "auto_switch":{"dates":["MM-DD"],"advance_days"}}],
+//!     "random_events": [{"id","name","text","probability","scope",
+//!                        "cooldown_days","level"}]
 //!   }
 //! }
 //! ```
@@ -178,6 +187,16 @@ const MAX_GROWTH_ROUTES: usize = 20;
 const MAX_GROWTH_STAGES: usize = 20;
 const MAX_TONE_PACKS: usize = 20;
 const MAX_MEMORY_TRAITS: usize = 20;
+// 0.1.15：主题包（功能扩展）/ 随机事件包（剧情扩展）上限。
+const MAX_THEMES: usize = 50;
+const MAX_RANDOM_EVENTS: usize = 500;
+/// 气泡样式枚举：圆角 / 直角 / 带尾巴 / 极简（无气泡底）。
+pub const BUBBLE_STYLES: [&str; 4] = ["rounded", "square", "tail", "minimal"];
+/// 主题配色键（写错键名整包拒绝，免得作者以为生效了其实被吞）。
+pub const THEME_COLOR_KEYS: [&str; 8] = [
+    "primary", "background", "surface", "text",
+    "muted", "accent", "bubble_self", "bubble_other",
+];
 /// 生活事件时段（与 period_of_day 口径一致，any=任意时段）。
 pub const LIFE_PERIODS: [&str; 8] = ["清晨", "上午", "中午", "下午", "傍晚", "夜晚", "深夜", "any"];
 
@@ -368,6 +387,48 @@ fn month_day_ordinal(month: u32, day: u32) -> i64 {
     BEFORE[(month - 1) as usize] + day as i64
 }
 
+
+/// 规范化 hex 色值：只收 #RGB / #RRGGBB / #RRGGBBAA，统一小写、
+/// #RGB 展开为 #RRGGBB。非法返回 None（调用方整包拒绝）。
+fn normalize_hex(raw: &str) -> Option<String> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if !matches!(hex.len(), 3 | 6 | 8) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let lower = hex.to_ascii_lowercase();
+    if lower.len() == 3 {
+        Some(format!("#{}", lower.chars().flat_map(|c| [c, c]).collect::<String>()))
+    } else {
+        Some(format!("#{lower}"))
+    }
+}
+
+/// 可选字符串严格校验：缺省/null 返回 None；写了但不是字符串整包拒绝
+/// （不像 s() 那样悄悄变空，免得作者写错类型还以为生效）。
+fn opt_strict_str(item: &Value, key: &str, label: &str) -> Result<Option<String>, String> {
+    match item.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) => Ok(Some(v.trim().to_string())),
+        Some(_) => Err(format!("{label} 必须是字符串。")),
+    }
+}
+
+/// 字体名校验：只收字体名本身（字母/数字/空格/横线/下划线/中文等），
+/// 路径、网址、注入字符一律拒绝——主题包不带字体文件，前端按名匹配
+/// 系统/已装字体，匹配不到回退默认字体。
+fn validate_font_name(raw: &str, theme_name: &str) -> Result<String, String> {
+    let font = truncate_chars(raw.trim(), 60);
+    if font.chars().any(|c| c.is_control()
+        || matches!(c, '/' | '\\' | ':' | ';' | '<' | '>' | '"' | '\'' | '`'
+                        | '(' | ')' | '[' | ']' | '{' | '}' | '.' | '|' | '&'))
+    {
+        return Err(format!(
+            "主题「{theme_name}」font 只能写字体名（如 Noto Serif SC），不能写路径或网址，收到「{raw}」。"
+        ));
+    }
+    Ok(font)
+}
+
 /// 校验并规范化一个插件包。成功返回 (规范化包, warnings)；
 /// 失败返回中文错误，调用方整包拒绝、不写任何数据。
 pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
@@ -408,7 +469,7 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
     if !contents.is_object() {
         return Err("contents 必须是对象。".to_string());
     }
-    const KNOWN: [&str; 11] = [
+    const KNOWN: [&str; 13] = [
         "scenes",
         "world_entries",
         "prompt_packs",
@@ -420,6 +481,8 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         "growth_routes",
         "tone_packs",
         "memory_traits",
+        "themes",
+        "random_events",
     ];
     if let Some(obj) = contents.as_object() {
         for key in obj.keys() {
@@ -897,6 +960,199 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         }));
     }
 
+
+    // 主题包（0.1.15 功能扩展）：纯外观数据，不带代码/字体文件。
+    // 配色 hex、字体名、圆角、气泡样式、背景（色值或 zip 附件图引用）、
+    // 节日日期自动换（auto_switch）逐项严格校验，写错整包拒绝。
+    let mut themes = Vec::new();
+    let mut seen = Vec::new();
+    for (i, item) in arr(&contents, "themes")?.into_iter().enumerate() {
+        if themes.len() >= MAX_THEMES {
+            return Err(format!("主题太多（上限 {MAX_THEMES} 套），整包拒绝。"));
+        }
+        if !item.is_object() {
+            return Err("themes 里有条目不是对象。".to_string());
+        }
+        let tname = truncate_chars(&s(item, "name"), 60);
+        if tname.is_empty() {
+            return Err("主题必须有 name。".to_string());
+        }
+        // 配色：必须是对象、至少一个键、键名在白名单内、值是合法 hex。
+        let colors_raw = match item.get("colors") {
+            Some(Value::Object(obj)) if !obj.is_empty() => obj,
+            _ => return Err(format!(
+                "主题「{tname}」必须有 colors 配色对象（至少一个色值，如 {{\"primary\":\"#C96F4A\"}}）。"
+            )),
+        };
+        let mut colors = serde_json::Map::new();
+        for (key, value) in colors_raw {
+            if !THEME_COLOR_KEYS.contains(&key.as_str()) {
+                return Err(format!(
+                    "主题「{tname}」colors 里有不认识的配色键「{key}」（可用：{}）。",
+                    THEME_COLOR_KEYS.join("/")
+                ));
+            }
+            let raw = value.as_str().unwrap_or_default();
+            let hex = normalize_hex(raw).ok_or_else(|| format!(
+                "主题「{tname}」colors.{key} 必须是 hex 色值（#RGB/#RRGGBB/#RRGGBBAA），收到「{raw}」。"
+            ))?;
+            colors.insert(key.clone(), json!(hex));
+        }
+        let font = validate_font_name(
+            &opt_strict_str(item, "font", &format!("主题「{tname}」font"))?.unwrap_or_default(),
+            &tname,
+        )?;
+        let corner_radius = opt_i64_range(
+            item, "corner_radius", 0, 48,
+            &format!("主题「{tname}」corner_radius（圆角 dp）"),
+        )?.unwrap_or(16);
+        let bubble_style = opt_strict_str(item, "bubble_style", &format!("主题「{tname}」bubble_style"))?
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "rounded".to_string());
+        if !BUBBLE_STYLES.contains(&bubble_style.as_str()) {
+            return Err(format!(
+                "主题「{tname}」bubble_style 只能是 {}，收到「{bubble_style}」。",
+                BUBBLE_STYLES.join("/")
+            ));
+        }
+        // 背景：对象 {type:color,value:#hex} / {type:image,path:assets/x.png}，
+        // 也收简写字符串（#hex=纯色、其余=附件图路径）与 {color}/{image} 别名。
+        // 没写背景时用 colors.background 兜底（也没有则空值，前端用默认）。
+        let background = match item.get("background") {
+            None | Some(Value::Null) => json!({
+                "type": "color",
+                "value": colors.get("background").cloned().unwrap_or_else(|| json!("")),
+            }),
+            Some(Value::String(v)) if v.trim().starts_with('#') => {
+                let hex = normalize_hex(v).ok_or_else(|| format!(
+                    "主题「{tname}」background 色值不合法，收到「{v}」。"))?;
+                json!({"type": "color", "value": hex})
+            }
+            Some(Value::String(v)) => {
+                let path = validate_attachment_path(v).map_err(|_| format!(
+                    "主题「{tname}」background 背景图路径不合法（只收 zip 包内图片相对路径，如 assets/bg.png），收到「{v}」。"))?;
+                json!({"type": "image", "path": path})
+            }
+            Some(Value::Object(obj)) => {
+                let bg = Value::Object(obj.clone());
+                let kind = opt_strict_str(&bg, "type", &format!("主题「{tname}」background.type"))?
+                    .filter(|v| !v.is_empty());
+                match kind.as_deref() {
+                    Some("color") | None if bg.get("value").is_some() || bg.get("color").is_some() => {
+                        let raw = s(&bg, "value");
+                        let raw = if raw.is_empty() { s(&bg, "color") } else { raw };
+                        let hex = normalize_hex(&raw).ok_or_else(|| format!(
+                            "主题「{tname}」background 色值不合法，收到「{raw}」。"))?;
+                        json!({"type": "color", "value": hex})
+                    }
+                    Some("image") | None if bg.get("path").is_some() || bg.get("image").is_some() => {
+                        let raw = s(&bg, "path");
+                        let raw = if raw.is_empty() { s(&bg, "image") } else { raw };
+                        let path = validate_attachment_path(&raw).map_err(|_| format!(
+                            "主题「{tname}」background 背景图路径不合法（只收 zip 包内图片相对路径，如 assets/bg.png），收到「{raw}」。"))?;
+                        json!({"type": "image", "path": path})
+                    }
+                    _ => return Err(format!(
+                        "主题「{tname}」background.type 只能是 color 或 image。"
+                    )),
+                }
+            }
+            Some(_) => return Err(format!("主题「{tname}」background 必须是对象或字符串。")),
+        };
+        // 节日自动换：auto_switch{dates:[MM-DD],advance_days}，
+        // 也收 festival_dates / auto_dates 数组简写。日期严格 MM-DD。
+        let (auto_dates_raw, advance_days) = match item.get("auto_switch") {
+            None | Some(Value::Null) => {
+                let dates = item.get("festival_dates").or_else(|| item.get("auto_dates"));
+                (dates.cloned(), 0i64)
+            }
+            Some(Value::Object(_)) => {
+                let auto = item.get("auto_switch").unwrap();
+                let advance = opt_i64_range(
+                    auto, "advance_days", 0, 30,
+                    &format!("主题「{tname}」auto_switch.advance_days（提前天数）"),
+                )?.unwrap_or(0);
+                (auto.get("dates").cloned(), advance)
+            }
+            Some(_) => return Err(format!(
+                "主题「{tname}」auto_switch 必须是对象（如 {{\"dates\":[\"12-25\"],\"advance_days\":2}}）。"
+            )),
+        };
+        let mut auto_dates: Vec<String> = Vec::new();
+        if let Some(dates) = auto_dates_raw {
+            let arr = dates.as_array().ok_or_else(|| format!(
+                "主题「{tname}」auto_switch.dates 必须是 MM-DD 日期数组。"))?;
+            if arr.len() > 60 {
+                return Err(format!("主题「{tname}」自动换日期太多（上限 60 个），整包拒绝。"));
+            }
+            for d in arr {
+                let raw = d.as_str().unwrap_or_default().trim();
+                if parse_month_day(raw).is_none() {
+                    return Err(format!(
+                        "主题「{tname}」自动换日期必须是每年固定日期 MM-DD（如 12-25；农历/相对规则暂不支持），收到「{raw}」。"
+                    ));
+                }
+                if !auto_dates.iter().any(|x| x == raw) {
+                    auto_dates.push(raw.to_string());
+                }
+            }
+        }
+        themes.push(json!({
+            "id": item_id(item, "theme", i, &mut seen)?,
+            "name": tname,
+            "description": truncate_chars(&s(item, "description"), 200),
+            "colors": Value::Object(colors),
+            "font": font,
+            "corner_radius": corner_radius,
+            "bubble_style": bubble_style,
+            "background": background,
+            "auto_switch": {"dates": auto_dates, "advance_days": advance_days},
+        }));
+    }
+    // 随机事件包（0.1.15 剧情扩展）：事件池按概率在日常/剧场随机触发，
+    // 冷却天数内同一事件对同一角色不重复。level 与幕/世界书同口径，
+    // 日常只注入日常分寸内、剧场只注入本场 level 内，不串账。
+    let mut random_events = Vec::new();
+    let mut seen = Vec::new();
+    for (i, item) in arr(&contents, "random_events")?.into_iter().enumerate() {
+        if random_events.len() >= MAX_RANDOM_EVENTS {
+            return Err(format!("随机事件太多（上限 {MAX_RANDOM_EVENTS} 条），整包拒绝。"));
+        }
+        if !item.is_object() {
+            return Err("random_events 里有条目不是对象。".to_string());
+        }
+        let text = truncate_chars(&s(item, "text"), 500);
+        if text.is_empty() {
+            return Err("随机事件必须有 text（事件文本）。".to_string());
+        }
+        let probability = opt_f64_range(
+            item, "probability", 0.0, 1.0,
+            "随机事件 probability（触发概率 0-1）",
+        )?.unwrap_or(0.1);
+        let scope = opt_strict_str(item, "scope", "随机事件 scope")?
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "both".to_string());
+        if !matches!(scope.as_str(), "chat" | "theater" | "both") {
+            return Err(format!(
+                "随机事件 scope 只能是 chat（日常）/theater（剧场）/both（都可），收到「{scope}」。"
+            ));
+        }
+        let cooldown_days = opt_i64_range(
+            item, "cooldown_days", 0, 365,
+            "随机事件 cooldown_days（冷却天数）",
+        )?.unwrap_or(7);
+        let level = parse_level(item, &text)?;
+        random_events.push(json!({
+            "id": item_id(item, "random", i, &mut seen)?,
+            "name": truncate_chars(&s(item, "name"), 60),
+            "text": text,
+            "probability": probability,
+            "scope": scope,
+            "cooldown_days": cooldown_days,
+            "level": level.as_str(),
+        }));
+    }
+
     if scenes.is_empty()
         && world.is_empty()
         && packs.is_empty()
@@ -908,6 +1164,8 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         && growth_routes.is_empty()
         && tone_packs.is_empty()
         && memory_traits.is_empty()
+        && themes.is_empty()
+        && random_events.is_empty()
     {
         return Err("这个插件包里没有任何可导入的内容。".to_string());
     }
@@ -931,6 +1189,8 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
             "growth_routes": growth_routes,
             "tone_packs": tone_packs,
             "memory_traits": memory_traits,
+            "themes": themes,
+            "random_events": random_events,
         },
     });
     if manifest.to_string().len() > MAX_MANIFEST_BYTES {
@@ -960,6 +1220,8 @@ pub fn content_counts(manifest: &Value) -> Value {
         "growth_routes": n("growth_routes"),
         "tone_packs": n("tone_packs"),
         "memory_traits": n("memory_traits"),
+        "themes": n("themes"),
+        "random_events": n("random_events"),
     })
 }
 
@@ -1159,6 +1421,7 @@ pub fn uninstall_plugin(conn: &Connection, id: &str) -> Result<bool, String> {
     // 极旧库里不存在，忽略错误不挡卸载）。
     let _ = conn.execute("DELETE FROM plugin_attachments WHERE plugin_id=?1", [id]);
     let _ = conn.execute("DELETE FROM serial_progress WHERE plugin_id=?1", [id]);
+    let _ = conn.execute("DELETE FROM random_event_triggers WHERE plugin_id=?1", [id]);
     let n = conn
         .execute("DELETE FROM plugins WHERE id=?1", [id])
         .map_err(|e| e.to_string())?;
@@ -1506,6 +1769,238 @@ pub fn memory_traits_for_character(
                 negative_weight: weight("negative_weight"),
             });
         }
+    }
+    None
+}
+
+
+// ---------- 0.1.15 主题包 / 随机事件包生效查询 ----------
+// 同样按角色启用过滤（plugins_for_character 口径：缺行=启用）。
+
+/// 一套主题（功能扩展）：纯外观数据，前端经插件列表读 themes 明细
+/// 即可渲染，不需要新路由；本查询供后端/测试按角色取。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginTheme {
+    pub plugin_id: String,
+    pub theme_id: String,
+    pub name: String,
+    pub description: String,
+    /// 配色对象（键见 THEME_COLOR_KEYS，值规范化 hex）。
+    pub colors: Value,
+    /// 字体名（空=默认字体；包不带字体文件，按名匹配）。
+    pub font: String,
+    /// 圆角 dp（0-48）。
+    pub corner_radius: i64,
+    /// 气泡样式：rounded/square/tail/minimal。
+    pub bubble_style: String,
+    /// 背景：{"type":"color","value":"#hex"} 或
+    /// {"type":"image","path":"assets/bg.png"}（zip 附件图）。
+    pub background: Value,
+    /// 节日自动换：{"dates":["MM-DD"],"advance_days":n}。
+    pub auto_switch: Value,
+}
+
+fn theme_of(plugin_id: &str, item: &Value) -> Option<PluginTheme> {
+    let name = s(item, "name");
+    if name.is_empty() {
+        return None;
+    }
+    Some(PluginTheme {
+        plugin_id: plugin_id.to_string(),
+        theme_id: s(item, "id"),
+        name,
+        description: s(item, "description"),
+        colors: item.get("colors").cloned().unwrap_or_else(|| json!({})),
+        font: s(item, "font"),
+        corner_radius: item.get("corner_radius").and_then(|v| v.as_i64())
+            .unwrap_or(16).clamp(0, 48),
+        bubble_style: {
+            let style = s(item, "bubble_style");
+            if BUBBLE_STYLES.contains(&style.as_str()) { style } else { "rounded".into() }
+        },
+        background: item.get("background").cloned()
+            .unwrap_or_else(|| json!({"type": "color", "value": ""})),
+        auto_switch: item.get("auto_switch").cloned()
+            .unwrap_or_else(|| json!({"dates": [], "advance_days": 0})),
+    })
+}
+
+/// 某角色启用的全部主题（按包安装顺序、包内顺序）。
+pub fn themes_for_character(conn: &Connection, character_id: i64) -> Vec<PluginTheme> {
+    let mut out = Vec::new();
+    for p in plugins_for_character(conn, character_id) {
+        for item in contents_arr(&p.manifest, "themes") {
+            if let Some(theme) = theme_of(&p.id, item) {
+                out.push(theme);
+            }
+        }
+    }
+    out
+}
+
+/// 某角色当前应生效的主题：节日自动换命中（今天在某主题 auto_switch
+/// 日期当天或提前 advance_days 天内）优先取命中的第一套；
+/// 没命中取启用的第一套；一套都没有返回 None（前端用默认外观）。
+/// 用户手动选的主题由前端保存并优先于本结果，本函数只管自动口径。
+// 前端经插件列表读 themes 明细自行选主题；本查询是后端自动口径，
+// 供后续接口/测试用，暂无生产调用方。
+#[allow(dead_code)]
+pub fn active_theme_for_character(
+    conn: &Connection,
+    character_id: i64,
+    month: u32,
+    day: u32,
+) -> Option<PluginTheme> {
+    let themes = themes_for_character(conn, character_id);
+    if parse_month_day(&format!("{month:02}-{day:02}")).is_some() {
+        let today = month_day_ordinal(month, day);
+        for theme in &themes {
+            let advance = theme.auto_switch.get("advance_days")
+                .and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 30);
+            let hit = theme.auto_switch.get("dates")
+                .and_then(|v| v.as_array())
+                .map(|dates| dates.iter().any(|d| {
+                    d.as_str().and_then(parse_month_day)
+                        .map(|(m, dd)| (month_day_ordinal(m, dd) - today).rem_euclid(366) <= advance)
+                        .unwrap_or(false)
+                }))
+                .unwrap_or(false);
+            if hit {
+                return Some(theme.clone());
+            }
+        }
+    }
+    themes.into_iter().next()
+}
+
+/// 一条随机事件（剧情扩展）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginRandomEvent {
+    pub plugin_id: String,
+    pub event_id: String,
+    pub name: String,
+    pub text: String,
+    /// 每轮触发概率 0-1。
+    pub probability: f64,
+    /// chat（日常）/ theater（剧场）/ both。
+    pub scope: String,
+    /// 冷却天数：触发后这么多天内同一角色不再触发同一事件。
+    pub cooldown_days: i64,
+    pub level: Level,
+}
+
+/// 某角色启用的全部随机事件（按包安装顺序、包内顺序）。
+pub fn random_events_for_character(
+    conn: &Connection,
+    character_id: i64,
+) -> Vec<PluginRandomEvent> {
+    let mut out = Vec::new();
+    for p in plugins_for_character(conn, character_id) {
+        for item in contents_arr(&p.manifest, "random_events") {
+            let text = s(item, "text");
+            if text.is_empty() {
+                continue;
+            }
+            out.push(PluginRandomEvent {
+                plugin_id: p.id.clone(),
+                event_id: s(item, "id"),
+                name: s(item, "name"),
+                text,
+                probability: item.get("probability").and_then(|v| v.as_f64())
+                    .filter(|n| n.is_finite()).unwrap_or(0.1).clamp(0.0, 1.0),
+                scope: {
+                    let scope = s(item, "scope");
+                    if matches!(scope.as_str(), "chat" | "theater" | "both") {
+                        scope
+                    } else { "both".into() }
+                },
+                cooldown_days: item.get("cooldown_days").and_then(|v| v.as_i64())
+                    .unwrap_or(7).clamp(0, 365),
+                level: Level::parse(&s(item, "level")).unwrap_or(Level::L0),
+            });
+        }
+    }
+    out
+}
+
+fn parse_iso_date(raw: &str) -> Option<i64> {
+    let (year, rest) = raw.trim().split_once('-')?;
+    let year: i64 = year.parse().ok()?;
+    let (month, day) = parse_month_day(rest)?;
+    Some(crate::domain::days_from_civil(year, month, day))
+}
+
+/// 掷一次随机事件：按 scope 过滤、逐条用种子哈希掷概率（同一
+/// seed+日期结果稳定可复现，概率 1 必中、0 必不中），冷却内跳过，
+/// 第一件命中的记录触发日期/次数后返回；都没命中返回 None。
+/// 一轮最多触发一件，防提示词被事件淹没。today 为本地日期
+/// YYYY-MM-DD；日期不合法直接 None 不触发。
+#[allow(dead_code)] // 无 level 过滤版，供测试/后续调用；生产走 _level 版。
+pub fn roll_random_event(
+    conn: &Connection,
+    character_id: i64,
+    scope: &str,
+    today: &str,
+    seed: &str,
+) -> Option<PluginRandomEvent> {
+    roll_random_event_level(conn, character_id, scope, today, seed, &|_| true)
+}
+
+/// 同 roll_random_event，另按 level 过滤（日常/剧场防串账）；
+/// level 不允许的事件不掷、不记冷却。
+pub fn roll_random_event_level(
+    conn: &Connection,
+    character_id: i64,
+    scope: &str,
+    today: &str,
+    seed: &str,
+    allowed: &dyn Fn(Level) -> bool,
+) -> Option<PluginRandomEvent> {
+    let today_days = parse_iso_date(today)?;
+    // 冷却表只加法建（旧库 init_db 已建，这里兜底防极旧库直开）。
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS random_event_triggers(\
+         character_id INTEGER NOT NULL,plugin_id TEXT NOT NULL,\
+         event_id TEXT NOT NULL,last_triggered_date TEXT NOT NULL DEFAULT '',\
+         trigger_count INTEGER NOT NULL DEFAULT 0,\
+         PRIMARY KEY(character_id,plugin_id,event_id));",
+    );
+    for event in random_events_for_character(conn, character_id) {
+        if event.scope != "both" && event.scope != scope {
+            continue;
+        }
+        if !allowed(event.level) || event.probability <= 0.0 {
+            continue;
+        }
+        let last: Option<String> = conn.query_row(
+            "SELECT last_triggered_date FROM random_event_triggers \
+             WHERE character_id=?1 AND plugin_id=?2 AND event_id=?3",
+            params![character_id, event.plugin_id, event.event_id],
+            |r| r.get(0),
+        ).ok();
+        if let Some(last_days) = last.as_deref().and_then(parse_iso_date) {
+            if today_days - last_days < event.cooldown_days {
+                continue;
+            }
+        }
+        let mut hash: u64 = 1469598103934665603;
+        for b in format!("{}:{}:{scope}:{today}:{seed}",
+                         event.plugin_id, event.event_id).bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(1099511628211);
+        }
+        let roll = (hash % 10_000) as f64 / 10_000.0;
+        if roll >= event.probability {
+            continue;
+        }
+        let _ = conn.execute(
+            "INSERT INTO random_event_triggers(character_id,plugin_id,event_id,\
+             last_triggered_date,trigger_count) VALUES(?1,?2,?3,?4,1) \
+             ON CONFLICT(character_id,plugin_id,event_id) DO UPDATE SET \
+             last_triggered_date=?4,trigger_count=trigger_count+1",
+            params![character_id, event.plugin_id, event.event_id, today.trim()],
+        );
+        return Some(event);
     }
     None
 }
@@ -2466,5 +2961,132 @@ mod tests {
         // 未完成第一章时第二章锁定
         let reason = serial_lock_reason(&scenes, &[], &scenes[1]);
         assert!(reason.is_some());
+    }
+
+    #[test]
+    fn themes_validate_counts_and_query_0115() {
+        let pkg = json!({
+            "format":"tazai-plugin","format_version":1,"id":"com.example.theme",
+            "name":"主题包","version":"1.0.0",
+            "contents":{"themes":[
+                {"id":"warm","name":"暖纸","description":"暖色",
+                 "colors":{"primary":"#c96","background":"#FFF8EC","surface":"#ffffff",
+                           "text":"#333333","bubble_self":"#F3D9B8","bubble_other":"#FFFFFF"},
+                 "font":"Noto Serif SC","corner_radius":18,"bubble_style":"tail",
+                 "background":{"type":"color","value":"#FFF8EC"},
+                 "auto_switch":{"dates":["12-25"],"advance_days":2}},
+                {"id":"sea","name":"海盐","colors":{"primary":"#2E7FA8","background":"#EEF6F9","text":"#1F333D"},
+                 "background":{"type":"image","path":"assets/sea.png"}}
+            ]}
+        });
+        let (manifest, warnings) = validate_package(&pkg).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(content_counts(&manifest)["themes"], 2);
+        // hex 规范化：#RGB 展开、统一小写
+        assert_eq!(manifest["contents"]["themes"][0]["colors"]["primary"], "#cc9966");
+        assert_eq!(manifest["contents"]["themes"][0]["background"]["value"], "#fff8ec");
+        let conn = test_conn();
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        let themes = themes_for_character(&conn, 1);
+        assert_eq!(themes.len(), 2);
+        assert_eq!(themes[0].theme_id, "warm");
+        assert_eq!(themes[0].corner_radius, 18);
+        assert_eq!(themes[1].background["path"], "assets/sea.png");
+        // 节日自动换：12-24 在 advance 2 天内命中 warm；平时取第一套
+        assert_eq!(active_theme_for_character(&conn, 1, 12, 24).unwrap().theme_id, "warm");
+        assert_eq!(active_theme_for_character(&conn, 1, 6, 1).unwrap().theme_id, "warm");
+        // 按角色关闭后查不到
+        set_plugin_enabled_for(&conn, "com.example.theme", 1, false).unwrap();
+        assert!(themes_for_character(&conn, 1).is_empty());
+        assert!(active_theme_for_character(&conn, 1, 12, 25).is_none());
+        assert_eq!(themes_for_character(&conn, 2).len(), 2);
+        // 非法整包拒绝：坏 hex / 坏气泡样式 / 圆角越界 / 背景图穿越 / 坏节日日期 / 字体带路径
+        for bad_theme in [
+            json!({"name":"x","colors":{"primary":"red"}}),
+            json!({"name":"x","colors":{"primary":"#12345"}}),
+            json!({"name":"x","colors":{"primary":"#112233"},"bubble_style":"spiky"}),
+            json!({"name":"x","colors":{"primary":"#112233"},"corner_radius":99}),
+            json!({"name":"x","colors":{"primary":"#112233"},"background":{"type":"image","path":"../evil.png"}}),
+            json!({"name":"x","colors":{"primary":"#112233"},"auto_switch":{"dates":["13-40"]}}),
+            json!({"name":"x","colors":{"primary":"#112233"},"font":"../../etc/passwd"}),
+            json!({"name":"","colors":{"primary":"#112233"}}),
+            json!({"name":"x","colors":{}}),
+        ] {
+            let mut bad = pkg.clone();
+            bad["contents"]["themes"] = json!([bad_theme]);
+            assert!(validate_package(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn random_events_validate_roll_cooldown_scope_0115() {
+        let pkg = json!({
+            "format":"tazai-plugin","format_version":1,"id":"com.example.random",
+            "name":"随机事件包","version":"1.0.0",
+            "contents":{"random_events":[
+                {"id":"rain","name":"下雨","text":"窗外忽然下起雨。","probability":1.0,
+                 "scope":"chat","cooldown_days":3},
+                {"id":"cat","text":"一只猫跳上窗台。","probability":1.0,"scope":"theater"},
+                {"id":"never","text":"不会发生。","probability":0.0,"scope":"both"}
+            ]}
+        });
+        let (manifest, _) = validate_package(&pkg).unwrap();
+        assert_eq!(content_counts(&manifest)["random_events"], 3);
+        // 默认值规范化
+        assert_eq!(manifest["contents"]["random_events"][1]["cooldown_days"], 7);
+        assert_eq!(manifest["contents"]["random_events"][1]["level"], "L0");
+        let conn = test_conn();
+        conn.execute_batch(
+            "CREATE TABLE random_event_triggers(character_id INTEGER NOT NULL,\
+             plugin_id TEXT NOT NULL,event_id TEXT NOT NULL,\
+             last_triggered_date TEXT NOT NULL DEFAULT '',\
+             trigger_count INTEGER NOT NULL DEFAULT 0,\
+             PRIMARY KEY(character_id,plugin_id,event_id));").unwrap();
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        // chat scope：概率 1 必中 rain；冷却内（同日、+2 天）不再中；+3 天可再中
+        let hit = roll_random_event(&conn, 1, "chat", "2026-12-30", "seed-a").unwrap();
+        assert_eq!(hit.event_id, "rain");
+        assert!(roll_random_event(&conn, 1, "chat", "2026-12-30", "seed-b").is_none());
+        assert!(roll_random_event(&conn, 1, "chat", "2027-01-01", "seed-c").is_none());
+        assert_eq!(roll_random_event(&conn, 1, "chat", "2027-01-02", "seed-d").unwrap().event_id, "rain");
+        // theater scope 只中 theater/both；概率 0 永不中
+        assert_eq!(roll_random_event(&conn, 1, "theater", "2026-12-30", "seed-e").unwrap().event_id, "cat");
+        // 按角色关闭不触发；另一角色不受冷却影响
+        set_plugin_enabled_for(&conn, "com.example.random", 2, false).unwrap();
+        assert!(roll_random_event(&conn, 2, "chat", "2026-12-30", "seed-f").is_none());
+        assert!(roll_random_event(&conn, 3, "chat", "2026-12-30", "seed-g").is_some());
+        // 非法整包拒绝
+        for bad_event in [
+            json!({"text":"","probability":0.5}),
+            json!({"text":"x","probability":1.5}),
+            json!({"text":"x","probability":-0.1}),
+            json!({"text":"x","scope":"everywhere"}),
+            json!({"text":"x","cooldown_days":-1}),
+            json!({"text":"x","cooldown_days":9999}),
+            json!({"text":"x","level":"L9"}),
+        ] {
+            let mut bad = pkg.clone();
+            bad["contents"]["random_events"] = json!([bad_event]);
+            assert!(validate_package(&bad).is_err(), "{bad}");
+        }
+        // 卸载清冷却记录
+        uninstall_plugin(&conn, "com.example.random").unwrap();
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM random_event_triggers", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn example_theme_and_random_packs_validate_0115() {
+        // docs/extensions 示例包随仓库发布，必须能被现行校验通过。
+        let theme_pkg: Value = serde_json::from_str(
+            include_str!("../../docs/extensions/示例-功能扩展-主题包.json")).unwrap();
+        let (manifest, warnings) = validate_package(&theme_pkg).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(content_counts(&manifest)["themes"], 2);
+        let random_pkg: Value = serde_json::from_str(
+            include_str!("../../docs/extensions/示例-剧情扩展-随机事件包.json")).unwrap();
+        let (manifest, warnings) = validate_package(&random_pkg).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(content_counts(&manifest)["random_events"], 4);
     }
 }

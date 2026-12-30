@@ -147,16 +147,19 @@ fun Avatar(name: String, avatarPath: String, size: Int = 52) {
 fun PaperCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    // 0.1.15 列表压扁：对话列表卡片传更小的内边距，默认不变。
+    contentPadding: androidx.compose.ui.unit.Dp = 18.dp,
     content: @Composable () -> Unit,
 ) {
     val cardModifier = if (onClick != null) modifier.clickable { onClick() } else modifier
     Card(
         modifier = cardModifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        // 主题包圆角（默认 18，与旧版一致）。
+        shape = RoundedCornerShape(Palette.cornerRadius.dp),
         colors = CardDefaults.cardColors(containerColor = Palette.Card),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
-        Column(Modifier.padding(18.dp)) { content() }
+        Column(Modifier.padding(contentPadding)) { content() }
     }
 }
 
@@ -300,7 +303,7 @@ fun ThemedDialog(
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Card(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape((Palette.cornerRadius + 6).dp),
             colors = CardDefaults.cardColors(
                 containerColor = if (dark) Palette.TheaterCard else Palette.Card,
             ),

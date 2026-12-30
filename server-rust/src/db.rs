@@ -602,6 +602,8 @@ CREATE TABLE IF NOT EXISTS characters (
     use_card_system_prompt INTEGER NOT NULL DEFAULT 0,
     use_card_post_history INTEGER NOT NULL DEFAULT 0,
     city TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'long',
+    mode_switches TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS relationships (
@@ -828,6 +830,14 @@ CREATE TABLE IF NOT EXISTS serial_progress (
     PRIMARY KEY (character_id, plugin_id, scene_id)
 );
 CREATE INDEX IF NOT EXISTS idx_serial_progress_char ON serial_progress(character_id, plugin_id, chapter);
+CREATE TABLE IF NOT EXISTS random_event_triggers (
+    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    plugin_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    last_triggered_date TEXT NOT NULL DEFAULT '',
+    trigger_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (character_id, plugin_id, event_id)
+);
 ";
 
 /// 建表并写入设置默认值（已存在的不覆盖）。迁移成败都进运行日志。
@@ -1109,6 +1119,18 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "temperature",
         "ALTER TABLE model_profiles ADD COLUMN temperature REAL",
     )?;
+    // 0.1.15：角色模式预设（long/light/oneshot，默认 long）+ 单项开关
+    // JSON（空=跟预设走），只加法补列，存量角色行为不变；
+    // 随机事件冷却表新表只加法建。
+    for (table, column, ddl) in [
+        ("characters", "mode", "ALTER TABLE characters ADD COLUMN mode TEXT NOT NULL DEFAULT 'long'"),
+        ("characters", "mode_switches", "ALTER TABLE characters ADD COLUMN mode_switches TEXT NOT NULL DEFAULT ''"),
+    ] {
+        ensure_column(&conn, table, column, ddl)?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS random_event_triggers (character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, plugin_id TEXT NOT NULL, event_id TEXT NOT NULL, last_triggered_date TEXT NOT NULL DEFAULT '', trigger_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (character_id, plugin_id, event_id));",
+    ).map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS character_extensions (character_id INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE, package_id TEXT NOT NULL DEFAULT '', source_sha256 TEXT NOT NULL DEFAULT '', manifest_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
          CREATE INDEX IF NOT EXISTS idx_character_extensions_pkg ON character_extensions(package_id);",

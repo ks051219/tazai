@@ -376,6 +376,189 @@ fn opt_bool(body: &Value, key: &str) -> Option<bool> {
 
 // ---------- 角色 ----------
 
+
+// ---------- 角色模式预设（0.1.15） ----------
+// mode: long（长期养成，全开）/ light（轻量陪伴：主动/记忆/成长开，
+// 日记/心事/生活线关）/ oneshot（一次性：全关，纯聊天/剧场）。
+// 单项开关 mode_switches 可覆盖预设；存空串=跟预设走，存 JSON=
+// 显式生效值。关掉只停生成/注入，不删已有数据，重新打开照常续上。
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ModeSwitches {
+    proactive: bool,
+    diary: bool,
+    memory_extract: bool,
+    relationship_growth: bool,
+    hearts: bool,
+    life_events: bool,
+}
+
+const MODE_SWITCH_KEYS: [&str; 6] = [
+    "proactive", "diary", "memory_extract",
+    "relationship_growth", "hearts", "life_events",
+];
+
+impl ModeSwitches {
+    fn to_json(self) -> Value {
+        json!({
+            "proactive": self.proactive,
+            "diary": self.diary,
+            "memory_extract": self.memory_extract,
+            "relationship_growth": self.relationship_growth,
+            "hearts": self.hearts,
+            "life_events": self.life_events,
+        })
+    }
+    fn set(&mut self, key: &str, value: bool) {
+        match key {
+            "proactive" => self.proactive = value,
+            "diary" => self.diary = value,
+            "memory_extract" => self.memory_extract = value,
+            "relationship_growth" => self.relationship_growth = value,
+            "hearts" => self.hearts = value,
+            "life_events" => self.life_events = value,
+            _ => {}
+        }
+    }
+}
+
+/// 模式名归一：不认识/为空一律 long（存量与旧备份默认长期养成）。
+fn normalize_mode(raw: &str) -> &'static str {
+    match raw.trim() {
+        "light" => "light",
+        "oneshot" => "oneshot",
+        _ => "long",
+    }
+}
+
+fn mode_preset_switches(mode: &str) -> ModeSwitches {
+    match normalize_mode(mode) {
+        "light" => ModeSwitches {
+            proactive: false, diary: false, memory_extract: true,
+            relationship_growth: true, hearts: false, life_events: false,
+        },
+        "oneshot" => ModeSwitches {
+            proactive: false, diary: false, memory_extract: false,
+            relationship_growth: false, hearts: false, life_events: false,
+        },
+        _ => ModeSwitches {
+            proactive: true, diary: true, memory_extract: true,
+            relationship_growth: true, hearts: true, life_events: true,
+        },
+    }
+}
+
+/// 生效开关：预设打底，存量 JSON 里的显式值覆盖（坏 JSON/坏值忽略，
+/// 不拖死角色读取）。
+fn switches_from_stored(mode: &str, stored_json: &str) -> ModeSwitches {
+    let mut switches = mode_preset_switches(mode);
+    if let Ok(v) = serde_json::from_str::<Value>(stored_json) {
+        for key in MODE_SWITCH_KEYS {
+            if let Some(b) = opt_bool(&v, key) {
+                switches.set(key, b);
+            }
+        }
+    }
+    switches
+}
+
+/// 接口 mode 字段：缺省/null=不改；写了必须是 long/light/oneshot，
+/// 写错 400 整单拒绝（不悄悄回 long 让用户以为改了）。
+fn parse_mode_field(body: &Value) -> Result<Option<String>, Response> {
+    match body.get("mode") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) if matches!(v.trim(), "long" | "light" | "oneshot") => {
+            Ok(Some(v.trim().to_string()))
+        }
+        Some(_) => Err(bad_request(
+            "mode 只能是 long（长期养成）、light（轻量陪伴）或 oneshot（一次性），这次没有保存。",
+        )),
+    }
+}
+
+/// 把 body 里的开关合并到 base 上：只认 mode_switches 对象
+/// （顶层同名字段与备份的 life_events/hearts 数组撞名，不做简写）。
+/// 没带任何开关返回 None；已知键类型写错 400，未知键忽略。
+fn parse_mode_switches_onto(
+    body: &Value,
+    base: ModeSwitches,
+) -> Result<Option<ModeSwitches>, Response> {
+    let mut switches = base;
+    let mut seen = false;
+    match body.get("mode_switches") {
+        None | Some(Value::Null) => {}
+        Some(obj @ Value::Object(_)) => {
+            for key in MODE_SWITCH_KEYS {
+                if obj.get(key).is_some() && !obj[key].is_null() {
+                    let value = opt_bool(obj, key).ok_or_else(|| bad_request(
+                        "mode_switches 里的开关要写 true 或 false，这次没有保存。",
+                    ))?;
+                    switches.set(key, value);
+                    seen = true;
+                }
+            }
+        }
+        Some(_) => {
+            return Err(bad_request(
+                "mode_switches 要写成对象（如 {\"diary\":false}），这次没有保存。",
+            ))
+        }
+    }
+    Ok(if seen { Some(switches) } else { None })
+}
+
+/// 开关合并到某模式预设上（创建/导入/备份恢复用）。
+fn parse_mode_switches(
+    body: &Value,
+    mode: &str,
+) -> Result<Option<ModeSwitches>, Response> {
+    parse_mode_switches_onto(body, mode_preset_switches(mode))
+}
+
+/// 解析一次创建/导入/更新请求里的模式输入，返回要落库的
+/// (mode, mode_switches_json)；两者都没带返回 None。
+/// 口径：只改 mode 时开关按新预设重置（存空串）；mode+开关一起带
+/// 时开关合并到新预设；只带开关时合并到当前生效值（更新）或
+/// long 预设（创建/导入）。
+fn mode_input_of(
+    body: &Value,
+    current: Option<&CharacterRow>,
+) -> Result<Option<(String, String)>, Response> {
+    let mode = parse_mode_field(body)?;
+    match (mode, current) {
+        (Some(new_mode), _) => {
+            let switches = parse_mode_switches(body, &new_mode)?;
+            Ok(Some((
+                new_mode,
+                switches.map(|s| s.to_json().to_string()).unwrap_or_default(),
+            )))
+        }
+        (None, Some(c)) => {
+            let switches = parse_mode_switches_onto(body, c.switches)?;
+            Ok(switches.map(|s| (c.mode.clone(), s.to_json().to_string())))
+        }
+        (None, None) => {
+            let switches = parse_mode_switches(body, "long")?;
+            Ok(switches.map(|s| ("long".to_string(), s.to_json().to_string())))
+        }
+    }
+}
+
+fn write_mode(
+    conn: &Connection,
+    id: i64,
+    mode_input: &Option<(String, String)>,
+) -> Result<(), Response> {
+    if let Some((mode, switches_json)) = mode_input {
+        conn.execute(
+            "UPDATE characters SET mode=?1, mode_switches=?2 WHERE id=?3",
+            params![mode, switches_json, id],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
 struct CharacterRow {
     id: i64,
     name: String,
@@ -410,12 +593,16 @@ struct CharacterRow {
     emotion_updated_at: String,
     /// 0.1.11 分层：(key, text, source_kind, enabled)；空=旧角色走合并设定。
     layers: Vec<(String, String, String, bool)>,
+    /// 0.1.15 角色模式：long/light/oneshot（已归一）。
+    mode: String,
+    /// 0.1.15 生效开关（预设+显式覆盖合并后）。
+    switches: ModeSwitches,
 }
 
 fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Response> {
     conn.query_row(
         "SELECT c.id,COALESCE(CAST(c.name AS TEXT),''),CAST(c.age AS INTEGER),COALESCE(CAST(c.summary AS TEXT),''),COALESCE(CAST(c.description AS TEXT),''),COALESCE(CAST(c.avatar_path AS TEXT),''),COALESCE(CAST(c.relationship AS TEXT),'陌生人'),COALESCE(CAST(c.gender AS TEXT),'女'),COALESCE(CAST(c.source AS TEXT),'manual'),COALESCE(CAST(c.theater_opening AS TEXT),''),COALESCE(CAST(c.alternate_greetings AS TEXT),'[]'),COALESCE(CAST(c.created_at AS TEXT),''),\
-                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]') \
+                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]'),COALESCE(CAST(c.mode AS TEXT),'long'),COALESCE(CAST(c.mode_switches AS TEXT),'') \
          FROM characters c LEFT JOIN relationships r ON r.character_id=c.id WHERE c.id=?1",
         [id],
         |row| {
@@ -478,6 +665,9 @@ fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Re
                 address_terms_by_stage: serde_json::from_str::<Vec<String>>(&row.get::<_, String>(30)?)
                     .unwrap_or_default(),
                 layers: Vec::new(),
+                mode: normalize_mode(&row.get::<_, String>(31)?).to_string(),
+                switches: switches_from_stored(
+                    &row.get::<_, String>(31)?, &row.get::<_, String>(32)?),
             })
         },
     )
@@ -571,6 +761,11 @@ fn refresh_address_for_stage(conn: &Connection, c: &CharacterRow, stage: i64) {
 /// 同步已解锁阶段：首次（-1）静默落基线不记事件；之后阶段上升才
 /// 更新并往手账写一条关系变化。失败只记日志不挡主流程，返回有效阶段。
 fn sync_stage(conn: &Connection, c: &CharacterRow) -> i64 {
+    // 0.1.15 关系成长关：不解锁新阶段、不写关系变化记录，
+    // 已解锁阶段与三维原样保留，重新打开后继续同步。
+    if !c.switches.relationship_growth {
+        return effective_stage(c);
+    }
     let computed = computed_stage(c);
     if c.unlocked_stage < 0 {
         let _ = conn.execute(
@@ -749,6 +944,8 @@ fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
         "diary_snippet": diary_snippet,
         "journal_update": journal_update,
         "next_anniversary": next_anniversary,
+        "mode": c.mode,
+        "mode_switches": c.switches.to_json(),
     })
 }
 
@@ -859,6 +1056,9 @@ fn character_detail(c: &CharacterRow) -> Value {
         obj.insert("address_term_manual".into(), json!(c.address_term_manual));
         obj.insert("address_terms_by_stage".into(), json!(address_stage_slots(c)));
         obj.insert("alternate_greetings".into(), json!(c.alternate_greetings));
+        // 0.1.15：模式与生效开关（前端模式选择/单项开关直接读）。
+        obj.insert("mode".into(), json!(c.mode));
+        obj.insert("mode_switches".into(), c.switches.to_json());
     }
     detail
 }
@@ -1007,6 +1207,8 @@ async fn create_character(
     }
     let age = opt_age(&body).flatten();
     check_age(age)?;
+    // 0.1.15 模式预设：先校验，写错整单拒绝不建半个角色。
+    let mode_input = mode_input_of(&body, None)?;
     let conn = state.conn()?;
     let description = opt_str(&body, "description").unwrap_or_default();
     let summary = opt_str(&body, "summary").unwrap_or_default();
@@ -1032,6 +1234,7 @@ async fn create_character(
                 params![format!("{y:04}-{m:02}-{d:02}"), id]);
         }
     }
+    write_mode(&conn, id, &mode_input)?;
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
     Ok((StatusCode::CREATED, Json(character_detail(&c))).into_response())
 }
@@ -1202,6 +1405,8 @@ async fn import_character(
     })?;
     let age = opt_age(&body).flatten();
     check_age(age)?;
+    // 0.1.15 导入时可选模式（确认页选），先校验再开事务。
+    let mode_input = mode_input_of(&body, None)?;
     let relationship = opt_text(&body, "relationship")
         .filter(|r| !r.trim().is_empty())
         .unwrap_or_else(|| "陌生人".into());
@@ -1248,6 +1453,7 @@ async fn import_character(
             "tavern",
             &theater_opening,
         )?;
+        write_mode(&tx, id, &mode_input)?;
         tx.execute("UPDATE characters SET alternate_greetings=?1 WHERE id=?2", params![alternate_json, id]).map_err(db_err)?;
         // 卡内指令原文存档；系统提示词勾选才注入（原口径）。
         // PHI 默认填入该角色剧场提示词（只在剧场注入），确认页可取消；
@@ -1380,9 +1586,9 @@ async fn update_character(
     Json(body): Json<Value>,
 ) -> ApiResult {
     let conn = state.conn()?;
-    if load_character(&conn, id)?.is_none() {
-        return Err(not_found("角色不存在。"));
-    }
+    let current = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    // 0.1.15 模式预校验：mode/开关写错先 400，绝不半改其它字段。
+    let mode_input = mode_input_of(&body, Some(&current))?;
     // C 批预校验：称呼/备选开场白类型不对先 400，绝不半改其它字段。
     // null 视为未提供（不改）；清空称呼请传空字符串，删光备选请传 []。
     let address_term_input: Option<String> = match body.get("address_term") {
@@ -1577,6 +1783,9 @@ async fn update_character(
         )
         .map_err(db_err)?;
     }
+    // 0.1.15 模式落库（已预校验）：只改 mode 按新预设重置开关，
+    // 只改开关合并到当前生效值；关掉只停生成，不删数据。
+    write_mode(&conn, id, &mode_input)?;
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
     sync_stage(&conn, &c);
     let mut c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
@@ -1606,6 +1815,7 @@ async fn delete_character(
 ) -> ApiResult {
     let conn = state.conn()?;
     let _ = conn.execute("DELETE FROM serial_progress WHERE character_id=?1", [id]);
+    let _ = conn.execute("DELETE FROM random_event_triggers WHERE character_id=?1", [id]);
     let n = conn
         .execute("DELETE FROM characters WHERE id=?1", [id])
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
@@ -1798,10 +2008,11 @@ async fn list_hearts(
     AxumPath(id): AxumPath<i64>,
 ) -> ApiResult {
     let conn = state.conn()?;
-    if load_character(&conn, id)?.is_none() {
-        return Err(not_found("角色不存在。"));
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    // 0.1.15 心事关：不再提取新心事，已有心事照常列出/处理。
+    if c.switches.hearts {
+        extract_hearts(&conn, id);
     }
-    extract_hearts(&conn, id);
     let mut stmt = conn.prepare(
         "SELECT id,kind,content,source,status,created_at FROM character_hearts \
          WHERE character_id=?1 ORDER BY status='open' DESC, id DESC LIMIT 100",
@@ -3599,6 +3810,31 @@ fn emoji_guidance(c: &CharacterRow) -> String {
     format!("【emoji】{freq}{tail}\n")
 }
 
+
+/// 随机事件注入（0.1.15 剧情扩展）：按 scope/level/概率/冷却掷一件，
+/// 命中才注入一句「刚刚发生的小插曲」；没装包/没命中/冷却内为空串。
+/// seed 由调用方给（同轮重组 prompt 结果稳定），冷却记录在掷中时落库。
+fn random_event_context(
+    conn: &Connection,
+    c: &CharacterRow,
+    scope: &str,
+    local_time: Option<&str>,
+    allowed: &dyn Fn(Level) -> bool,
+    seed: &str,
+    user_name: &str,
+) -> String {
+    let Some(event) = crate::plugins::roll_random_event_level(
+        conn, c.id, scope, &today_key(local_time), seed, allowed,
+    ) else {
+        return String::new();
+    };
+    let where_text = if scope == "theater" { "这一幕里" } else { "接下来的聊天里" };
+    format!(
+        "【随机事件】{}。这是刚刚真实发生的小插曲，在{where_text}自然带出来、让它影响接下来一小段就好，不要生硬播报、不要每句都提，也不要编造与之冲突的版本。\n",
+        expand_macros(event.text.trim(), user_name, &c.name)
+    )
+}
+
 /// 组装日常聊天 prompt（chat 与重新生成共用，保证分寸/记忆/引用注入一致）。
 /// before_id 给定时只取它之前的历史（重新生成任意一条 TA 消息时用）。
 fn build_daily_messages(
@@ -3695,6 +3931,10 @@ fn build_daily_messages(
     system.push_str(&anniversary_context(conn, c, local_time));
     system.push_str(&emotion_context(c));
     system.push_str(&life_context(conn, c, local_time, "chat").0);
+    // 0.1.15 随机事件（日常 scope，日常分寸内才注入）。
+    system.push_str(&random_event_context(
+        conn, c, "chat", local_time, &allowed,
+        &format!("chat:{}:{}", history.len(), expanded_text), &user_name));
     system.push_str(&weather_context(conn, c, &get_setting(conn, "user_city")));
     append_context(&mut system, &ctx);
     let mut messages = assemble_prompt(&system, &history);
@@ -4622,7 +4862,14 @@ fn prefs_json(conn: &Connection, character_id: i64) -> Value {
         )
         .unwrap_or((0, "normal".to_string(), None, 0, 0));
     let theater_level_available = crate::plugins::theater_level_available_for(conn, character_id);
+    // 0.1.15 模式与生效开关也随 prefs 下发（设置页可直接读）。
+    let (mode, mode_switches) = load_character(conn, character_id)
+        .ok().flatten()
+        .map(|c| (c.mode.clone(), c.switches.to_json()))
+        .unwrap_or_else(|| ("long".to_string(), mode_preset_switches("long").to_json()));
     json!({
+        "mode": mode,
+        "mode_switches": mode_switches,
         "character_id": character_id,
         "theater_level_available": theater_level_available,
         "theater_level_enabled": tl_on != 0,
@@ -6135,6 +6382,12 @@ fn plugin_summary_json(conn: &Connection, p: &crate::plugins::InstalledPlugin) -
         "counts": crate::plugins::content_counts(&p.manifest),
         "instructions": crate::plugins::instruction_items(&p.manifest),
         "enabled_instructions": p.enabled_instructions,
+        // 0.1.15：主题/随机事件明细随插件列表下发，前端读 manifest
+        // 口径即可渲染/预览，不新增路由；按角色启用看 characters。
+        "themes": p.manifest.get("contents")
+            .and_then(|c| c.get("themes")).cloned().unwrap_or_else(|| json!([])),
+        "random_events": p.manifest.get("contents")
+            .and_then(|c| c.get("random_events")).cloned().unwrap_or_else(|| json!([])),
         "personality_templates": p.manifest.get("contents")
             .and_then(|c| c.get("personality_templates")).cloned().unwrap_or_else(|| json!([])),
         "status_field_templates": p.manifest.get("contents")
@@ -6549,6 +6802,8 @@ async fn character_extension_install(
             .map(|r| ext_str(r, "type_suggestion").to_string())
             .filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| "陌生人".into());
+    // 0.1.15 入住时可选模式，先校验再开事务。
+    let mode_input = mode_input_of(&body, None)?;
     let enable_rules = opt_bool(&body, "enable_theater_rules").unwrap_or(false);
     let enable_status = opt_bool(&body, "enable_status_fields").unwrap_or(false);
     let enable_regex = opt_bool(&body, "enable_regex_rules").unwrap_or(false);
@@ -6571,6 +6826,7 @@ async fn character_extension_install(
         "extension",
         openings.first().map(|s| s.as_str()).unwrap_or(""),
     )?;
+    write_mode(&tx, id, &mode_input)?;
     let alternates: Vec<String> = openings.iter().skip(1).cloned().collect();
     tx.execute(
         "UPDATE characters SET alternate_greetings=?1 WHERE id=?2",
@@ -6720,6 +6976,10 @@ async fn plugin_preview(State(state): State<Arc<AppState>>, Json(body): Json<Val
         "author": manifest["author"],
         "description": manifest["description"],
         "counts": crate::plugins::content_counts(&manifest),
+        "themes": manifest.get("contents")
+            .and_then(|c| c.get("themes")).cloned().unwrap_or_else(|| json!([])),
+        "random_events": manifest.get("contents")
+            .and_then(|c| c.get("random_events")).cloned().unwrap_or_else(|| json!([])),
         "instructions": crate::plugins::instruction_items(&manifest),
         "warnings": warnings,
         "attachment_count": attachment_count,
@@ -7226,6 +7486,12 @@ async fn theater_turn(
         system.push_str(THEATER_STYLE_GUIDE);
         system.push_str(&plugin_pack_context(&conn, c.id, &allowed, true, &user_name, &c.name));
         system.push_str(&life_pack_context(&conn, c, local_time, &user_name));
+        // 0.1.15 随机事件（剧场 scope，本场 level 内才注入，不串账）。
+        system.push_str(&random_event_context(
+            &conn, c, "theater", local_time, &allowed,
+            &format!("theater:{title}:{}:{}", history.len(),
+                     history.last().map(|(_, content)| content.as_str()).unwrap_or("")),
+            &user_name));
         system.push_str(&with_pronoun(
             "你就是她本人，沉浸在这一幕里，不要跳出角色，不要提自己是 AI 或模型。\n【长度与节奏】每轮 reply 写 300-600 字、4-8 个短段落：先一两句环境或动作旁白定场，再台词与动作交替推进，段落之间用空行分隔；不要一句话就停，也不要大段独白灌水，结尾留一个能让对方接的钩子（动作、问题或未说完的话）。\n【排版】旁白段以（开头、）结尾写动作神态与环境；台词段用「」包裹她说的话；旁白与台词分段交替，不要混在同一段。\n", &c.gender));
         system.push_str(&base_system_dynamic(c, local_time, false));
@@ -8137,13 +8403,19 @@ async fn theater_end(
             0.6,
         ),
     };
-    upsert_memory(&conn, id, &memory_content, importance, memory_level)?;
+    // 0.1.15 记忆提取关：落幕不写模糊记忆（余韵消息本身保留，
+    // 那是用户选的带回日常，不是后台生成）。
+    if c.switches.memory_extract {
+        upsert_memory(&conn, id, &memory_content, importance, memory_level)?;
     }
-    // 亲近微涨，封顶 1。
-    let _ = conn.execute(
-        "UPDATE relationships SET closeness=MIN(1.0, closeness+0.005) WHERE character_id=?1",
-        [id],
-    );
+    }
+    // 亲近微涨，封顶 1。0.1.15 关系成长关时不涨。
+    if c.switches.relationship_growth {
+        let _ = conn.execute(
+            "UPDATE relationships SET closeness=MIN(1.0, closeness+0.005) WHERE character_id=?1",
+            [id],
+        );
+    }
     if let Ok(Some(updated)) = load_character(&conn, id) {
         sync_stage(&conn, &updated);
     }
@@ -8215,6 +8487,18 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
     let (messages, profiles, cursor_to, daily_cap, assistant_rounds, user_name, char_name) = {
         let conn = state.conn()?;
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        // 0.1.15 记忆提取与关系成长都关：整段跳过、不调模型、
+        // 不推进游标（重新打开后从原处继续提取，不丢这段聊天）。
+        if !c.switches.memory_extract && !c.switches.relationship_growth {
+            return Ok(json!({
+                "ok": true,
+                "skipped": true,
+                "reason": "mode_off",
+                "extracted_memories": 0,
+                "reinforced_memories": 0,
+                "address_term": c.address_term,
+            }));
+        }
         let user_name = user_name_of(&conn);
         let profiles = background_attempt_profiles(&conn);
         if profiles.is_empty() {
@@ -8323,9 +8607,11 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
 
     let conn = state.conn()?;
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    // 0.1.15 以落库时开关为准（模型调用期间用户可能刚改模式）：
+    // 记忆关只停记新记忆，成长关只停三维/称呼/情绪，两者互不拖累。
     let mut extracted = 0usize;
     let mut reinforced = 0usize;
-    for m in &result.memories {
+    for m in if c.switches.memory_extract { &result.memories[..] } else { &[] } {
         // level 钳制到日常允许上限，剧场级内容永不借提取进日常记忆。
         let level = m.level.min(daily_cap);
         let content = expand_macros(&m.content, &user_name, &char_name);
@@ -8335,14 +8621,21 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
             reinforced += 1;
         }
     }
-    let closeness = clamp01(c.closeness + result.closeness_delta);
-    let trust = clamp01(c.trust + result.trust_delta);
-    let initiative = clamp01(c.initiative + result.initiative_delta);
+    let growth_on = c.switches.relationship_growth;
+    let (closeness_delta, trust_delta, initiative_delta) = if growth_on {
+        (result.closeness_delta, result.trust_delta, result.initiative_delta)
+    } else { (0.0, 0.0, 0.0) };
+    let closeness = clamp01(c.closeness + closeness_delta);
+    let trust = clamp01(c.trust + trust_delta);
+    let initiative = clamp01(c.initiative + initiative_delta);
     // 称呼（C 批 S3）：手动称呼优先，提取建议与自动演化都不得改；
     // 非手动时提取建议需达阈值才采纳，否则按新三维的有效阶段
     // 自动演化（非亲密关系也渐进，自定义称呼保留）。
     let stage_slot = address_stage_slots(&c)[effective_stage(&c) as usize].clone();
-    let address_term = if !stage_slot.is_empty() {
+    let address_term = if !growth_on {
+        // 成长关：称呼原样保留，提取建议/自动演化都不改。
+        c.address_term.clone()
+    } else if !stage_slot.is_empty() {
         stage_slot
     } else if c.address_term_manual
         && address_stage_slots(&c).iter().all(|s| s.is_empty()) {
@@ -8372,8 +8665,13 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
     )
     .map_err(db_err)?;
     // 情绪持久化：先按半衰期衰减到现在，再叠加本次变化，钳制 -1..1。
-    let emotion = (current_emotion(&c) + result.emotion_delta).clamp(-1.0, 1.0);
-    let emotion_reason = if result.emotion_delta.abs() > 0.01 && !result.emotion_reason.trim().is_empty() {
+    // 成长关时情绪三字段原样写回，不叠加、不刷新衰减基线。
+    let emotion = if growth_on {
+        (current_emotion(&c) + result.emotion_delta).clamp(-1.0, 1.0)
+    } else { c.emotion_value };
+    let emotion_reason = if !growth_on {
+        c.emotion_reason.clone()
+    } else if result.emotion_delta.abs() > 0.01 && !result.emotion_reason.trim().is_empty() {
         result.emotion_reason.trim().to_string()
     } else if emotion.abs() < 0.1 {
         String::new()
@@ -8396,7 +8694,7 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
             id,
             emotion,
             emotion_reason,
-            now_iso()
+            if growth_on { now_iso() } else { c.emotion_updated_at.clone() }
         ],
     )
     .map_err(db_err)?;
@@ -8405,11 +8703,12 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
     }
     Ok(json!({
         "ok": true,
+        "skipped": false,
         "extracted_memories": extracted,
         "reinforced_memories": reinforced,
-        "closeness_delta": result.closeness_delta,
-        "trust_delta": result.trust_delta,
-        "initiative_delta": result.initiative_delta,
+        "closeness_delta": closeness_delta,
+        "trust_delta": trust_delta,
+        "initiative_delta": initiative_delta,
         "address_term": address_term,
     }))
 }
@@ -8662,6 +8961,11 @@ fn life_events_today(conn: &Connection, character_id: i64, date: &str) -> Vec<(i
 fn life_context(conn: &Connection, c: &CharacterRow, local_time: Option<&str>, purpose: &str)
     -> (String, Vec<i64>)
 {
+    // 0.1.15 生活线关：已有生活事件不注入（不删数据），
+    // 聊天/主动/日记都不带，重新打开后恢复注入。
+    if !c.switches.life_events {
+        return (String::new(), Vec::new());
+    }
     let hour = resolve_local_hour(local_time);
     // 0.1.1 时间截断：只注入已到时段的事件（上午不讲中午的事）。
     let events: Vec<(i64, String, String)> = life_events_today(conn, c.id, &today_key(local_time))
@@ -8747,6 +9051,9 @@ async fn ensure_life_events_mode(
         let job = {
             let Ok(conn) = state.conn() else { continue };
             let Ok(Some(c)) = load_character(&conn, id) else { continue };
+            // 0.1.15 生活线关：不生成新生活事件，也不记尝试
+            // （重新打开后当天还能生成）。
+            if !c.switches.life_events { continue; }
             let attempted: String = conn.query_row(
                 "SELECT COALESCE(life_event_attempt_date,'') FROM character_prefs WHERE character_id=?1",
                 [id], |r| r.get(0)).unwrap_or_default();
@@ -9153,6 +9460,11 @@ async fn proactive_message(
     let (c, user_name, l1_allowed) = {
         let conn = state.conn()?;
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+        // 0.1.15 主动关（模式/单项开关）：手动 force 也不生成，
+        // 与 proactive_freq=off 区分 reason，方便前端提示去改模式。
+        if !c.switches.proactive {
+            return Ok(ok_json(json!({"sent": false, "reason": "mode_off"})));
+        }
         conn.execute(
             "INSERT OR IGNORE INTO character_prefs(character_id,theater_level_enabled,proactive_freq,level) \
              VALUES(?1,0,'normal','L0')",
@@ -9458,6 +9770,18 @@ async fn generate_diary_inner(
                 })
         };
 
+        // 0.1.15 日记关：不生成新日记（手动 force 也不写）；
+        // 今日已有照常返回，已有日记不删。
+        if !c.switches.diary {
+            return Ok(match existing_today {
+                Some(diary) => json!({"diary": diary, "created": false}),
+                None => json!({
+                    "diary": null, "created": false,
+                    "skipped": true, "reason": "mode_off",
+                }),
+            });
+        }
+
         // 今日日常素材：分级过滤（level <= 日常上限，L2 永不进），开场白不算聊天。
         let material: Vec<(String, String)> = {
             let mut stmt = conn
@@ -9632,6 +9956,11 @@ async fn diaries_auto_check(
                 Ok(Some(c)) => c,
                 _ => continue,
             };
+            // 0.1.15 日记关：自动写跳过且不记尝试，
+            // 重新打开后当天还能自动写。
+            if !c.switches.diary {
+                continue;
+            }
             let attempted: String = conn
                 .query_row(
                     "SELECT COALESCE(diary_auto_attempt_date,'') FROM character_prefs WHERE character_id=?1",
@@ -10406,6 +10735,9 @@ fn export_character_json(
         "hearts": hearts_export(conn, id),
         "character_extension": extension_export,
     });
+    // 0.1.15 模式与生效开关随全量+单角色备份往返（避 json! 递归上限）。
+    exported["mode"] = json!(c.mode);
+    exported["mode_switches"] = c.switches.to_json();
     if let Some(image) = avatar_image {
         exported["avatar_image"] = image;
     }
@@ -10869,6 +11201,38 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
             &["id", "age"],
             &["use_card_system_prompt", "use_card_post_history"],
         )?;
+        // 0.1.15 模式：旧备份无字段容错（导入默认 long 全开）；
+        // 写了就必须是合法模式/开关对象，坏了整份拒绝不悄悄改行为。
+        match ch.get("mode") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(v))
+                if v.trim().is_empty()
+                    || matches!(v.trim(), "long" | "light" | "oneshot") => {}
+            Some(_) => {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 mode 取值不对，备份文件可能损坏，已取消导入（原有数据未改动）。"
+                )))
+            }
+        }
+        match ch.get("mode_switches") {
+            None | Some(Value::Null) => {}
+            Some(obj @ Value::Object(_)) => {
+                for key in MODE_SWITCH_KEYS {
+                    if let Some(v) = obj.get(key).filter(|v| !v.is_null()) {
+                        if !is_boolish(v) {
+                            return Err(bad_request(&format!(
+                                "{ctx} 的 mode_switches.{key} 类型不对，备份文件可能损坏，已取消导入（原有数据未改动）。"
+                            )));
+                        }
+                    }
+                }
+            }
+            Some(_) => {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 mode_switches 类型不对，备份文件可能损坏，已取消导入（原有数据未改动）。"
+                )))
+            }
+        }
         if let Some(detail) = ch.get("relationship_detail").filter(|v| !v.is_null()) {
             if !detail.is_object() {
                 return Err(bad_request(&format!(
@@ -11362,6 +11726,16 @@ fn import_backup_value_inner(
             &source,
             &theater_opening,
         )?;
+        {
+            // 0.1.15 模式恢复：旧备份无字段默认 long 全开；
+            // 带开关时合并到该模式预设后存生效值。
+            let imported_mode = normalize_mode(&v_str(ch, "mode")).to_string();
+            let imported_switches = parse_mode_switches(ch, &imported_mode)?;
+            write_mode(&tx, new_id, &Some((
+                imported_mode,
+                imported_switches.map(|s| s.to_json().to_string()).unwrap_or_default(),
+            )))?;
+        }
         {
             // 多开场白：空条目与超过上限的计数丢弃，不静默截断。
             let mut alternates: Vec<String> = Vec::new();
@@ -12438,6 +12812,7 @@ fn import_backup_value_inner(
     for old_id in &old_character_ids {
         let _ = tx.execute(
             "DELETE FROM serial_progress WHERE character_id=?1", [old_id]);
+        let _ = tx.execute("DELETE FROM random_event_triggers WHERE character_id=?1", [old_id]);
         tx.execute("DELETE FROM characters WHERE CAST(id AS INTEGER)=?1", [old_id])
             .map_err(db_err)?;
     }
@@ -13513,5 +13888,43 @@ mod tests {
         assert!(found.iter().any(|(k, c)| *k == "wish" && c.contains("看海")));
         assert!(found.iter().any(|(k, _)| *k == "complaint"));
         assert!(heart_candidates("今天天气不错，我们去散步吧。").is_empty());
+    }
+
+    #[test]
+    fn character_mode_presets_and_switches_0115() {
+        // 预设口径：long 全开；light 关日记/心事/生活线；oneshot 全关
+        let long = mode_preset_switches("long");
+        assert!(long.proactive && long.diary && long.memory_extract
+            && long.relationship_growth && long.hearts && long.life_events);
+        let light = mode_preset_switches("light");
+        assert!(!light.proactive && light.memory_extract && light.relationship_growth);
+        assert!(!light.diary && !light.hearts && !light.life_events);
+        let one = mode_preset_switches("oneshot");
+        assert!(!one.proactive && !one.diary && !one.memory_extract
+            && !one.relationship_growth && !one.hearts && !one.life_events);
+        // 未知模式回 long；单项开关覆盖预设、未知键忽略、坏类型拒绝
+        assert_eq!(normalize_mode("bogus"), "long");
+        let merged = parse_mode_switches(
+            &json!({"mode_switches":{"diary":true,"bogus":true}}), "light")
+            .unwrap().unwrap();
+        assert!(merged.diary && !merged.proactive && !merged.hearts);
+        assert!(parse_mode_switches(&json!({"mode_switches":{"diary":"maybe"}}), "long").is_err());
+        assert!(parse_mode_switches(&json!({}), "long").unwrap().is_none());
+        // mode 本身非法拒绝（接口层），缺省不改
+        assert!(parse_mode_field(&json!({"mode":"turbo"})).is_err());
+        assert_eq!(parse_mode_field(&json!({"mode":"light"})).unwrap(), Some("light".to_string()));
+        assert_eq!(parse_mode_field(&json!({})).unwrap(), None);
+        // 备份校验：mode 合法/缺失容错，非法拒绝；mode_switches 坏类型拒绝
+        let ok = json!({"app":"tazai","backup_version":1,"characters":[
+            {"name":"甲","mode":"oneshot","mode_switches":{"diary":true}},
+            {"name":"乙"}]});
+        assert!(validate_backup_value(&ok, "merge").is_ok());
+        for bad in [
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","mode":"turbo"}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","mode_switches":[]}]}),
+            json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","mode_switches":{"diary":"maybe"}}]}),
+        ] {
+            assert!(validate_backup_value(&bad, "merge").is_err(), "{bad}");
+        }
     }
 }

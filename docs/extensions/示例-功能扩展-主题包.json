@@ -1,0 +1,63 @@
+{
+  "author": "TA在开发",
+  "contents": {
+    "themes": [
+      {
+        "auto_switch": {
+          "advance_days": 2,
+          "dates": [
+            "12-25"
+          ]
+        },
+        "background": {
+          "type": "color",
+          "value": "#FFF8EC"
+        },
+        "bubble_style": "tail",
+        "colors": {
+          "accent": "#E0A458",
+          "background": "#FFF8EC",
+          "bubble_other": "#FFFFFF",
+          "bubble_self": "#F3D9B8",
+          "muted": "#9A8A7D",
+          "primary": "#C96F4A",
+          "surface": "#FFFFFF",
+          "text": "#3A2E28"
+        },
+        "corner_radius": 18,
+        "description": "暖米色纸面，圣诞前后自动换上",
+        "font": "Noto Serif SC",
+        "id": "warm-paper",
+        "name": "暖纸"
+      },
+      {
+        "background": {
+          "path": "assets/sea.png",
+          "type": "image"
+        },
+        "bubble_style": "rounded",
+        "colors": {
+          "accent": "#57B8C9",
+          "background": "#EEF6F9",
+          "bubble_other": "#FFFFFF",
+          "bubble_self": "#CDE9F2",
+          "muted": "#7D97A3",
+          "primary": "#2E7FA8",
+          "surface": "#FFFFFF",
+          "text": "#1F333D"
+        },
+        "corner_radius": 14,
+        "description": "清爽蓝白，背景图在 zip 包的 assets/sea.png",
+        "font": "",
+        "id": "sea-salt",
+        "name": "海盐"
+      }
+    ]
+  },
+  "description": "功能扩展示例：两套主题（配色/字体名/圆角/气泡样式/背景/节日自动换）。导入后在扩展包管理页按角色启用，主题明细随插件列表下发。背景图主题需用 zip 包带上 assets/sea.png 附件，纯 JSON 导入时背景图不存在则回退配色背景。",
+  "format": "tazai-plugin",
+  "format_version": 1,
+  "id": "com.example.function.themes",
+  "name": "暖纸与海盐（功能扩展·主题包示例）",
+  "version": "1.0.0"
+}

@@ -1,0 +1,122 @@
+package com.tazai.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.tazai.app.data.CHARACTER_MODES
+import com.tazai.app.data.ModeSwitches
+import com.tazai.app.data.characterModeHint
+import com.tazai.app.data.defaultModeSwitches
+import com.tazai.app.data.normalizeCharacterMode
+
+/**
+ * 角色模式预设前端（0.1.15）：创建/导入确认选三档，资料页可改 + 单项开关。
+ * 选预设 = 开关重置为该档默认；之后逐个开关改动不改变预设名。
+ * mode（long/light/oneshot）与 mode_switches 随创建/导入/更新发送。
+ */
+@Composable
+fun ModePicker(
+    mode: String,
+    switches: ModeSwitches,
+    onChange: (String, ModeSwitches) -> Unit,
+    showSwitches: Boolean = false,
+) {
+    val current = normalizeCharacterMode(mode)
+    Column {
+        Text(
+            "想怎么和 TA 相处？",
+            style = MaterialTheme.typography.labelMedium, color = Palette.Muted,
+        )
+        Spacer(Modifier.height(8.dp))
+        CHARACTER_MODES.forEach { (value, label) ->
+            ModeOptionRow(
+                label = label,
+                hint = characterModeHint(value),
+                selected = value == current,
+            ) { onChange(value, defaultModeSwitches(value)) }
+        }
+        if (showSwitches) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "单项开关（改了不影响上面的预设名）",
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            )
+            ModeSwitchRow("主动找我", "TA 会按主动频率先开口", switches.proactive) {
+                onChange(current, switches.copy(proactive = it))
+            }
+            ModeSwitchRow("长期记忆", "记住重要的事，小事慢慢淡去", switches.memory) {
+                onChange(current, switches.copy(memory = it))
+            }
+            ModeSwitchRow("写日记", "TA 把日子写进手账", switches.diary) {
+                onChange(current, switches.copy(diary = it))
+            }
+            ModeSwitchRow("关系成长", "亲近程度与阶段随相处变化", switches.growth) {
+                onChange(current, switches.copy(growth = it))
+            }
+            ModeSwitchRow("随机事件", "扩展包的随机事件会找上 TA", switches.randomEvents) {
+                onChange(current, switches.copy(randomEvents = it))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeOptionRow(
+    label: String, hint: String, selected: Boolean, onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(Palette.cornerRadius.dp))
+            .background(if (selected) Palette.AccentSoft else Palette.Card)
+            .border(
+                1.dp, if (selected) Palette.Accent else Palette.Line,
+                RoundedCornerShape(Palette.cornerRadius.dp),
+            )
+            .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontWeight = FontWeight.SemiBold)
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        }
+        if (selected) {
+            Spacer(Modifier.width(8.dp))
+            Text("✓", color = Palette.Accent, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun ModeSwitchRow(
+    title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+    HorizontalDivider(color = Palette.Line.copy(alpha = 0.6f))
+}

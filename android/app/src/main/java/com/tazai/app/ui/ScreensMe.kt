@@ -171,13 +171,14 @@ fun SettingsHubScreen(
                     MeSubRow("剧情扩展", "连载剧情、场景、世界书",
                         "${plugins.count { it.sceneCount > 0 || it.worldCount > 0 }} 个",
                     ) { onOpen(SettingsPage.Plugins, "story") }
-                    MeSubRow("生活扩展", "生活事件、作息、节日仪式",
-                        "${plugins.count { it.lifeEventCount + it.routineCount + it.festivalCount > 0 }} 个",
+                    MeSubRow("生活扩展", "生活事件、随机事件、作息、节日仪式",
+                        "${plugins.count { it.lifeEventCount + it.routineCount + it.festivalCount + it.randomEventCount > 0 }} 个",
                     ) { onOpen(SettingsPage.Plugins, "life") }
                     MeSubRow("角色扩展", "新 TA 入住，整包人设与日常", "导入入住") {
                         onOpen(SettingsPage.Plugins, "character")
                     }
-                    MeSubRow("功能扩展", "语音、语言包等，装后才出现设置", "见扩展包页") {
+                    MeSubRow("功能扩展", "主题包、语音、语言包等，装后才出现设置",
+                        "${plugins.count { it.themeCount > 0 }} 个主题包") {
                         onOpen(SettingsPage.Plugins, "function")
                     }
                     Spacer(Modifier.height(8.dp))
@@ -228,29 +229,15 @@ fun SettingsHubScreen(
                     }
                 }
                 HorizontalDivider(color = Palette.Line)
-                MeRow("◐", "外观", "整页配色，剧场里也可临时切换",
-                    if (Palette.isDark) "深茶墨" else "暖纸",
+                MeRow("◐", "外观", "配色、主题包与字号，剧场里也可临时切换",
+                    when {
+                        Palette.activeThemeName.isNotBlank() -> Palette.activeThemeName
+                        Palette.isDark -> "深茶墨"
+                        else -> "暖纸"
+                    } + " · 字号" + FONT_LEVEL_LABELS[Palette.fontScaleLevel],
                     expanded == "appearance") { toggle("appearance") }
                 if (expanded == "appearance") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MeAppearanceOption("暖纸", "浅色 · 白天", !Palette.isDark,
-                            Color(0xFFF7F1E6), Modifier.weight(1f)) {
-                            Palette.applyAppearance(false)
-                            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
-                                .edit().putBoolean("appearance_dark", false).apply()
-                        }
-                        MeAppearanceOption("深茶墨", "深色 · 夜里", Palette.isDark,
-                            Color(0xFF241D16), Modifier.weight(1f)) {
-                            Palette.applyAppearance(true)
-                            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
-                                .edit().putBoolean("appearance_dark", true).apply()
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "点一下整页即时切换，全局生效；剧场底部的「暖纸」按钮只是本场临时切换。",
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                    )
+                    AppearancePanel(characters = characters, showMessage = showMessage)
                 }
             }
 
@@ -437,28 +424,6 @@ private fun MeSwitchRow(title: String, hint: String, checked: Boolean, onChange:
         Switch(checked = checked, onCheckedChange = onChange)
     }
     HorizontalDivider(color = Palette.Line.copy(alpha = 0.6f))
-}
-
-@Composable
-private fun MeAppearanceOption(
-    name: String, note: String, selected: Boolean, swatch: Color,
-    modifier: Modifier = Modifier, onClick: () -> Unit,
-) {
-    Row(
-        modifier.clip(RoundedCornerShape(13.dp))
-            .background(if (selected) Palette.AccentSoft else Palette.Card)
-            .border(1.dp, if (selected) Palette.Accent else Palette.Line, RoundedCornerShape(13.dp))
-            .clickable { onClick() }.padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(24.dp).clip(CircleShape).background(swatch)
-            .border(1.dp, Palette.Line, CircleShape))
-        Spacer(Modifier.width(10.dp))
-        Column {
-            Text(name, fontWeight = FontWeight.SemiBold)
-            Text(note, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-        }
-    }
 }
 
 // 「我」页进程内缓存（0.1.14）：返回时先显示、后台刷新，避免整页重载卡顿。

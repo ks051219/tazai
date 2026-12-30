@@ -1,0 +1,49 @@
+{
+  "author": "TA在开发",
+  "contents": {
+    "random_events": [
+      {
+        "cooldown_days": 7,
+        "id": "sudden-rain",
+        "level": "L0",
+        "name": "忽然下雨",
+        "probability": 0.08,
+        "scope": "both",
+        "text": "窗外忽然下起雨，雨点敲在玻璃上，屋里一下子安静下来。"
+      },
+      {
+        "cooldown_days": 14,
+        "id": "cat-visitor",
+        "level": "L0",
+        "name": "猫来串门",
+        "probability": 0.05,
+        "scope": "chat",
+        "text": "一只邻居家的猫跳上窗台，隔着玻璃冲你们叫了一声。"
+      },
+      {
+        "cooldown_days": 10,
+        "id": "old-song",
+        "level": "L0",
+        "name": "老歌响起",
+        "probability": 0.06,
+        "scope": "theater",
+        "text": "远处有人放起一首很多年前的老歌，旋律飘过来，勾起一点旧事。"
+      },
+      {
+        "cooldown_days": 21,
+        "id": "power-flicker",
+        "level": "L0",
+        "name": "灯闪了一下",
+        "probability": 0.04,
+        "scope": "both",
+        "text": "头顶的灯忽然闪了两下，又稳住了，两个人下意识对视了一眼。"
+      }
+    ]
+  },
+  "description": "剧情扩展示例：随机事件池。日常聊天和剧场每轮按 probability 掷一次，命中一件就自然融入；cooldown_days 内同一事件对同一位 TA 不重复。scope 分 chat（日常）/theater（剧场）/both。",
+  "format": "tazai-plugin",
+  "format_version": 1,
+  "id": "com.example.story.random-events",
+  "name": "小插曲（剧情扩展·随机事件包示例）",
+  "version": "1.0.0"
+}

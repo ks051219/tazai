@@ -79,6 +79,8 @@ New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 - Model API keys stay on the device; backup files never contain keys.
 - You need your own model API. The app supports OpenAI-compatible `/chat/completions` endpoints, prefilled with DeepSeek (`https://api.deepseek.com`) by default; multiple model profiles with primary/fallback are supported.
 
+0.1.15 adds theme packs, random-event packs, per-character mode presets (long-term / light / one-shot), font-size settings, and a denser conversation list.
+
 ## Install
 
 1. Download the latest APK from [GitHub Releases](https://github.com/ks051219/tazai/releases).

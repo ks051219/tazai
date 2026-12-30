@@ -94,12 +94,10 @@ fun TazaiApp() {
     var backStack by remember { mutableStateOf<List<Route>>(emptyList()) }
     // 应用锁：设过 PIN 就先锁屏，解锁后才进主界面（本地服务可先在后台起来）。
     var locked by remember { mutableStateOf(AppLock.hasPin(context)) }
-    // 0.1.13 全局外观：启动读本机选择（暖纸默认）。
+    // 0.1.13 全局外观 + 0.1.15 字号/主题：启动先读本机选择上色，
+    // 主题列表等本地服务起来后再拉（见下方 LaunchedEffect）。
     remember {
-        Palette.applyAppearance(
-            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
-                .getBoolean("appearance_dark", false)
-        )
+        ThemeStore.initFromPrefs(context)
         true
     }
     var proactiveChecked by remember { mutableStateOf(false) }
@@ -176,6 +174,31 @@ fun TazaiApp() {
 
     LaunchedEffect(Unit) { startLocalServer() }
 
+    // 0.1.15 主题包：服务就绪后拉已装扩展包主题并生效（节日/绑定/全局）。
+    LaunchedEffect(serverReady) {
+        if (serverReady) ThemeStore.refresh(context)
+    }
+
+    // 路由切换按角色绑定换主题：进 TA 的页面用绑定主题，离开换回全局/节日。
+    LaunchedEffect(route) {
+        val characterId = when (val r = route) {
+            is Route.Chat -> r.character.id
+            is Route.Theater -> r.character.id
+            is Route.Journal -> r.character.id
+            is Route.Memory -> r.character.id
+            is Route.World -> r.character.id
+            is Route.Profile -> r.character.id
+            is Route.Regex -> r.character.id
+            is Route.Diary -> r.character.id
+            is Route.StatusFields -> r.character.id
+            is Route.Anniversaries -> r.character.id
+            is Route.Unlock -> r.character.id
+            is Route.Heart -> r.character.id
+            else -> null
+        }
+        ThemeStore.applyFor(context, characterId)
+    }
+
     // 回到前台刷新角色列表：切出去选文件导入、从别的页面回来、
     // 后台期间数据有变化，列表都要跟上，不能停在旧样子。
     // 首次 ON_RESUME 是启动流程（上面已加载），跳过免得重复请求；
@@ -205,6 +228,8 @@ fun TazaiApp() {
                             hasResumedOnce = true
                         } else if (currentServerReady && !currentLocked) {
                             scope.launch { reloadCharacters() }
+                            // 回前台重算节日主题（跨天/节日窗开始结束都跟上）。
+                            ThemeStore.applyFor(context, ThemeStore.currentCharacterId)
                         }
                     }
                     else -> {}

@@ -641,14 +641,9 @@ private fun ChatRowItem(
             }
             Box(
                 Modifier.widthIn(max = 290.dp)
-                    .clip(
-                        RoundedCornerShape(
-                            topStart = 18.dp, topEnd = 18.dp,
-                            bottomStart = if (mine) 18.dp else 4.dp,
-                            bottomEnd = if (mine) 4.dp else 18.dp,
-                        )
-                    )
-                    .background(if (mine) Palette.OwnBubble else Palette.Card)
+                    // 主题包气泡形状/颜色（默认 tail 18 + 现有配色）。
+                    .clip(bubbleShape(mine))
+                    .background(if (mine) Palette.OwnBubble else Palette.OtherBubble)
                     .combinedClickable(
                         onClick = {},
                         onLongClick = { onLongClick(msg) },
