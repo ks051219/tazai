@@ -525,7 +525,10 @@ object Api {
                 personas = if (personasArr == null) emptyList() else
                     (0 until personasArr.length()).mapNotNull { i ->
                         val p = personasArr.optJSONObject(i) ?: return@mapNotNull null
-                        TheaterPersona(p.optLong("id"), p.optSafeText("name"), p.optSafeText("description"))
+                        TheaterPersona(
+                            p.optLong("id"), p.optSafeText("name"), p.optSafeText("description"),
+                            p.optLong("bound_character_id"), p.optSafeText("bound_character_name"),
+                        )
                     }.filter { it.name.isNotBlank() },
                 greetings = if (greetingsArr == null) emptyList() else
                     (0 until greetingsArr.length()).mapNotNull { i ->
@@ -558,6 +561,33 @@ object Api {
         invalidateTheaterCache()
     }
 
+    /** 身份管理（0.1.13）：「我」页统一列表/新增/改绑。 */
+    suspend fun personas(): List<TheaterPersona> {
+        val arr = JSONObject(request("GET", "/theater/personas")).optJSONArray("personas")
+            ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            val p = arr.optJSONObject(i) ?: return@mapNotNull null
+            TheaterPersona(
+                p.optLong("id"), p.optSafeText("name"), p.optSafeText("description"),
+                p.optLong("bound_character_id"), p.optSafeText("bound_character_name"),
+            )
+        }.filter { it.name.isNotBlank() }
+    }
+
+    suspend fun createPersona(name: String, desc: String, boundCharacterId: Long) {
+        request("POST", "/theater/personas", JSONObject()
+            .put("name", name.trim()).put("description", desc.trim())
+            .put("bound_character_id", boundCharacterId))
+        invalidateTheaterCache()
+    }
+
+    suspend fun updatePersona(id: Long, name: String, desc: String, boundCharacterId: Long) {
+        request("PUT", "/theater/personas/$id", JSONObject()
+            .put("name", name.trim()).put("description", desc.trim())
+            .put("bound_character_id", boundCharacterId))
+        invalidateTheaterCache()
+    }
+
     /** 删除已保存身份。 */
     suspend fun deletePersona(personaId: Long) {
         request("DELETE", "/theater/personas/$personaId")
@@ -584,6 +614,7 @@ object Api {
         personaId: Long? = null,
         personaName: String? = null,
         personaDesc: String? = null,
+        personaTemporary: Boolean = false,
         greetingIndex: Int = 0,
         choicesEnabled: Boolean? = null,
     ): TheaterStart {
@@ -595,6 +626,7 @@ object Api {
         if (personaId != null && personaId > 0) body.put("persona_id", personaId)
         if (!personaName.isNullOrBlank()) body.put("persona_name", personaName.trim())
         if (!personaDesc.isNullOrBlank()) body.put("persona_desc", personaDesc.trim())
+        if (personaTemporary) body.put("persona_temporary", true)
         if (greetingIndex > 0) body.put("greeting_index", greetingIndex)
         if (choicesEnabled != null) body.put("choices_enabled", choicesEnabled)
         return parseTheaterStart(

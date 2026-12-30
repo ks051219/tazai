@@ -1,0 +1,212 @@
+package com.tazai.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.tazai.app.data.Api
+import com.tazai.app.data.CharacterItem
+import com.tazai.app.data.TheaterPersona
+import com.tazai.app.data.friendlyError
+import kotlinx.coroutines.launch
+
+/**
+ * 身份管理（0.1.13 界面批）：「我」页用户信息区展开统一管理——
+ * 身份列表带绑定标注，可绑定/改绑/解绑、编辑、删除（带确认），
+ * 新增可选择是否绑定。选幕页只显示我自己+未绑定/绑定当前+临时。
+ * 本件独立文件+独立提交，可单独回滚。
+ */
+@Composable
+fun IdentityManager(
+    characters: List<CharacterItem>,
+    showMessage: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var personas by remember { mutableStateOf<List<TheaterPersona>>(emptyList()) }
+    var editing by remember { mutableStateOf<TheaterPersona?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<TheaterPersona?>(null) }
+
+    fun reload() {
+        scope.launch {
+            runCatching { Api.personas() }.onSuccess { personas = it }
+                .onFailure { showMessage(friendlyError(it, "身份加载失败。")) }
+        }
+    }
+    LaunchedEffect(Unit) { reload() }
+
+    Column(Modifier.fillMaxWidth()) {
+        Text("我的身份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "绑定到角色的身份，只在那个角色的小剧场出现；未绑定的随处可选。",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        )
+        Spacer(Modifier.height(8.dp))
+        if (personas.isEmpty()) {
+            Text("还没有身份。", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+        }
+        personas.forEach { persona ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(persona.name, style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(
+                        listOf(
+                            persona.description,
+                            if (persona.boundCharacterId > 0)
+                                "已绑定 · ${persona.boundCharacterName.ifBlank { "某位 TA" }}"
+                            else "未绑定",
+                        ).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
+                TextButton(onClick = { editing = persona }) { Text("编辑/绑定") }
+                TextButton(onClick = { deleting = persona }) {
+                    Text("删除", color = Palette.Danger)
+                }
+            }
+            HorizontalDivider(color = Palette.Line.copy(alpha = 0.6f))
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = { adding = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("＋ 新增身份")
+        }
+    }
+
+    if (adding || editing != null) {
+        val initial = editing
+        var name by remember(initial?.id, adding) { mutableStateOf(initial?.name ?: "") }
+        var desc by remember(initial?.id, adding) { mutableStateOf(initial?.description ?: "") }
+        var boundId by remember(initial?.id, adding) {
+            mutableStateOf(initial?.boundCharacterId ?: 0L)
+        }
+        var boundMenu by remember { mutableStateOf(false) }
+        var saving by remember { mutableStateOf(false) }
+        ThemedDialog(
+            title = if (initial == null) "新增身份" else "编辑身份",
+            onDismiss = { adding = false; editing = null },
+            content = {
+                Column {
+                    LabeledField("名字", name, { name = it }, "比如：陈主管")
+                    LabeledField("一句话身份（选填）", desc, { desc = it },
+                        "比如：对方的部门主管", singleLine = false, minLines = 2)
+                    Spacer(Modifier.height(10.dp))
+                    Text("绑定角色", style = MaterialTheme.typography.labelMedium,
+                        color = Palette.Muted)
+                    Box {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(Palette.FieldBg)
+                                .clickable { boundMenu = true }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                characters.firstOrNull { it.id == boundId }?.name ?: "未绑定",
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("▾", color = Palette.Accent)
+                        }
+                        DropdownMenu(
+                            expanded = boundMenu,
+                            onDismissRequest = { boundMenu = false },
+                            modifier = Modifier.heightIn(max = 320.dp),
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("未绑定") },
+                                onClick = { boundId = 0L; boundMenu = false },
+                            )
+                            characters.forEach { c ->
+                                DropdownMenuItem(
+                                    text = { Text("绑定 · ${c.name}") },
+                                    onClick = { boundId = c.id; boundMenu = false },
+                                )
+                            }
+                        }
+                    }
+                    if (boundId > 0) {
+                        TextButton(onClick = { boundId = 0L }) { Text("解绑") }
+                    }
+                }
+            },
+            buttons = {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { adding = false; editing = null },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("取消") }
+                    Button(
+                        onClick = {
+                            if (name.isBlank()) { showMessage("身份名字不能为空。"); return@Button }
+                            saving = true
+                            scope.launch {
+                                runCatching {
+                                    if (initial == null) Api.createPersona(name, desc, boundId)
+                                    else Api.updatePersona(initial.id, name, desc, boundId)
+                                }.onSuccess {
+                                    adding = false; editing = null; reload()
+                                    showMessage("身份保存好了。")
+                                }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                                saving = false
+                            }
+                        },
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                    ) { Text("保存") }
+                }
+            },
+        )
+    }
+
+    deleting?.let { persona ->
+        ConfirmDialog(
+            title = "删除这个身份？",
+            text = "「${persona.name}」会从身份列表里删掉，不能恢复；已经演过的场次不受影响。",
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { deleting = null },
+            onConfirm = {
+                deleting = null
+                scope.launch {
+                    runCatching { Api.deletePersona(persona.id) }
+                        .onSuccess { reload(); showMessage("已删除身份「${persona.name}」。") }
+                        .onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
+                }
+            },
+        )
+    }
+}

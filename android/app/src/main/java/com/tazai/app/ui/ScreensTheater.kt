@@ -220,6 +220,14 @@ fun TheaterScreen(
             }
         loadingScenes = false
     }
+    // 绑定当前角色的身份默认选中（只在还没选过时）。
+    var personaTouched by remember(character.id) { mutableStateOf(false) }
+    LaunchedEffect(personas) {
+        if (!personaTouched && selectedPersonaId == 0L) {
+            personas.firstOrNull { it.boundCharacterId == character.id }
+                ?.let { selectedPersonaId = it.id }
+        }
+    }
     LaunchedEffect(lines.size, sending, session?.sessionId, streamingText.length) {
         if (session == null) return@LaunchedEffect
         // 演出列表的真实 item 数：顶部留白 + 台词行 + （入戏提示）+ 底部留白。
@@ -356,6 +364,7 @@ fun TheaterScreen(
                     personaId = selectedPersonaId.takeIf { it > 0 },
                     personaName = if (selectedPersonaId == -1L) newPersonaName else null,
                     personaDesc = if (selectedPersonaId == -1L) newPersonaDesc else null,
+                    personaTemporary = selectedPersonaId == -1L,
                     greetingIndex = if (scene.isCardOpening) greetingIndex else 0,
                     choicesEnabled = globalChoicesEnabled,
                 )
@@ -382,6 +391,7 @@ fun TheaterScreen(
                     personaId = selectedPersonaId.takeIf { it > 0 },
                     personaName = if (selectedPersonaId == -1L) newPersonaName else null,
                     personaDesc = if (selectedPersonaId == -1L) newPersonaDesc else null,
+                    personaTemporary = selectedPersonaId == -1L,
                     choicesEnabled = choicesOn,
                 )
             }
@@ -542,7 +552,7 @@ fun TheaterScreen(
             greetingIndex = greetingIndex,
             onSelectGreeting = { greetingIndex = it },
             selectedPersonaId = selectedPersonaId,
-            onSelectPersona = { selectedPersonaId = it },
+            onSelectPersona = { personaTouched = true; selectedPersonaId = it },
             newPersonaName = newPersonaName,
             onNewPersonaNameChange = { newPersonaName = it },
             newPersonaDesc = newPersonaDesc,

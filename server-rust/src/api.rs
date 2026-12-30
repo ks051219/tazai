@@ -236,8 +236,12 @@ pub fn router(state: AppState) -> Router {
             post(theater_user_scene_save),
         )
         .route(
+            "/theater/personas",
+            get(theater_personas_list).post(theater_persona_create),
+        )
+        .route(
             "/theater/personas/:id",
-            axum::routing::delete(theater_persona_delete),
+            axum::routing::put(theater_persona_update).delete(theater_persona_delete),
         )
         .route("/characters/:id/theater/start", post(theater_start))
         .route("/characters/:id/theater/chat", post(theater_chat))
@@ -5169,6 +5173,58 @@ async fn theater_persona_delete(
     Ok(ok_json(json!({"ok": true})))
 }
 
+/// 身份管理（0.1.13）：「我」页统一增删改与绑定角色。
+async fn theater_personas_list(State(state): State<Arc<AppState>>) -> ApiResult {
+    let conn = state.conn()?;
+    Ok(ok_json(json!({"personas": export_personas(&conn).0})))
+}
+
+fn persona_fields(body: &Value) -> Result<(String, String, i64), Response> {
+    let name = truncate_chars(opt_str(body, "name").unwrap_or_default().trim(), 40);
+    if name.is_empty() {
+        return Err(bad_request("身份名字不能为空。"));
+    }
+    let desc = truncate_chars(opt_str(body, "description").unwrap_or_default().trim(), 300);
+    let bound = body.get("bound_character_id").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+    Ok((name, desc, bound))
+}
+
+async fn theater_persona_create(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let (name, desc, bound) = persona_fields(&body)?;
+    let conn = state.conn()?;
+    if bound > 0 && load_character(&conn, bound)?.is_none() {
+        return Err(bad_request("绑定的角色不存在。"));
+    }
+    conn.execute(
+        "INSERT INTO theater_personas(name,description,created_at,last_used_at,bound_character_id) VALUES(?1,?2,?3,?3,?4)",
+        params![name, desc, now_iso(), bound],
+    ).map_err(db_err)?;
+    Ok(ok_json(json!({"ok": true, "id": conn.last_insert_rowid()})))
+}
+
+async fn theater_persona_update(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let (name, desc, bound) = persona_fields(&body)?;
+    let conn = state.conn()?;
+    if bound > 0 && load_character(&conn, bound)?.is_none() {
+        return Err(bad_request("绑定的角色不存在。"));
+    }
+    let changed = conn.execute(
+        "UPDATE theater_personas SET name=?1,description=?2,bound_character_id=?3 WHERE id=?4",
+        params![name, desc, bound, id],
+    ).map_err(db_err)?;
+    if changed == 0 {
+        return Err(not_found("这个身份不存在。"));
+    }
+    Ok(ok_json(json!({"ok": true})))
+}
+
 /// 选幕页可见的幕：只过滤 category=preset 的已删幕，
 /// 约会（date）与解锁（unlocked）场景永远不受删除影响。
 fn visible_theater_scenes(hidden: &[String]) -> Vec<crate::domain::TheaterScene> {
@@ -5256,11 +5312,15 @@ fn personas_query(conn: &Connection, limit: Option<i64>) -> (Vec<Value>, usize) 
     let sql = match limit {
         Some(n) => format!(
             "SELECT CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
-             COALESCE(CAST(description AS TEXT),'') FROM theater_personas \
+             COALESCE(CAST(description AS TEXT),''),COALESCE(CAST(bound_character_id AS INTEGER),0),\
+             COALESCE((SELECT name FROM characters WHERE id=theater_personas.bound_character_id),'') \
+             FROM theater_personas \
              ORDER BY last_used_at DESC, CAST(id AS INTEGER) DESC LIMIT {n}"
         ),
         None => "SELECT CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
-             COALESCE(CAST(description AS TEXT),'') FROM theater_personas \
+             COALESCE(CAST(description AS TEXT),''),COALESCE(CAST(bound_character_id AS INTEGER),0),\
+             COALESCE((SELECT name FROM characters WHERE id=theater_personas.bound_character_id),'') \
+             FROM theater_personas \
              ORDER BY last_used_at DESC, CAST(id AS INTEGER) DESC"
             .to_string(),
     };
@@ -5279,6 +5339,8 @@ fn personas_query(conn: &Connection, limit: Option<i64>) -> (Vec<Value>, usize) 
         Ok(json!({
             "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?,
             "description": r.get::<_, String>(2)?,
+            "bound_character_id": r.get::<_, i64>(3)?,
+            "bound_character_name": r.get::<_, String>(4)?,
         }))
     }) {
         Ok(m) => m,
@@ -5323,6 +5385,10 @@ fn resolve_persona(conn: &Connection, body: &Value) -> (String, String) {
     if name.is_empty() { return (String::new(), String::new()); }
     let name = truncate_chars(&name, 40);
     let desc = truncate_chars(opt_str(body, "persona_desc").unwrap_or_default().trim(), 300);
+    // 0.1.13 临时身份：只用这一场，不进身份列表。
+    if body.get("persona_temporary").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return (name, desc);
+    }
     let existing: Option<i64> = conn.query_row(
         "SELECT id FROM theater_personas WHERE name=?1 AND description=?2",
         params![name, desc], |r| r.get(0)).optional().ok().flatten();
@@ -11846,13 +11912,16 @@ fn import_backup_value_inner(
                 continue;
             }
             let desc = truncate_chars(v_str(item, "description").trim(), 300);
+            let old_bound = item.get("bound_character_id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let bound = character_id_map.iter()
+                .find(|(old, _)| *old == old_bound).map(|(_, new)| *new).unwrap_or(0);
             let exists: bool = tx.query_row(
                 "SELECT 1 FROM theater_personas WHERE name=?1 AND description=?2",
                 params![name, desc], |_| Ok(true)).unwrap_or(false);
             if !exists {
                 tx.execute(
-                    "INSERT INTO theater_personas(name,description,created_at,last_used_at) VALUES(?1,?2,?3,?3)",
-                    params![name, desc, now_iso()])
+                    "INSERT INTO theater_personas(name,description,created_at,last_used_at,bound_character_id) VALUES(?1,?2,?3,?3,?4)",
+                    params![name, desc, now_iso(), bound])
                     .map_err(db_err)?;
             }
         }
@@ -12963,5 +13032,31 @@ mod tests {
         let func: Value = serde_json::from_str(
             include_str!("../../docs/extensions/示例-功能扩展-预留格式-尚不可用.json")).unwrap();
         assert!(crate::plugins::validate_package(&func).is_err());
+    }
+
+    #[test]
+    fn persona_binding_and_temporary_not_saved() {
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-persona-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute("INSERT INTO characters(name,created_at) VALUES('甲','2026-12-30T00:00:00Z')", []).unwrap();
+        let cid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO theater_personas(name,description,bound_character_id) VALUES('主管','',?1)",
+            [cid],
+        ).unwrap();
+        let listed = export_personas(&conn).0;
+        assert_eq!(listed[0]["bound_character_id"], cid);
+        assert_eq!(listed[0]["bound_character_name"], "甲");
+        // 临时身份不进列表
+        let (name, _) = resolve_persona(&conn, &json!({
+            "persona_name": "路人", "persona_temporary": true
+        }));
+        assert_eq!(name, "路人");
+        assert_eq!(export_personas(&conn).0.len(), 1);
     }
 }

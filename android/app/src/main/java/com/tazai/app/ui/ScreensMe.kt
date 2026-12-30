@@ -89,7 +89,7 @@ fun SettingsHubScreen(
             }
             Spacer(Modifier.height(14.dp))
             // 用户信息卡（无「几位 TA」一行，用户已删）
-            PaperCard(onClick = { onOpen(SettingsPage.ChatPrefs) }) {
+            PaperCard(onClick = { toggle("identity") }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         Avatar(settings?.userName?.ifBlank { "我" } ?: "我", "", size = 56)
@@ -115,7 +115,17 @@ fun SettingsHubScreen(
                             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                         )
                     }
-                    Text("›", color = Palette.Muted, style = MaterialTheme.typography.titleLarge)
+                    Text(if (expanded == "identity") "⌄" else "›",
+                        color = Palette.Muted, style = MaterialTheme.typography.titleLarge)
+                }
+            }
+            if (expanded == "identity") {
+                MeExpandPanel {
+                    IdentityManager(characters = characters, showMessage = showMessage)
+                    Spacer(Modifier.height(6.dp))
+                    MeSubRow("编辑名字与城市", "TA 这样称呼你，天气按城市查", "去编辑") {
+                        onOpen(SettingsPage.ChatPrefs)
+                    }
                 }
             }
             MeSection("常用", "天天会碰的，放最前面")

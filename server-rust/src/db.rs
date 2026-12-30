@@ -1111,8 +1111,15 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS character_layers (character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, layer_key TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', source_kind TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (character_id, layer_key));",
     ).map_err(|e| e.to_string())?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS theater_personas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '');",
+        "CREATE TABLE IF NOT EXISTS theater_personas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '', bound_character_id INTEGER NOT NULL DEFAULT 0);",
     ).map_err(|e| e.to_string())?;
+    // 0.1.13 界面批：身份可绑定角色（0=未绑定），只加法补列。
+    ensure_column(
+        &conn,
+        "theater_personas",
+        "bound_character_id",
+        "ALTER TABLE theater_personas ADD COLUMN bound_character_id INTEGER NOT NULL DEFAULT 0",
+    )?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);",
     )

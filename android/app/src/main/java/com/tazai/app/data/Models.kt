@@ -636,7 +636,10 @@ fun parseTheaterSettlement(o: JSONObject): TheaterSettlement? {
     )
 }
 
-data class TheaterPersona(val id: Long, val name: String, val description: String = "")
+data class TheaterPersona(
+    val id: Long, val name: String, val description: String = "",
+    val boundCharacterId: Long = 0, val boundCharacterName: String = "",
+)
 data class TheaterGreeting(val index: Int, val preview: String, val locked: Boolean = false)
 
 /** 解析选幕开场预览（B批）：locked 时 preview 后端已遮蔽，前端再兜底一层。 */

@@ -86,7 +86,6 @@ fun TheaterPickerScreen(
     var editingScene by remember(character.id) { mutableStateOf<TheaterScene?>(null) }
     var addingScene by remember(character.id) { mutableStateOf(false) }
     var sceneToDelete by remember(character.id) { mutableStateOf<TheaterScene?>(null) }
-    var personaToDelete by remember(character.id) { mutableStateOf<TheaterPersona?>(null) }
 
     val cardScene = scenes.firstOrNull { it.isCardOpening }
     val stageScenes = scenes.filterNot { it.isCardOpening }
@@ -198,10 +197,14 @@ fun TheaterPickerScreen(
             Text("这场你是谁", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
             Spacer(Modifier.height(8.dp))
             PersonaChips(
-                personas = personas,
+                // 三类身份：我自己 / 我的身份（绑定当前角色+未绑定，下拉选；
+                // 绑定其他角色的不显示）/ 临时身份（只用这一场）。
+                personas = personas.filter {
+                    it.boundCharacterId == 0L || it.boundCharacterId == character.id
+                },
+                characterId = character.id,
                 selectedId = selectedPersonaId,
                 onSelect = onSelectPersona,
-                onDelete = { personaToDelete = it },
             )
             if (selectedPersonaId == -1L) {
                 LabeledField("名字", newPersonaName, onNewPersonaNameChange, "比如：陈主管")
@@ -210,7 +213,7 @@ fun TheaterPickerScreen(
                     "比如：对方的部门主管", singleLine = false, minLines = 2,
                 )
                 Text(
-                    "新身份开演后会保留下来，下次可以直接选，也可以删掉。",
+                    "临时身份只用这一场，演完不保留、不进身份列表。长期身份在「我」页用户信息里管理。",
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
@@ -266,16 +269,6 @@ fun TheaterPickerScreen(
             onConfirm = { sceneToDelete = null; onDeleteScene(scene) },
         )
     }
-    personaToDelete?.let { persona ->
-        ConfirmDialog(
-            title = "删除这个身份？",
-            text = "「${persona.name}」会从身份列表里删掉，不能恢复；已经演过的场次不受影响。",
-            confirmLabel = "删除",
-            danger = true,
-            onDismiss = { personaToDelete = null },
-            onConfirm = { personaToDelete = null; onDeletePersona(persona) },
-        )
-    }
 }
 
 private fun personaSummary(
@@ -283,7 +276,7 @@ private fun personaSummary(
     personas: List<TheaterPersona>,
     newName: String,
 ): String = when {
-    selectedId == -1L -> newName.ifBlank { "新身份" }
+    selectedId == -1L -> newName.ifBlank { "临时身份" }
     selectedId > 0 -> personas.firstOrNull { it.id == selectedId }?.name ?: "我自己"
     else -> "我自己"
 }
@@ -502,26 +495,73 @@ private fun PagerFooter(current: Int, total: Int, addLabel: String, onAdd: () ->
 @Composable
 private fun PersonaChips(
     personas: List<TheaterPersona>,
+    characterId: Long,
     selectedId: Long,
     onSelect: (Long) -> Unit,
-    onDelete: (TheaterPersona) -> Unit,
 ) {
+    var dropdownOpen by remember { mutableStateOf(false) }
+    val selected = personas.firstOrNull { it.id == selectedId }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PersonaChipRow("我自己", selectedId == 0L, null) { onSelect(0L) }
-        personas.forEach { persona ->
-            PersonaChipRow(persona.name, selectedId == persona.id, persona) {
-                onSelect(persona.id)
+        // 我的身份：下拉菜单一行，身份再多不撑长页面。
+        Box {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(if (selected != null) Palette.AccentSoft else Palette.Card)
+                    .clickable { dropdownOpen = true }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        selected?.name ?: "我的身份",
+                        style = MaterialTheme.typography.bodyLarge, color = Palette.Ink,
+                    )
+                    Text(
+                        when {
+                            selected == null -> "点开选择（绑定当前角色的会默认选中）"
+                            selected.boundCharacterId == characterId -> "已绑定当前角色"
+                            else -> "未绑定"
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text("▾", color = Palette.Accent)
             }
-            if (selectedId == persona.id) {
-                Row {
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { onDelete(persona) }) {
-                        Text("删除这个身份", color = Palette.Danger)
-                    }
+            androidx.compose.material3.DropdownMenu(
+                expanded = dropdownOpen,
+                onDismissRequest = { dropdownOpen = false },
+                modifier = Modifier.heightIn(max = 320.dp),
+            ) {
+                if (personas.isEmpty()) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("还没有身份，去「我」页添加") },
+                        onClick = { dropdownOpen = false },
+                    )
+                }
+                personas.forEach { persona ->
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(persona.name)
+                                Text(
+                                    when {
+                                        persona.boundCharacterId == characterId -> "已绑定当前角色"
+                                        persona.description.isNotBlank() -> persona.description
+                                        else -> "未绑定"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Palette.Muted,
+                                )
+                            }
+                        },
+                        onClick = { dropdownOpen = false; onSelect(persona.id) },
+                    )
                 }
             }
         }
-        PersonaChipRow("＋ 新增身份", selectedId == -1L, null) { onSelect(-1L) }
+        PersonaChipRow("＋ 临时身份（只用这一场）", selectedId == -1L, null) { onSelect(-1L) }
     }
 }
 
