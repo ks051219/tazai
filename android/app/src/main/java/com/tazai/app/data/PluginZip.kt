@@ -228,7 +228,7 @@ object PluginZip {
         return CharacterResult(
             manifestRaw = m,
             checksumsJson = c,
-            avatarBase64 = avatar?.let { Base64.encodeToString(it, Base64.NO_WRAP) },
+            avatarBase64 = avatar?.let { java.util.Base64.getEncoder().encodeToString(it) },
         )
     }
 }
