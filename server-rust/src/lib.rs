@@ -3745,4 +3745,86 @@ mod integration_tests {
         let _ = http("DELETE", &format!("/characters/{cid}"), None);
         let _ = http("DELETE", &format!("/characters/{cid2}"), None);
     }
+
+    #[test]
+    fn v0111_layers_life_pack_backup() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        // 生活扩展包：生活事件+作息校验与计数
+        let pack = json!({
+            "format": "tazai-plugin", "format_version": 1,
+            "id": "com.example.life.test", "name": "生活测试包", "version": "1.0.0",
+            "contents": {
+                "life_events": [
+                    {"id": "m1", "period": "上午", "text": "上午去集市买了青菜"},
+                    {"id": "a1", "period": "any", "text": "给阳台的花浇了水"}
+                ],
+                "routines": [{
+                    "id": "night-owl", "name": "夜猫子作息",
+                    "periods": [
+                        {"from": 0, "to": 12, "status": "在补觉", "proactive": false},
+                        {"from": 12, "to": 24, "status": "精神着呢", "proactive": true}
+                    ]
+                }]
+            }
+        });
+        let (status, v) = http("POST", "/plugins/preview", Some(&json!({"package": pack})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["counts"]["life_events"], 2, "{v}");
+        assert_eq!(v["counts"]["routines"], 1, "{v}");
+        let (status, v) = http("POST", "/plugins/install",
+            Some(&json!({"package": pack, "enable_instructions": []})));
+        assert_eq!(status, 201, "{v}");
+        // 坏时段整包拒绝
+        let bad = json!({
+            "format": "tazai-plugin", "format_version": 1,
+            "id": "com.example.life.bad", "name": "坏包", "version": "1.0.0",
+            "contents": {"life_events": [{"id": "x", "period": "半夜三更", "text": "事"}]}
+        });
+        let (status, _) = http("POST", "/plugins/preview", Some(&json!({"package": bad})));
+        assert_eq!(status, 400);
+
+        // 分层：经备份导入带分层的角色，查看注入统计并编辑
+        let backup = json!({"backup": {
+            "app": "tazai", "backup_version": 1,
+            "characters": [{
+                "name": "分层测试员", "age": 26, "summary": "测试",
+                "description": "合并设定", "relationship": "朋友", "gender": "女",
+                "character_layers": [
+                    {"layer_key": "daily_persona", "text": "人设长文", "source_kind": "ai_extracted", "enabled": true},
+                    {"layer_key": "daily_life", "text": "作息日常", "source_kind": "original", "enabled": true},
+                    {"layer_key": "theater_rules", "text": "剧场写法", "source_kind": "ai_extracted", "enabled": true}
+                ]
+            }]
+        }, "mode": "merge"});
+        let (status, v) = http("POST", "/backup/import", Some(&backup));
+        assert_eq!(status, 200, "{v}");
+        let (_, list) = http("GET", "/characters", None);
+        let cid = list.as_array().unwrap().iter()
+            .find(|c| c["name"] == "分层测试员").unwrap()["id"].as_i64().unwrap();
+        let (status, v) = http("GET", &format!("/characters/{cid}/layers"), None);
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["has_layers"], true);
+        assert_eq!(v["injection"]["daily_chars"], 8, "{v}");
+        assert_eq!(v["injection"]["theater_chars"], 4, "{v}");
+        assert_eq!(v["layers"][0]["source_kind"], "ai_extracted");
+        // 编辑人设标手改并同步
+        let (status, v) = http("PUT", &format!("/characters/{cid}/layers/daily_persona"),
+            Some(&json!({"text": "手改人设"})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["layers"][0]["source_kind"], "user_edited");
+        // 导出带分层
+        let (_, backup) = http("GET", "/backup/export", None);
+        let ch = backup["characters"].as_array().unwrap().iter()
+            .find(|c| c["name"] == "分层测试员").unwrap();
+        assert_eq!(ch["character_layers"].as_array().unwrap().len(), 3);
+        // 作息安静时段不主动（上午补觉）
+        let (status, v) = http("POST", &format!("/characters/{cid}/proactive"),
+            Some(&json!({"local_time": "2026-12-30T09:00:00+08:00"})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["sent"], false);
+        assert_eq!(v["reason"], "routine_quiet", "{v}");
+        // 清理
+        let _ = http("DELETE", "/plugins/com.example.life.test", None);
+        let _ = http("DELETE", &format!("/characters/{cid}"), None);
+    }
 }

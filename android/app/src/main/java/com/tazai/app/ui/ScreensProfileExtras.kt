@@ -18,7 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.tazai.app.data.friendlyError
 import com.tazai.app.data.openingPreview
+import kotlinx.coroutines.launch
 import com.tazai.app.data.removeOpening
 import com.tazai.app.data.replaceOpening
 
@@ -259,4 +261,124 @@ fun theaterPromptSourceLabel(value: String, cardPhiOriginal: String): String = w
     cardPhiOriginal.isNotBlank() && value.trim() == cardPhiOriginal.trim() ->
         "来自卡内 PHI · 可编辑"
     else -> "自写"
+}
+
+/**
+ * 资料页「分层设定」（0.1.11）：角色扩展入住的 TA 分层存放/取用。
+ * 日常只带日常人设+TA日常，剧场只带剧场规则；显示字数、来源、
+ * 实际注入与未带部分，核心锚点可回查。旧角色无分层时只说明现状。
+ */
+@Composable
+fun LayersSection(characterId: Long, showMessage: (String) -> Unit) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var info by remember(characterId) {
+        mutableStateOf<com.tazai.app.data.CharacterLayersInfo?>(null)
+    }
+    var editing by remember { mutableStateOf<com.tazai.app.data.CharacterLayer?>(null) }
+    var showAnchors by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(characterId) {
+        runCatching { com.tazai.app.data.Api.characterLayers(characterId) }
+            .onSuccess { info = it }
+            .onFailure { /* 加载失败不挡资料页 */ }
+    }
+    val current = info ?: return
+    Spacer(Modifier.height(14.dp))
+    Text("分层设定", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    if (!current.hasLayers) {
+        Text(
+            "这位 TA 是合并设定（共 ${current.descriptionChars} 字），日常和剧场共用。" +
+                "用转换工具转成角色扩展再导入的 TA 会分层存放：日常只带人设和日常，剧场只带剧场规则。",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        )
+        return
+    }
+    Text(
+        "日常实际带给模型 ${current.dailyInjectedChars} 字（人设+日常），" +
+            "不带${current.dailyNotCarried.joinToString("、")}；" +
+            "剧场实际带 ${current.theaterInjectedChars} 字（剧场规则），" +
+            "不带${current.theaterNotCarried.joinToString("、")}。",
+        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+    )
+    current.layers.forEach { layer ->
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "${layer.label} · ${layer.chars} 字" +
+                        if (layer.sourceLabel.isNotBlank()) " · ${layer.sourceLabel}" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (layer.key == "theater_rules") {
+                    Text(
+                        if (layer.enabled) "已启用，只在小剧场生效" else "未启用，不进剧场",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
+            }
+            if (layer.key == "theater_rules") {
+                TextButton(onClick = {
+                    scope.launch {
+                        runCatching {
+                            com.tazai.app.data.Api.putCharacterLayer(
+                                characterId, layer.key, enabled = !layer.enabled,
+                            )
+                        }.onSuccess { info = it }
+                            .onFailure { showMessage(friendlyError(it, "开关没改成。")) }
+                    }
+                }) { Text(if (layer.enabled) "关闭" else "启用") }
+            }
+            TextButton(onClick = { editing = layer }) { Text("查看/编辑") }
+        }
+    }
+    if (current.anchors.isNotEmpty()) {
+        TextButton(onClick = { showAnchors = !showAnchors }) {
+            Text("核心原文锚点 ${current.anchors.size} 段" + if (showAnchors) "（收起）" else "（回查）")
+        }
+        if (showAnchors) {
+            current.anchors.take(50).forEach { anchor ->
+                Text(anchor, style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted, modifier = Modifier.padding(vertical = 2.dp))
+            }
+            if (current.anchors.size > 50) {
+                Text("只显示前 50 段，其余随备份保存。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            }
+        }
+    }
+    editing?.let { layer ->
+        var draft by remember(layer.key) { mutableStateOf(layer.text) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("编辑${layer.label}") },
+            text = {
+                Column {
+                    Text(
+                        "${layer.chars} 字 · ${layer.sourceLabel}。保存后标为你手改的。",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = draft, onValueChange = { draft = it },
+                        modifier = Modifier.fillMaxWidth().height(280.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        runCatching {
+                            com.tazai.app.data.Api.putCharacterLayer(
+                                characterId, layer.key, text = draft,
+                            )
+                        }.onSuccess { info = it; editing = null; showMessage("保存好了。") }
+                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = null }) { Text("取消") }
+            },
+        )
+    }
 }

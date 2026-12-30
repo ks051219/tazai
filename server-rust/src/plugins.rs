@@ -160,6 +160,10 @@ const MAX_PERSONALITY_TEMPLATES: usize = 100;
 const MAX_STATUS_TEMPLATES: usize = 100;
 const MAX_STATUS_FIELDS_PER_TEMPLATE: usize = 50;
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
+const MAX_LIFE_EVENTS: usize = 500;
+const MAX_ROUTINES: usize = 20;
+/// 生活事件时段（与 period_of_day 口径一致，any=任意时段）。
+pub const LIFE_PERIODS: [&str; 8] = ["清晨", "上午", "中午", "下午", "傍晚", "夜晚", "深夜", "any"];
 
 #[derive(Debug, Clone)]
 pub struct PluginScene {
@@ -312,12 +316,14 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
     if !contents.is_object() {
         return Err("contents 必须是对象。".to_string());
     }
-    const KNOWN: [&str; 5] = [
+    const KNOWN: [&str; 7] = [
         "scenes",
         "world_entries",
         "prompt_packs",
         "personality_templates",
         "status_field_templates",
+        "life_events",
+        "routines",
     ];
     if let Some(obj) = contents.as_object() {
         for key in obj.keys() {
@@ -534,11 +540,87 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         }));
     }
 
+    // 生活事件（0.1.11 生活扩展）：按时段供主动消息/日记/聊天同源取用。
+    let mut life_events = Vec::new();
+    let mut seen = Vec::new();
+    for (i, item) in arr(&contents, "life_events")?.into_iter().enumerate() {
+        if life_events.len() >= MAX_LIFE_EVENTS {
+            return Err(format!("生活事件太多（上限 {MAX_LIFE_EVENTS} 条），整包拒绝。"));
+        }
+        if !item.is_object() {
+            return Err("life_events 里有条目不是对象。".to_string());
+        }
+        let text = truncate_chars(&s(item, "text"), 200);
+        if text.is_empty() {
+            return Err("生活事件必须有 text。".to_string());
+        }
+        let period_raw = s(item, "period");
+        let period = if period_raw.is_empty() { "any".to_string() } else { period_raw };
+        if !LIFE_PERIODS.contains(&period.as_str()) {
+            return Err(format!(
+                "生活事件 period 只能是清晨/上午/中午/下午/傍晚/夜晚/深夜/any，收到「{period}」。"
+            ));
+        }
+        life_events.push(json!({
+            "id": item_id(item, "life", i, &mut seen)?,
+            "period": period,
+            "text": text,
+        }));
+    }
+    // 作息习惯（0.1.11）：时段状态 + 是否主动找人；from/to 为小时（0-23，
+    // from>to 表示跨夜，如 23→6）。
+    let mut routines = Vec::new();
+    let mut seen = Vec::new();
+    for (i, item) in arr(&contents, "routines")?.into_iter().enumerate() {
+        if routines.len() >= MAX_ROUTINES {
+            return Err(format!("作息太多（上限 {MAX_ROUTINES} 套），整包拒绝。"));
+        }
+        if !item.is_object() {
+            return Err("routines 里有条目不是对象。".to_string());
+        }
+        let rname = truncate_chars(&s(item, "name"), 60);
+        if rname.is_empty() {
+            return Err("作息必须有 name。".to_string());
+        }
+        let mut periods = Vec::new();
+        for p in arr(item, "periods")? {
+            if periods.len() >= 24 {
+                return Err(format!("作息「{rname}」时段太多（上限 24 段），整包拒绝。"));
+            }
+            if !p.is_object() {
+                return Err("routines 的 periods 里有条目不是对象。".to_string());
+            }
+            let from = p.get("from").and_then(|v| v.as_i64()).unwrap_or(-1);
+            let to = p.get("to").and_then(|v| v.as_i64()).unwrap_or(-1);
+            if !(0..=23).contains(&from) || !(0..=24).contains(&to) || from == to {
+                return Err(format!("作息「{rname}」时段小时不合法（from 0-23、to 0-24、不能相等）。"));
+            }
+            let status = truncate_chars(&s(p, "status"), 60);
+            if status.is_empty() {
+                return Err(format!("作息「{rname}」时段必须有 status。"));
+            }
+            periods.push(json!({
+                "from": from, "to": to, "status": status,
+                "proactive": p.get("proactive").and_then(|v| v.as_bool()).unwrap_or(true),
+            }));
+        }
+        if periods.is_empty() {
+            return Err(format!("作息「{rname}」没有时段。"));
+        }
+        routines.push(json!({
+            "id": item_id(item, "routine", i, &mut seen)?,
+            "name": rname,
+            "periods": periods,
+        }));
+    }
+
     if scenes.is_empty()
         && world.is_empty()
         && packs.is_empty()
         && personality.is_empty()
         && status_templates.is_empty()
+        && life_events.is_empty()
+        && routines.is_empty()
     {
         return Err("这个插件包里没有任何可导入的内容。".to_string());
     }
@@ -556,6 +638,8 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
             "prompt_packs": packs,
             "personality_templates": personality,
             "status_field_templates": status_templates,
+            "life_events": life_events,
+            "routines": routines,
         },
     });
     if manifest.to_string().len() > MAX_MANIFEST_BYTES {
@@ -579,6 +663,8 @@ pub fn content_counts(manifest: &Value) -> Value {
         "prompt_packs": n("prompt_packs"),
         "personality_templates": n("personality_templates"),
         "status_field_templates": n("status_field_templates"),
+        "life_events": n("life_events"),
+        "routines": n("routines"),
     })
 }
 
@@ -817,6 +903,49 @@ pub fn plugins_for_character(conn: &Connection, character_id: i64) -> Vec<Instal
         .into_iter()
         .filter(|p| plugin_enabled_for(conn, &p.id, character_id))
         .collect()
+}
+
+/// 某角色启用的生活扩展事件（0.1.11）：(时段, 文本)，按包安装顺序。
+pub fn life_events_for_character(conn: &Connection, character_id: i64) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for p in plugins_for_character(conn, character_id) {
+        for item in contents_arr(&p.manifest, "life_events") {
+            let text = s(item, "text");
+            if !text.is_empty() {
+                let period = s(item, "period");
+                out.push((if period.is_empty() { "any".into() } else { period }, text));
+            }
+        }
+    }
+    out
+}
+
+/// 某角色当前作息时段（0.1.11）：返回 (状态文案, 是否可主动找人)。
+/// 多套作息取第一套命中的；没装/没命中返回 None 走默认作息。
+pub fn routine_for_character(
+    conn: &Connection,
+    character_id: i64,
+    hour: u32,
+) -> Option<(String, bool)> {
+    for p in plugins_for_character(conn, character_id) {
+        for routine in contents_arr(&p.manifest, "routines") {
+            for period in routine.get("periods").and_then(|v| v.as_array()).into_iter().flatten() {
+                let from = period.get("from").and_then(|v| v.as_i64()).unwrap_or(-1);
+                let to = period.get("to").and_then(|v| v.as_i64()).unwrap_or(-1);
+                if from < 0 || to < 0 { continue; }
+                let h = hour as i64;
+                let hit = if from < to { h >= from && h < to } else { h >= from || h < to };
+                if hit {
+                    let status = s(period, "status");
+                    if !status.is_empty() {
+                        return Some((status,
+                            period.get("proactive").and_then(|v| v.as_bool()).unwrap_or(true)));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn contents_arr<'a>(manifest: &'a Value, key: &str) -> Vec<&'a Value> {

@@ -1126,6 +1126,7 @@ avatarPicker()
                         }
                     },
                 )
+                LayersSection(character.id, showMessage)
                 Spacer(Modifier.height(22.dp))
                 Button(
                     onClick = {

@@ -1,0 +1,33 @@
+{
+  "format": "tazai-plugin",
+  "format_version": 1,
+  "id": "com.example.life.campus",
+  "name": "校园日常（生活事件+作息示例）",
+  "version": "1.0.0",
+  "author": "TA在开发",
+  "description": "生活扩展示例：按时段的生活事件与学生作息。导入后按角色启用，事件供主动消息/日记/聊天同源取用，作息影响状态与主动时段。",
+  "contents": {
+    "life_events": [
+      {"id": "morning-class", "period": "上午", "text": "上午的课老师拖堂了十分钟，笔记记了满满两页"},
+      {"id": "canteen", "period": "中午", "text": "食堂新出了糖醋排骨，排了好长的队才打到"},
+      {"id": "library", "period": "下午", "text": "下午在图书馆占到了靠窗的座位，阳光晒得人犯困"},
+      {"id": "evening-walk", "period": "傍晚", "text": "傍晚绕操场走了两圈，晚霞把跑道染成了橘色"},
+      {"id": "night-study", "period": "夜晚", "text": "夜里赶完了一份作业，奖励自己一杯热牛奶"},
+      {"id": "cat", "period": "any", "text": "在宿舍楼下遇见了常驻的橘猫，它蹭了蹭裤脚"}
+    ],
+    "routines": [
+      {
+        "id": "student",
+        "name": "学生作息",
+        "periods": [
+          {"from": 0, "to": 7, "status": "睡着了", "proactive": false},
+          {"from": 7, "to": 12, "status": "在上课", "proactive": true},
+          {"from": 12, "to": 14, "status": "午休一会儿", "proactive": true},
+          {"from": 14, "to": 18, "status": "在图书馆自习", "proactive": true},
+          {"from": 18, "to": 23, "status": "回宿舍放松", "proactive": true},
+          {"from": 23, "to": 24, "status": "准备睡了", "proactive": false}
+        ]
+      }
+    ]
+  }
+}

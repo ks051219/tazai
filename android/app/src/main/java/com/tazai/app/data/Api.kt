@@ -1010,6 +1010,23 @@ object Api {
     suspend fun characterExtensionInstall(body: JSONObject): JSONObject =
         JSONObject(request("POST", "/extensions/character/install", body, timeoutMs = 120_000))
 
+    /** 角色分层查看（0.1.11）。 */
+    suspend fun characterLayers(id: Long): com.tazai.app.data.CharacterLayersInfo =
+        com.tazai.app.data.parseCharacterLayers(
+            JSONObject(request("GET", "/characters/$id/layers"))
+        )
+
+    suspend fun putCharacterLayer(
+        id: Long, key: String, text: String? = null, enabled: Boolean? = null,
+    ): com.tazai.app.data.CharacterLayersInfo {
+        val body = JSONObject()
+        if (text != null) body.put("text", text)
+        if (enabled != null) body.put("enabled", enabled)
+        return com.tazai.app.data.parseCharacterLayers(
+            JSONObject(request("PUT", "/characters/$id/layers/$key", body))
+        )
+    }
+
     suspend fun pluginUninstall(id: String) {
         request("DELETE", "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}")
         invalidateTheaterCache()

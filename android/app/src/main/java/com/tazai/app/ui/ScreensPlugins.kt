@@ -252,7 +252,8 @@ fun PluginsScreen(
                     when (typeFilter) {
                         "剧情" -> plugin.sceneCount > 0
                         "生活" -> plugin.worldCount > 0 || plugin.personalityCount > 0 ||
-                            plugin.statusTemplateCount > 0
+                            plugin.statusTemplateCount > 0 || plugin.lifeEventCount > 0 ||
+                            plugin.routineCount > 0
                         "功能" -> plugin.packCount > 0
                         else -> true
                     }
@@ -437,6 +438,7 @@ private fun PluginCard(
                     pluginCountsText(
                         plugin.sceneCount, plugin.worldCount, plugin.packCount,
                         plugin.personalityCount, plugin.statusTemplateCount,
+                        plugin.lifeEventCount, plugin.routineCount,
                     ) + if (plugin.attachmentCount > 0) {
                         " · 场景图 ${plugin.attachmentCount} 张"
                     } else {
@@ -614,6 +616,7 @@ private fun PluginImportConfirmDialog(
                     "包里有：" + pluginCountsText(
                         preview.sceneCount, preview.worldCount, preview.packCount,
                         preview.personalityCount, preview.statusTemplateCount,
+                        preview.lifeEventCount, preview.routineCount,
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                 )

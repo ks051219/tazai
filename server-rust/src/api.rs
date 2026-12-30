@@ -179,6 +179,8 @@ pub fn router(state: AppState) -> Router {
         .route("/characters/:id/journal/seen", post(journal_seen))
         .route("/characters/:id/chat", post(chat))
         .route("/characters/:id/prefs", get(get_prefs).put(put_prefs))
+        .route("/characters/:id/layers", get(get_character_layers))
+        .route("/characters/:id/layers/:key", axum::routing::put(put_character_layer))
         .route(
             "/characters/:id/world-entries",
             get(list_world_entries).post(create_world_entry),
@@ -395,6 +397,8 @@ struct CharacterRow {
     emotion_value: f64,
     emotion_reason: String,
     emotion_updated_at: String,
+    /// 0.1.11 分层：(key, text, source_kind, enabled)；空=旧角色走合并设定。
+    layers: Vec<(String, String, String, bool)>,
 }
 
 fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Response> {
@@ -462,12 +466,41 @@ fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Re
                 theater_prompt: row.get(29)?,
                 address_terms_by_stage: serde_json::from_str::<Vec<String>>(&row.get::<_, String>(30)?)
                     .unwrap_or_default(),
+                layers: Vec::new(),
             })
         },
     )
     .optional()
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))
+    .map(|row| row.map(|mut c| {
+        c.layers = load_character_layers(conn, c.id);
+        c
+    }))
 }
+
+/// 0.1.11 分层读取：表不存在（极旧库）或坏行都按无分层处理，不拖死角色。
+fn load_character_layers(conn: &Connection, character_id: i64) -> Vec<(String, String, String, bool)> {
+    conn.prepare(
+        "SELECT layer_key,text,source_kind,enabled FROM character_layers WHERE character_id=?1",
+    ).and_then(|mut stmt| {
+        let rows = stmt.query_map([character_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0))
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }).unwrap_or_default()
+}
+
+fn layer_text<'a>(c: &'a CharacterRow, key: &str) -> Option<&'a str> {
+    c.layers.iter().find(|(k, _, _, _)| k == key).map(|(_, t, _, _)| t.as_str())
+}
+fn layer_enabled(c: &CharacterRow, key: &str) -> bool {
+    c.layers.iter().find(|(k, _, _, _)| k == key).map(|(_, _, _, e)| *e).unwrap_or(false)
+}
+/// 分层注入上限：日常人设/TA日常/剧场规则各自封顶，不再合并截前 4000。
+const LAYER_PERSONA_CAP: usize = 8000;
+const LAYER_LIFE_CAP: usize = 4000;
+const LAYER_RULES_CAP: usize = 4000;
 
 
 /// 当前三维算出的阶段（未考虑已解锁不回落）。
@@ -2935,7 +2968,31 @@ fn base_system_stable(c: &CharacterRow, user_name: &str, daily: bool) -> String 
             expand_macros(&c.summary, user_name, &c.name)
         ));
     }
-    if !c.description.is_empty() {
+    if !c.layers.is_empty() {
+        // 0.1.11 分层取用：日常只带日常人设+TA日常；剧场只带剧场规则
+        // （基础资料/一句话已在上面），人设长文与日常不进剧场。
+        if daily {
+            if let Some(persona) = layer_text(c, "daily_persona").filter(|t| !t.trim().is_empty()) {
+                system.push_str(&format!(
+                    "关于你：\n{}\n",
+                    truncate_chars(&expand_macros(persona.trim(), user_name, &c.name), LAYER_PERSONA_CAP)
+                ));
+            }
+            if let Some(life) = layer_text(c, "daily_life").filter(|t| !t.trim().is_empty()) {
+                system.push_str(&format!(
+                    "【TA的日常】\n{}\n",
+                    truncate_chars(&expand_macros(life.trim(), user_name, &c.name), LAYER_LIFE_CAP)
+                ));
+            }
+        } else if layer_enabled(c, "theater_rules") {
+            if let Some(rules) = layer_text(c, "theater_rules").filter(|t| !t.trim().is_empty()) {
+                system.push_str(&format!(
+                    "【剧场规则】{}\n",
+                    truncate_chars(&expand_macros(rules.trim(), user_name, &c.name), LAYER_RULES_CAP)
+                ));
+            }
+        }
+    } else if !c.description.is_empty() {
         system.push_str(&format!(
             "关于你：\n{}\n",
             truncate_chars(&expand_macros(&c.description, user_name, &c.name), 4000)
@@ -2973,17 +3030,37 @@ fn base_system_stable(c: &CharacterRow, user_name: &str, daily: bool) -> String 
 
 /// system 动态后缀（0.1.8）：真实时间/作息每轮都变，放固定前缀之后。
 fn base_system_dynamic(c: &CharacterRow, local_time: Option<&str>, daily: bool) -> String {
+    base_system_dynamic_routine(c, local_time, daily, None)
+}
+
+/// 作息包状态覆盖（0.1.11）：装了作息扩展且命中时段时用包里的状态。
+fn base_system_dynamic_routine(
+    c: &CharacterRow,
+    local_time: Option<&str>,
+    daily: bool,
+    routine_override: Option<&str>,
+) -> String {
     let mut system = String::new();
     system.push_str(&resolve_time_context(local_time));
     system.push('\n');
     if daily {
         let hour = resolve_local_hour(local_time);
+        let status = routine_override
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| routine_status(hour, c.id).to_string());
         system.push_str(&format!(
-            "你现在{}，过着自己的日子。聊天时自然带过就好，不要像报备行程一样逐项汇报，也不要每句都提。\n",
-            routine_status(hour, c.id)
+            "你现在{status}，过着自己的日子。聊天时自然带过就好，不要像报备行程一样逐项汇报，也不要每句都提。\n"
         ));
     }
     system
+}
+
+/// 当前作息状态文案：作息扩展优先，默认作息兜底。
+fn routine_status_for(conn: &Connection, c: &CharacterRow, local_time: Option<&str>) -> String {
+    let hour = resolve_local_hour(local_time);
+    crate::plugins::routine_for_character(conn, c.id, hour)
+        .map(|(status, _)| status)
+        .unwrap_or_else(|| routine_status(hour, c.id).to_string())
 }
 
 /// system 公共部分：固定前缀 + 动态后缀（语义与旧版一致，只调顺序）。
@@ -3004,7 +3081,7 @@ fn push_post_history(messages: &mut Vec<Value>, c: &CharacterRow, user_name: &st
     }
     // 每角色剧场提示词（像酒馆 PHI）：默认空、无预置；写了只在该角色
     // 剧场演出时于历史后注入，日常永不读，清空即关。
-    if theater && !c.theater_prompt.trim().is_empty() {
+    if theater && c.layers.is_empty() && !c.theater_prompt.trim().is_empty() {
         messages.push(json!({
             "role": "system",
             "content": format!("【剧场提示词】{}", truncate_chars(
@@ -3116,7 +3193,8 @@ fn build_daily_messages(
     );
     system.push_str(DAILY_STYLE_GUIDE);
     system.push_str(&plugin_pack_context(conn, id, &allowed, false, &user_name, &c.name));
-    system.push_str(&base_system_dynamic(c, local_time, true));
+    system.push_str(&base_system_dynamic_routine(c, local_time, true,
+        Some(&routine_status_for(conn, c, local_time))));
     append_daily_status_fields(&mut system, conn, c);
     system.push_str(&anniversary_context(conn, c, local_time));
     system.push_str(&emotion_context(c));
@@ -5610,6 +5688,115 @@ fn character_extension_preview_json(conn: &Connection, m: &Value) -> Value {
     })
 }
 
+/// 分层查看（0.1.11）：各层字数/来源/实际注入与未带部分、锚点与报告回查。
+/// 旧角色（无分层）返回 has_layers=false 与合并设定字数，不假装分层。
+async fn get_character_layers(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let manifest: Value = conn.query_row(
+        "SELECT manifest_json FROM character_extensions WHERE character_id=?1",
+        [id], |r| r.get::<_, String>(0),
+    ).optional().ok().flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(Value::Null);
+    let labels = [
+        ("daily_persona", "日常人设", LAYER_PERSONA_CAP),
+        ("daily_life", "TA的日常", LAYER_LIFE_CAP),
+        ("theater_rules", "剧场规则", LAYER_RULES_CAP),
+    ];
+    let layers: Vec<Value> = labels.iter().map(|(key, label, cap)| {
+        let row = c.layers.iter().find(|(k, _, _, _)| k == key);
+        let text = row.map(|(_, t, _, _)| t.clone()).unwrap_or_default();
+        json!({
+            "key": key, "label": label, "text": text,
+            "chars": text.chars().count(), "cap": cap,
+            "source_kind": row.map(|(_, _, s, _)| s.clone()).unwrap_or_default(),
+            "enabled": row.map(|(_, _, _, e)| *e).unwrap_or(true),
+            "editable": true,
+        })
+    }).collect();
+    let carried = |key: &str, cap: usize| -> usize {
+        layer_text(&c, key).map(|t| t.trim().chars().count().min(cap)).unwrap_or(0)
+    };
+    let daily_parts = json!([
+        {"label": "日常人设", "chars": carried("daily_persona", LAYER_PERSONA_CAP)},
+        {"label": "TA的日常", "chars": carried("daily_life", LAYER_LIFE_CAP)},
+    ]);
+    let theater_carried = if layer_enabled(&c, "theater_rules") {
+        carried("theater_rules", LAYER_RULES_CAP)
+    } else { 0 };
+    Ok(ok_json(json!({
+        "has_layers": !c.layers.is_empty(),
+        "description_chars": c.description.chars().count(),
+        "layers": layers,
+        "anchors": manifest.get("core_anchors").cloned().unwrap_or(json!([])),
+        "report": manifest.get("conversion_report").cloned().unwrap_or(Value::Null),
+        "source": manifest.get("source").cloned().unwrap_or(Value::Null),
+        "relationship_start": manifest.get("relationship_start").cloned().unwrap_or(Value::Null),
+        "unknown_extensions": manifest.get("extensions").cloned().unwrap_or(json!({})),
+        "world_book_count": ext_arr(&manifest, "world_book").len(),
+        "opening_count": ext_arr(
+            &manifest.get("theater").cloned().unwrap_or(Value::Null), "openings").len(),
+        "injection": {
+            "daily_chars": carried("daily_persona", LAYER_PERSONA_CAP)
+                + carried("daily_life", LAYER_LIFE_CAP),
+            "daily_parts": daily_parts,
+            "daily_not_carried": ["剧场规则", "核心原文锚点", "转换报告"],
+            "theater_chars": theater_carried,
+            "theater_parts": [{"label": "剧场规则", "chars": theater_carried}],
+            "theater_not_carried": ["日常人设长文", "TA的日常", "核心原文锚点", "转换报告"],
+        },
+    })))
+}
+
+/// 分层编辑：改完标手改；人设/日常同步回合并设定（兼容旧读取与备份），
+/// 剧场规则同步剧场提示词；可单独开关剧场规则。
+async fn put_character_layer(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, key)): AxumPath<(i64, String)>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    if !["daily_persona", "daily_life", "theater_rules"].contains(&key.as_str()) {
+        return Err(bad_request("这一层不能编辑。"));
+    }
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    if c.layers.is_empty() {
+        return Err(bad_request("这位 TA 还没有分层设定，先在角色资料里改合并设定。"));
+    }
+    let text = opt_str(&body, "text")
+        .map(|t| truncate_chars(t.trim(), 30_000))
+        .unwrap_or_else(|| layer_text(&c, &key).unwrap_or("").to_string());
+    let enabled = opt_bool(&body, "enabled")
+        .unwrap_or_else(|| layer_enabled(&c, &key));
+    conn.execute(
+        "INSERT INTO character_layers(character_id,layer_key,text,source_kind,enabled,updated_at) \
+         VALUES(?1,?2,?3,'user_edited',?4,?5) \
+         ON CONFLICT(character_id,layer_key) DO UPDATE SET \
+         text=excluded.text,source_kind='user_edited',enabled=excluded.enabled,\
+         updated_at=excluded.updated_at",
+        params![id, key, text, enabled as i64, now_iso()],
+    ).map_err(db_err)?;
+    // 同步兼容字段。
+    let c2 = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let persona = layer_text(&c2, "daily_persona").unwrap_or("").trim().to_string();
+    let life = layer_text(&c2, "daily_life").unwrap_or("").trim().to_string();
+    let description = if life.is_empty() { persona } else {
+        format!("{persona}\n\n【TA的日常】\n{life}")
+    };
+    conn.execute("UPDATE characters SET description=?1 WHERE id=?2",
+        params![description, id]).map_err(db_err)?;
+    if key == "theater_rules" {
+        let rules = if enabled { text.trim().to_string() } else { String::new() };
+        conn.execute("UPDATE characters SET theater_prompt=?1 WHERE id=?2",
+            params![rules, id]).map_err(db_err)?;
+    }
+    get_character_layers(State(state), AxumPath(id)).await
+}
+
 async fn character_extension_preview(
     State(state): State<Arc<AppState>>,
     Json(body): Json<Value>,
@@ -5744,6 +5931,28 @@ async fn character_extension_install(
             now,
         ],
     ).map_err(db_err)?;
+    // 0.1.11 分层存放：人设/日常/剧场规则分开存并标来源，
+    // 剧场规则启用状态与确认页勾选一致。
+    let provenance = |v: Option<&Value>| -> String {
+        match v.map(|x| ext_str(x, "provenance")).unwrap_or("") {
+            "original" | "verbatim" => "original".into(),
+            "user_edited" => "user_edited".into(),
+            _ => "ai_extracted".into(),
+        }
+    };
+    for (key, text, source, enabled) in [
+        ("daily_persona", persona.clone(), provenance(m.get("daily_persona")), true),
+        ("daily_life", life.clone(), provenance(m.get("daily_life")), true),
+        ("theater_rules",
+         theater.get("rules").map(|v| ext_str(v, "text")).unwrap_or("").trim().to_string(),
+         provenance(theater.get("rules")), enable_rules),
+    ] {
+        tx.execute(
+            "INSERT INTO character_layers(character_id,layer_key,text,source_kind,enabled,updated_at) \
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![id, key, text, source, enabled as i64, now],
+        ).map_err(db_err)?;
+    }
     // 头像先落盘再提交；失败整包回滚不留半个 TA。
     let mut written: Option<WrittenAvatar> = None;
     if let Some(bytes) = avatar {
@@ -7802,7 +8011,27 @@ async fn ensure_life_events_mode(
         let (c, profiles, weather, existing) = job;
         let supplement = !existing.is_empty();
         let mut events: Vec<String> = Vec::new();
-        if !profiles.is_empty() {
+        // 0.1.11 生活事件包：装了就从包里按时段轮换取，不再调模型编。
+        {
+            if let Ok(conn) = state.conn() {
+                let pack = crate::plugins::life_events_for_character(&conn, id);
+                if !pack.is_empty() {
+                    let period = period_of_day(hour);
+                    let due: Vec<&String> = pack.iter()
+                        .filter(|(p, _)| p == period || p == "any")
+                        .map(|(_, t)| t).collect();
+                    if !due.is_empty() {
+                        // 按日期+角色轮换，同一天稳定、不同天换一件。
+                        let seed = date.bytes().fold(id as usize, |a, b| a.wrapping_mul(31) + b as usize);
+                        let take = if supplement { 1 } else { 2 };
+                        for i in 0..take.min(due.len()) {
+                            events.push(due[(seed + i) % due.len()].clone());
+                        }
+                    }
+                }
+            }
+        }
+        if events.is_empty() && !profiles.is_empty() {
             let period = period_of_day(hour);
             let system = format!(
                 "你是{}。现在是{} {} {:02}:{:02}。请为你自己编排今天到现在为止（{}）真实经历的 {} 生活小事，贴合你的性格、作息{}。\
@@ -8194,6 +8423,14 @@ async fn proactive_message(
             }
             ProactiveDecision::Due => {}
         }
+        // 0.1.11 作息包：当前时段标了不主动（如睡觉/上班）就不打扰；
+        // 用户手动点「让她主动找我」(force) 不受此限。
+        if !force {
+            if let Some((_, false)) = crate::plugins::routine_for_character(
+                &conn, id, resolve_local_hour(local_time.as_deref())) {
+                return Ok(ok_json(json!({"sent": false, "reason": "routine_quiet"})));
+            }
+        }
         if background_attempt_profiles(&conn).is_empty() {
             return Ok(ok_json(json!({"sent": false, "reason": "no_api_key"})));
         }
@@ -8537,6 +8774,8 @@ async fn generate_diary_inner(
             3 => "对方是你交心的人，日记里可以常有对方，但不要整篇围着对方转，你自己的生活和情绪同样要写",
             _ => "对方已经是你生活的一部分，可以自然地多写，但你依然有自己的日子、朋友和心事，不要每篇只写对方",
         };
+        system.push_str(diary_time_scope(resolve_local_hour(local_time.as_deref())));
+        system.push('\n');
         system.push_str(&format!(
             "现在你要以第一人称写今天（{}年{}月{}日）的日记。日记写的是你自己的生活：你的工作或学业、作息、身边的人、今天发生的小事、你的心情和没说出口的话。{user_share}。不要把日记写成和对方的聊天记录复述，也不要每段都提到对方。\n",
             today.0, today.1, today.2
@@ -9320,6 +9559,18 @@ fn export_character_json(
         + skipped_life_events
         + skipped_extract_cursor
         + skipped_avatar;
+    let layers_export: Vec<Value> = c.layers.iter().map(|(k, t, s, e)| json!({
+        "layer_key": k, "text": t, "source_kind": s, "enabled": e,
+    })).collect();
+    let extension_export: Option<Value> = conn.query_row(
+        "SELECT package_id,source_sha256,manifest_json,created_at \
+         FROM character_extensions WHERE character_id=?1",
+        [id], |r| Ok(json!({
+            "package_id": r.get::<_, String>(0)?,
+            "source_sha256": r.get::<_, String>(1)?,
+            "manifest_json": r.get::<_, String>(2)?,
+            "created_at": r.get::<_, String>(3)?,
+        }))).optional().ok().flatten();
     let mut exported = json!({
         "id": c.id,
         "name": c.name,
@@ -9368,6 +9619,9 @@ fn export_character_json(
         "anniversaries": anniversaries,
         // 连载进度/关键选择/旗标/结局随备份（0.1.9）。
         "serial_progress": crate::plugins::export_serial_progress(conn, id),
+        // 0.1.11 分层与角色扩展来源随全量+单角色备份。
+        "character_layers": layers_export,
+        "character_extension": extension_export,
     });
     if let Some(image) = avatar_image {
         exported["avatar_image"] = image;
@@ -9990,6 +10244,13 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
                 &["title", "created_at"],
                 &["id", "month", "day"],
                 &[],
+            ),
+            (
+                "character_layers",
+                10,
+                &["layer_key", "text", "source_kind"],
+                &[],
+                &["enabled"],
             ),
             (
                 "relationship_events",
@@ -10996,6 +11257,41 @@ fn import_backup_value_inner(
                 ],
             )
             .map_err(db_err)?;
+        }
+        // 0.1.11 分层与来源恢复（旧备份无此项容错）。
+        for row in v_array(ch, "character_layers") {
+            let key = v_str(row, "layer_key");
+            if !["daily_persona", "daily_life", "theater_rules"].contains(&key.as_str()) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO character_layers(character_id,layer_key,text,source_kind,enabled,updated_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6) \
+                 ON CONFLICT(character_id,layer_key) DO UPDATE SET \
+                 text=excluded.text,source_kind=excluded.source_kind,enabled=excluded.enabled",
+                params![new_id, key,
+                    truncate_chars(&v_str(row, "text"), 30_000),
+                    truncate_chars(&v_str(row, "source_kind"), 40),
+                    opt_bool(row, "enabled").unwrap_or(true) as i64,
+                    now_iso()],
+            ).map_err(db_err)?;
+        }
+        if let Some(ext) = ch.get("character_extension").filter(|v| v.is_object()) {
+            let manifest_json = v_str(ext, "manifest_json");
+            if !manifest_json.is_empty() && manifest_json.len() <= 20 * 1024 * 1024 {
+                tx.execute(
+                    "INSERT INTO character_extensions(character_id,package_id,source_sha256,manifest_json,created_at) \
+                     VALUES(?1,?2,?3,?4,?5) \
+                     ON CONFLICT(character_id) DO UPDATE SET \
+                     package_id=excluded.package_id,source_sha256=excluded.source_sha256,\
+                     manifest_json=excluded.manifest_json",
+                    params![new_id,
+                        truncate_chars(&v_str(ext, "package_id"), 200),
+                        truncate_chars(&v_str(ext, "source_sha256"), 128),
+                        manifest_json,
+                        truncate_chars(&v_str(ext, "created_at"), 40)],
+                ).map_err(db_err)?;
+            }
         }
         if let Some(old_id) = ch.get("id").and_then(|v| v.as_i64()) {
             character_id_map.push((old_id, new_id));

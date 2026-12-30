@@ -1105,6 +1105,11 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS character_extensions (character_id INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE, package_id TEXT NOT NULL DEFAULT '', source_sha256 TEXT NOT NULL DEFAULT '', manifest_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
          CREATE INDEX IF NOT EXISTS idx_character_extensions_pkg ON character_extensions(package_id);",
     ).map_err(|e| e.to_string())?;
+    // 0.1.11：角色分层存放（日常人设/TA日常/剧场规则），来源标注
+    // 原文/AI提炼/手改；删 TA 随角色级联删除。旧角色无行=走旧合并设定。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS character_layers (character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, layer_key TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', source_kind TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (character_id, layer_key));",
+    ).map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS theater_personas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '');",
     ).map_err(|e| e.to_string())?;

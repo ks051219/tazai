@@ -1740,6 +1740,8 @@ data class InstalledPluginInfo(
     val packCount: Int,
     val personalityCount: Int,
     val statusTemplateCount: Int,
+    val lifeEventCount: Int = 0,
+    val routineCount: Int = 0,
     val instructions: List<PluginInstruction>,
     val enabledInstructions: List<String>,
     val personalityTemplates: List<PluginTemplateInfo>,
@@ -1759,6 +1761,8 @@ data class PluginPreview(
     val packCount: Int,
     val personalityCount: Int,
     val statusTemplateCount: Int,
+    val lifeEventCount: Int = 0,
+    val routineCount: Int = 0,
     val instructions: List<PluginInstruction>,
     val warnings: List<String>,
     val alreadyInstalled: Boolean,
@@ -1797,6 +1801,8 @@ fun parsePluginPreview(o: JSONObject): PluginPreview = PluginPreview(
     packCount = o.pluginCount("prompt_packs"),
     personalityCount = o.pluginCount("personality_templates"),
     statusTemplateCount = o.pluginCount("status_field_templates"),
+    lifeEventCount = o.pluginCount("life_events"),
+    routineCount = o.pluginCount("routines"),
     instructions = parsePluginInstructions(o),
     warnings = o.optJSONArray("warnings")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->
@@ -1854,6 +1860,8 @@ fun parseInstalledPlugin(o: JSONObject): InstalledPluginInfo? {
         packCount = o.pluginCount("prompt_packs"),
         personalityCount = o.pluginCount("personality_templates"),
         statusTemplateCount = o.pluginCount("status_field_templates"),
+        lifeEventCount = o.pluginCount("life_events"),
+        routineCount = o.pluginCount("routines"),
         instructions = parsePluginInstructions(o),
         enabledInstructions = o.optJSONArray("enabled_instructions")?.let { arr ->
             (0 until arr.length()).mapNotNull { i ->
@@ -1877,6 +1885,7 @@ fun parsePluginList(o: JSONObject): List<InstalledPluginInfo> {
 /** 插件内容计数的人话摘要，管理页/确认页共用。 */
 fun pluginCountsText(
     scenes: Int, world: Int, packs: Int, personality: Int, statusTemplates: Int,
+    lifeEvents: Int = 0, routines: Int = 0,
 ): String {
     val parts = mutableListOf<String>()
     if (scenes > 0) parts += "剧场幕 $scenes"
@@ -1884,7 +1893,69 @@ fun pluginCountsText(
     if (packs > 0) parts += "词包 $packs"
     if (personality > 0) parts += "性格模板 $personality"
     if (statusTemplates > 0) parts += "状态字段模板 $statusTemplates"
+    if (lifeEvents > 0) parts += "生活事件 $lifeEvents 条"
+    if (routines > 0) parts += "作息 $routines 套"
     return if (parts.isEmpty()) "没有内容" else parts.joinToString(" · ")
+}
+
+/** 角色分层（0.1.11）：日常人设/TA日常/剧场规则 + 锚点回查 + 注入统计。 */
+data class CharacterLayer(
+    val key: String, val label: String, val text: String,
+    val chars: Int, val cap: Int, val sourceKind: String, val enabled: Boolean,
+) {
+    val sourceLabel: String get() = when (sourceKind) {
+        "original" -> "原卡原文"
+        "user_edited" -> "你手改的"
+        "ai_extracted" -> "AI 提炼"
+        else -> sourceKind
+    }
+}
+
+data class CharacterLayersInfo(
+    val hasLayers: Boolean,
+    val descriptionChars: Int,
+    val layers: List<CharacterLayer>,
+    val anchors: List<String>,
+    val dailyInjectedChars: Int,
+    val theaterInjectedChars: Int,
+    val dailyNotCarried: List<String>,
+    val theaterNotCarried: List<String>,
+)
+
+fun parseCharacterLayers(o: JSONObject): CharacterLayersInfo {
+    val layers = o.optJSONArray("layers")?.let { arr ->
+        (0 until arr.length()).mapNotNull { i ->
+            val item = arr.optJSONObject(i) ?: return@mapNotNull null
+            CharacterLayer(
+                key = item.optSafeText("key"), label = item.optSafeText("label"),
+                text = item.optSafeText("text"), chars = item.optInt("chars", 0),
+                cap = item.optInt("cap", 0), sourceKind = item.optSafeText("source_kind"),
+                enabled = item.optFlexibleBoolean("enabled", true),
+            )
+        }
+    } ?: emptyList()
+    val anchors = o.optJSONArray("anchors")?.let { arr ->
+        (0 until arr.length()).mapNotNull { i ->
+            val item = arr.optJSONObject(i) ?: return@mapNotNull null
+            val cat = item.optSafeText("category").trim()
+            val text = item.optSafeText("text").trim()
+            if (text.isEmpty()) null else if (cat.isEmpty()) text else "【$cat】$text"
+        }
+    } ?: emptyList()
+    val injection = o.optJSONObject("injection")
+    fun notCarried(key: String): List<String> =
+        injection?.optJSONArray(key)?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+        } ?: emptyList()
+    return CharacterLayersInfo(
+        hasLayers = o.optFlexibleBoolean("has_layers", false),
+        descriptionChars = o.optInt("description_chars", 0),
+        layers = layers, anchors = anchors,
+        dailyInjectedChars = injection?.optInt("daily_chars", 0) ?: 0,
+        theaterInjectedChars = injection?.optInt("theater_chars", 0) ?: 0,
+        dailyNotCarried = notCarried("daily_not_carried"),
+        theaterNotCarried = notCarried("theater_not_carried"),
+    )
 }
 
 /** 角色扩展导入预览（0.1.10）：转换工具原生角色包 v1。 */
