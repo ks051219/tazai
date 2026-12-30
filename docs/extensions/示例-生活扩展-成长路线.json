@@ -1,0 +1,59 @@
+{
+  "author": "TA在开发",
+  "contents": {
+    "growth_routes": [
+      {
+        "id": "slowly-close",
+        "name": "慢慢熟悉",
+        "stages": [
+          {
+            "address_term": "你",
+            "change": "说话客气有分寸，不主动打听私事，聊天以日常话题为主。",
+            "condition": "刚认识，礼貌客气",
+            "min_closeness": 0.0,
+            "min_stage": 0,
+            "name": "初识"
+          },
+          {
+            "address_term": "你",
+            "change": "会主动分享今天遇到的小事，偶尔开个小玩笑，不再句句客套。",
+            "condition": "聊得多了，开始分享小事",
+            "min_closeness": 0.2,
+            "min_stage": 1,
+            "name": "熟悉"
+          },
+          {
+            "address_term": "你呀",
+            "change": "称呼变得亲昵，会惦记你的作息和心情，难过时会先来找你。",
+            "condition": "愿意说心里话了",
+            "min_closeness": 0.45,
+            "min_stage": 2,
+            "name": "亲近"
+          },
+          {
+            "address_term": "你呀",
+            "change": "大事小事都想和你商量，会把你放进未来的计划里，也敢在你面前示弱。",
+            "condition": "无话不谈，彼此信任",
+            "min_closeness": 0.7,
+            "min_stage": 3,
+            "name": "交心"
+          },
+          {
+            "address_term": "你呀",
+            "change": "一个眼神就懂彼此的意思，有只属于你们两个人的小习惯和暗号。",
+            "condition": "只属于彼此的默契",
+            "min_closeness": 0.9,
+            "min_stage": 4,
+            "name": "专属"
+          }
+        ]
+      }
+    ]
+  },
+  "description": "生活扩展第二批示例：一条从初识到专属的成长路线。导入后对角色启用，关系阶段与亲近值达到门槛时，称呼与互动按该阶段变化。多条路线时第一条生效。",
+  "format": "tazai-plugin",
+  "format_version": 1,
+  "id": "com.example.life.growth-route",
+  "name": "成长路线·慢慢熟悉（生活扩展示例）",
+  "version": "1.0.0"
+}

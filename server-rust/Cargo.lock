@@ -1189,6 +1189,7 @@ version = "0.1.2"
 dependencies = [
  "axum",
  "chrono",
+ "futures-core",
  "jni",
  "regex",
  "reqwest",

@@ -1,0 +1,40 @@
+{
+  "author": "TA在开发",
+  "contents": {
+    "memory_traits": [
+      {
+        "decay_rate": 0.8,
+        "description": "开心的事记得牢牢的，不愉快很快就翻篇；聊起从前，总是先想起那些温暖的片段。",
+        "id": "sweet-only",
+        "importance_weight": 1.2,
+        "name": "只记甜蜜",
+        "negative_weight": 0.3,
+        "positive_weight": 2.0
+      },
+      {
+        "decay_rate": 0.5,
+        "description": "谁让 TA 受了委屈记得清清楚楚，哄好了才慢慢放下；但记性好也意味着答应的事从不忘。",
+        "id": "holds-grudges",
+        "importance_weight": 1.5,
+        "name": "有点记仇",
+        "negative_weight": 2.5,
+        "positive_weight": 1.0
+      },
+      {
+        "decay_rate": 2.0,
+        "description": "小事转头就忘，从不翻旧账；只有真正重要的事才留在心里，日子过得轻轻松松。",
+        "id": "forgetful-easygoing",
+        "importance_weight": 0.8,
+        "name": "健忘随和",
+        "negative_weight": 0.5,
+        "positive_weight": 1.0
+      }
+    ]
+  },
+  "description": "生活扩展第二批示例：三种记忆性格（只记甜蜜/有点记仇/健忘随和）。参数是倍率，1 为默认。多条时第一条生效，想用哪种就把哪种排到第一条，或删掉其余两条再导入。",
+  "format": "tazai-plugin",
+  "format_version": 1,
+  "id": "com.example.life.memory-traits",
+  "name": "记忆性格（生活扩展示例）",
+  "version": "1.0.0"
+}

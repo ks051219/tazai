@@ -178,6 +178,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/characters/:id/journal/seen", post(journal_seen))
         .route("/characters/:id/chat", post(chat))
+        .route("/characters/:id/chat/stream", post(chat_stream))
         .route("/characters/:id/prefs", get(get_prefs).put(put_prefs))
         .route("/characters/:id/layers", get(get_character_layers))
         .route("/characters/:id/layers/:key", axum::routing::put(put_character_layer))
@@ -240,6 +241,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/characters/:id/theater/start", post(theater_start))
         .route("/characters/:id/theater/chat", post(theater_chat))
+        .route("/characters/:id/theater/chat/stream", post(theater_chat_stream))
         .route("/characters/:id/theater/resume", post(theater_resume))
         .route("/characters/:id/theater/end", post(theater_end))
         .route("/backup/export", get(backup_export))
@@ -2559,7 +2561,11 @@ fn normalize_thinking_mode(raw: &str) -> String {
 /// deepseek）：其他服务商可能拒收未知字段，不冒这个险。
 /// DeepSeek flash 默认深度思考开且强度 high、入戏慢，默认关。
 fn model_request_body(profile: &ModelProfile, messages: Vec<Value>) -> Value {
-    let mut body = json!({"model": profile.model, "messages": messages, "stream": false});
+    model_request_body_stream(profile, messages, false)
+}
+
+fn model_request_body_stream(profile: &ModelProfile, messages: Vec<Value>, stream: bool) -> Value {
+    let mut body = json!({"model": profile.model, "messages": messages, "stream": stream});
     let is_deepseek = profile.base_url.to_lowercase().contains("deepseek")
         || profile.model.to_lowercase().contains("deepseek");
     if is_deepseek {
@@ -2677,6 +2683,221 @@ async fn call_model_with_fallback(
     }
 }
 
+
+/// 流式增量通道：累计展示文本（前端整段替换，不拼接不闪烁）。
+type StreamTx = tokio::sync::mpsc::UnboundedSender<String>;
+
+struct StreamFailure {
+    failure: ModelFailure,
+    partial: String,
+}
+
+/// 单配置流式调用（0.1.12）：stream=true 逐片读 SSE，增量经 tx
+/// 上屏；中途断流带回已出原文，调用方保留部分回复不重复落消息。
+async fn call_model_stream_inner(
+    state: &AppState,
+    profile: &ModelProfile,
+    messages: Vec<Value>,
+    theater: bool,
+    tx: &StreamTx,
+) -> Result<String, StreamFailure> {
+    let fail = |failure: ModelFailure, partial: String| StreamFailure { failure, partial };
+    let url = format!("{}/chat/completions", profile.base_url);
+    let mut resp = state
+        .http
+        .post(&url)
+        .bearer_auth(profile.api_key.trim())
+        .json(&model_request_body_stream(profile, messages, true))
+        .send()
+        .await
+        .map_err(|e| {
+            let f = if e.is_timeout() {
+                model_timeout_failure()
+            } else if e.is_builder() {
+                model_bad_address_failure()
+            } else {
+                model_network_failure("连不上模型服务，请检查网络和接口地址")
+            };
+            fail(f, String::new())
+        })?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body_text = resp.text().await.unwrap_or_default();
+        let payload: Option<Value> = serde_json::from_str(&body_text).ok();
+        let failure = classify_model_http_failure(status.as_u16(), payload.as_ref());
+        app_log(&state.db_path, "WARN", "model.http",
+            &format!("配置「{}」上游状态 {} code={} stream=1",
+                profile.name, status.as_u16(), failure.0));
+        return Err(fail(failure, String::new()));
+    }
+    // 服务商不支持流式时可能直接回整段 JSON：识别后按整段处理。
+    let content_type = resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    if content_type.contains("application/json") {
+        let body_text = resp.text().await.unwrap_or_default();
+        let payload: Option<Value> = serde_json::from_str(&body_text).ok();
+        return match payload.as_ref().map(classify_model_payload) {
+            Some(Ok(reply)) => {
+                let _ = tx.send(stream_display_text(&reply, theater));
+                Ok(reply)
+            }
+            Some(Err(f)) => Err(fail(f, String::new())),
+            None => Err(fail(model_error_failure("模型返回格式不对"), String::new())),
+        };
+    }
+    let mut parser = SseDeltaParser::default();
+    let mut raw = String::new();
+    let mut last_display = String::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(bytes)) => {
+                let text = String::from_utf8_lossy(&bytes);
+                for delta in parser.feed(&text) {
+                    raw.push_str(&delta);
+                }
+                let display = stream_display_text(&raw, theater);
+                if display != last_display {
+                    last_display = display.clone();
+                    let _ = tx.send(display);
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                let f = if e.is_timeout() {
+                    model_timeout_failure()
+                } else {
+                    model_network_failure("回复中途断开了")
+                };
+                app_log(&state.db_path, "WARN", "model.stream",
+                    &format!("配置「{}」中途断流 code={} partial_chars={}",
+                        profile.name, f.0, raw.chars().count()));
+                return Err(fail(f, raw));
+            }
+        }
+    }
+    if raw.trim().is_empty() {
+        return Err(fail(model_empty_failure(), String::new()));
+    }
+    Ok(raw)
+}
+
+/// 流式调用 + 重试/备用（0.1.12）：还没出字时口径与整段一致
+/// （可重试错误重试一次、再切备用）；已经出字后断流不再重试
+/// 避免重复生成，返回已出部分并标 truncated，调用方落库保留。
+async fn call_model_stream_with_fallback(
+    state: &AppState,
+    attempts: &[ModelProfile],
+    messages: Vec<Value>,
+    theater: bool,
+    tx: Option<&StreamTx>,
+) -> Result<(String, bool), ModelFailure> {
+    let Some(tx) = tx else {
+        return call_model_with_fallback(state, attempts, messages)
+            .await.map(|r| (r, false));
+    };
+    let Some(primary) = attempts.first() else {
+        return Err(model_error_failure("尚未配置模型密钥"));
+    };
+    let mut last_err: Option<ModelFailure> = None;
+    for (idx, profile) in attempts.iter().take(2).enumerate() {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match call_model_stream_inner(state, profile, messages.clone(), theater, tx).await {
+                Ok(reply) => return Ok((reply, false)),
+                Err(StreamFailure { failure, partial }) => {
+                    if !partial.trim().is_empty() {
+                        return Ok((partial, true));
+                    }
+                    if attempt == 1 && model_failure_retryable(failure.0) {
+                        app_log(&state.db_path, "INFO", "model.retry",
+                            &format!("配置「{}」{}，流式自动重试一次",
+                                profile.name, failure.0));
+                        tokio::time::sleep(
+                            Duration::from_millis(model_retry_delay_ms())).await;
+                        continue;
+                    }
+                    last_err = Some(failure);
+                    break;
+                }
+            }
+        }
+        if idx == 0 && attempts.len() > 1 {
+            continue;
+        }
+        break;
+    }
+    Err(last_err.unwrap_or_else(|| model_error_failure("模型调用失败")))
+}
+
+/// NDJSON 事件流响应（0.1.12）：delta 行逐字上屏，final/error 收尾。
+/// 前端逐行读；final 的 data 与整段接口响应同形。
+fn ndjson_stream_response(
+    rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Response {
+    struct RxStream(tokio::sync::mpsc::UnboundedReceiver<String>);
+    impl futures_core::Stream for RxStream {
+        type Item = Result<axum::body::Bytes, std::io::Error>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            match self.0.poll_recv(cx) {
+                std::task::Poll::Ready(Some(line)) => std::task::Poll::Ready(
+                    Some(Ok(axum::body::Bytes::from(line)))),
+                std::task::Poll::Ready(None) => std::task::Poll::Ready(None),
+                std::task::Poll::Pending => std::task::Poll::Pending,
+            }
+        }
+    }
+    let body = axum::body::Body::from_stream(RxStream(rx));
+    Response::builder()
+        .header("content-type", "application/x-ndjson; charset=utf-8")
+        .header("cache-control", "no-cache")
+        .body(body)
+        .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", "流式响应组装失败。"))
+}
+
+/// 跑一轮流式核心并把 delta/final/error 写成 NDJSON 行。
+fn spawn_ndjson<F, Fut>(core: F) -> Response
+where
+    F: FnOnce(StreamTx) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ApiResult> + Send + 'static,
+{
+    let (line_tx, line_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let fwd_tx = line_tx.clone();
+    tokio::spawn(async move {
+        while let Some(text) = delta_rx.recv().await {
+            let line = json!({"type": "delta", "text": text}).to_string() + "\n";
+            if fwd_tx.send(line).is_err() { break; }
+        }
+    });
+    tokio::spawn(async move {
+        let line = match core(delta_tx).await {
+            Ok(resp) => {
+                let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+                    .await.unwrap_or_default();
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                json!({"type": "final", "data": v}).to_string()
+            }
+            Err(resp) => {
+                let status = resp.status().as_u16();
+                let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await.unwrap_or_default();
+                let parsed: Value = serde_json::from_slice(&bytes)
+                    .unwrap_or_else(|_| json!({"error": {"code": "model_error",
+                        "message": "回复失败，再试一次。"}}));
+                json!({"type": "error", "status": status,
+                    "error": parsed.get("error").cloned().unwrap_or(parsed)}).to_string()
+            }
+        };
+        let _ = line_tx.send(line + "\n");
+    });
+    ndjson_stream_response(line_rx)
+}
+
 /// 上游错误详情：取 error.message/message，截断并抹掉密钥原文。
 fn upstream_error_detail(payload: Option<&Value>, api_key: &str) -> String {
     let raw = payload
@@ -2768,6 +2989,9 @@ fn days_since(iso: &str) -> f64 {
 
 /// 对该角色全部记忆施加遗忘衰减并落库（不刷新 last_touched，否则衰减永远重置）。
 fn apply_memory_decay(conn: &Connection, character_id: i64) {
+    // 记忆性格包（0.1.12）：decay_rate 倍率，健忘衰减快、记仇衰减慢。
+    let decay_rate = crate::plugins::memory_traits_for_character(conn, character_id)
+        .map(|t| t.decay_rate).unwrap_or(1.0);
     let rows: Vec<(i64, f64, f64, String)> = conn
         .prepare("SELECT id,importance,strength,last_touched FROM memories WHERE character_id=?1")
         .and_then(|mut stmt| {
@@ -2783,7 +3007,7 @@ fn apply_memory_decay(conn: &Connection, character_id: i64) {
         })
         .unwrap_or_default();
     for (mid, importance, strength, last_touched) in rows {
-        let decayed = decayed_strength(strength, importance, days_since(&last_touched));
+        let decayed = decayed_strength(strength, importance, days_since(&last_touched) * decay_rate);
         if (decayed - strength).abs() > 0.001 {
             let _ = conn.execute(
                 "UPDATE memories SET strength=?1 WHERE id=?2",
@@ -3193,6 +3417,7 @@ fn build_daily_messages(
     );
     system.push_str(DAILY_STYLE_GUIDE);
     system.push_str(&plugin_pack_context(conn, id, &allowed, false, &user_name, &c.name));
+    system.push_str(&life_pack_context(conn, c, local_time, &user_name));
     system.push_str(&base_system_dynamic_routine(c, local_time, true,
         Some(&routine_status_for(conn, c, local_time))));
     append_daily_status_fields(&mut system, conn, c);
@@ -3258,6 +3483,26 @@ async fn chat(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
     Json(body): Json<Value>,
+) -> ApiResult {
+    chat_core(state, id, body, None).await
+}
+
+async fn chat_stream(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> Response {
+    let enabled = state.conn().map(|c| streaming_enabled(&c)).unwrap_or(true);
+    spawn_ndjson(move |tx| async move {
+        chat_core(state, id, body, if enabled { Some(tx) } else { None }).await
+    })
+}
+
+async fn chat_core(
+    state: Arc<AppState>,
+    id: i64,
+    body: Value,
+    stream_tx: Option<StreamTx>,
 ) -> ApiResult {
     let text = opt_str(&body, "text").unwrap_or_default();
     if text.trim().is_empty() {
@@ -3336,7 +3581,8 @@ async fn chat(
             build_daily_messages(&conn, &c, local_time.as_deref(), None, &text)?;
         (messages, profiles, l1_allowed, user_name, c.name.clone(), user_message_id)
     };
-    let raw_reply = call_model_with_fallback(&state, &profiles, messages)
+    let (raw_reply, stream_truncated) = call_model_stream_with_fallback(
+        &state, &profiles, messages, false, stream_tx.as_ref())
         .await
         .map_err(model_err)?;
     // 日常回复落库前：宏展开 + 状态栏剥离（状态不进日常）；正则日常永不应用。
@@ -3411,6 +3657,7 @@ async fn chat(
         "address_term": address_term,
         "user_message_id": user_message_id,
         "reply_message_id": reply_message_id,
+        "stream_truncated": stream_truncated,
     })))
 }
 
@@ -3869,6 +4116,11 @@ fn theater_choices_enabled(conn: &Connection) -> bool {
     get_setting(conn, "theater_choices_enabled") != "0"
 }
 
+/// 流式输出开关（0.1.12）：默认开，关掉回退整段回复。
+fn streaming_enabled(conn: &Connection) -> bool {
+    get_setting(conn, "streaming_enabled") != "0"
+}
+
 /// settings 兼容视图：base_url/model/api_key 掩码来自主配置。
 fn settings_json(conn: &Connection) -> Value {
     let primary = primary_model_profile(conn);
@@ -3895,6 +4147,7 @@ fn settings_json(conn: &Connection) -> Value {
         "theater_level_installed": theater_level_installed_flag,
         "theater_level_global": get_setting(conn, "theater_level_global") == "1",
         "theater_choices_enabled": theater_choices_enabled(conn),
+        "streaming_enabled": streaming_enabled(conn),
         "prompt_pack": prompt_pack,
         // 自写指令词包：默认空、无预置，与插件包词包共存互不覆盖。
         "custom_prompt_pack": get_setting(conn, "custom_prompt_pack"),
@@ -4020,6 +4273,10 @@ async fn put_settings(
     }
     if let Some(b) = opt_bool(&body, "theater_choices_enabled") {
         set_setting(&conn, "theater_choices_enabled", if b { "1" } else { "0" })
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    if let Some(b) = opt_bool(&body, "streaming_enabled") {
+        set_setting(&conn, "streaming_enabled", if b { "1" } else { "0" })
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
     }
     Ok(ok_json(settings_json(&conn)))
@@ -5395,6 +5652,77 @@ fn plugin_pack_context(
     out
 }
 
+
+/// 生活扩展第二批生效上下文（0.1.12）：节日仪式（临近/当天）、
+/// 成长路线（当前阶段变化）、称呼语气（语气+阶段称呼，未手动
+/// 设置称呼时才覆盖）、记忆性格（说明文本）。日常与剧场共用，
+/// 都是日常向内容，不带分级。
+fn life_pack_context(
+    conn: &Connection,
+    c: &CharacterRow,
+    local_time: Option<&str>,
+    user_name: &str,
+) -> String {
+    let mut out = String::new();
+    let (_, month, day) = resolve_local_date(local_time);
+    for f in crate::plugins::festivals_for_character(conn, c.id, month, day) {
+        let when = if f.days_until == 0 {
+            "今天".to_string()
+        } else {
+            format!("还有 {} 天", f.days_until)
+        };
+        out.push_str(&format!(
+            "【节日·{}】{when}是{}。{}自然带过、带一点仪式感，不要像报日历一样念。\n",
+            f.name, f.name,
+            if f.text.trim().is_empty() { String::new() }
+            else { format!("{}。", expand_macros(f.text.trim(), user_name, &c.name)) },
+        ));
+    }
+    let stage = effective_stage(c);
+    if let Some(route) =
+        crate::plugins::growth_route_for_character(conn, c.id, stage, c.closeness)
+    {
+        if let Some(current) = &route.current {
+            out.push_str(&format!(
+                "【成长路线·{}】你们现在在「{}」这一段。{}\n",
+                route.route_name, current.name,
+                expand_macros(current.change.trim(), user_name, &c.name),
+            ));
+            if !current.address_term.trim().is_empty()
+                && address_stage_slots(c).iter().all(|s| s.is_empty())
+            {
+                out.push_str(&format!(
+                    "这一段里你称呼对方为「{}」。\n", current.address_term.trim()));
+            }
+        }
+    }
+    if let Some(tone) = crate::plugins::tone_pack_for_character(conn, c.id, stage) {
+        if !tone.tone.trim().is_empty() {
+            out.push_str(&format!(
+                "【称呼语气·{}】{}\n", tone.name,
+                truncate_chars(&expand_macros(tone.tone.trim(), user_name, &c.name), 1000),
+            ));
+        }
+        if !tone.address_term.trim().is_empty()
+            && address_stage_slots(c).iter().all(|s| s.is_empty())
+        {
+            out.push_str(&format!(
+                "你称呼对方为「{}」，自然带出来，不用每句都喊。\n",
+                tone.address_term.trim()));
+        }
+    }
+    if let Some(traits) = crate::plugins::memory_traits_for_character(conn, c.id) {
+        if !traits.description.trim().is_empty() {
+            out.push_str(&format!(
+                "【记忆性格·{}】{}\n", traits.name,
+                truncate_chars(&expand_macros(
+                    traits.description.trim(), user_name, &c.name), 500),
+            ));
+        }
+    }
+    out
+}
+
 fn plugin_summary_json(conn: &Connection, p: &crate::plugins::InstalledPlugin) -> Value {
     // 全部角色 + 该插件对每位角色的启用状态（管理页逐角色开关）。
     let mut characters = Vec::new();
@@ -6418,6 +6746,7 @@ struct TheaterTurnOut {
     choices: Vec<String>,
     status: Vec<(String, String)>,
     markers: SerialMarkers,
+    stream_truncated: bool,
 }
 
 /// 选项补生成（0.1.9）：没解析到模型选项时，用后台模型按本轮剧情
@@ -6473,6 +6802,7 @@ async fn theater_turn(
     summary: &str,
     choices_override: Option<bool>,
     serial: Option<SerialContext>,
+    stream_tx: Option<StreamTx>,
 ) -> Result<TheaterTurnOut, Response> {
     state.mark_foreground();
     let (messages, profiles, user_name, regex_rules, status_labels, choices_enabled) = {
@@ -6508,6 +6838,7 @@ async fn theater_turn(
         let mut system = base_system_stable(c, &user_name, false);
         system.push_str(THEATER_STYLE_GUIDE);
         system.push_str(&plugin_pack_context(&conn, c.id, &allowed, true, &user_name, &c.name));
+        system.push_str(&life_pack_context(&conn, c, local_time, &user_name));
         system.push_str(&with_pronoun(
             "你就是她本人，沉浸在这一幕里，不要跳出角色，不要提自己是 AI 或模型。\n【长度与节奏】每轮 reply 写 300-600 字、4-8 个短段落：先一两句环境或动作旁白定场，再台词与动作交替推进，段落之间用空行分隔；不要一句话就停，也不要大段独白灌水，结尾留一个能让对方接的钩子（动作、问题或未说完的话）。\n【排版】旁白段以（开头、）结尾写动作神态与环境；台词段用「」包裹她说的话；旁白与台词分段交替，不要混在同一段。\n", &c.gender));
         system.push_str(&base_system_dynamic(c, local_time, false));
@@ -6590,7 +6921,8 @@ async fn theater_turn(
             choices_enabled,
         )
     };
-    let raw = call_model_with_fallback(state, &profiles, messages)
+    let (raw, stream_truncated) = call_model_stream_with_fallback(
+        state, &profiles, messages, true, stream_tx.as_ref())
         .await
         .map_err(model_err)?;
     let (reply, parsed_choices, info) = parse_theater_reply_detailed(&raw);
@@ -6609,12 +6941,18 @@ async fn theater_turn(
         &expand_macros(&reply, &user_name, &c.name),
         &status_labels,
     );
-    let display = apply_regex_rules(&clean, &regex_rules, 2, &user_name, &c.name);
+    let mut display = apply_regex_rules(&clean, &regex_rules, 2, &user_name, &c.name);
+    if display.trim().is_empty() && stream_truncated {
+        // 断流时 JSON 未闭合解析不出 reply：用流式展示文本保留已出部分。
+        display = stream_display_text(&raw, true);
+    }
     if display.trim().is_empty() {
         return Err(model_err(model_empty_failure()));
     }
     let choices = if !choices_enabled {
         Vec::new()
+    } else if info.kept_count == 0 && stream_truncated {
+        sanitize_theater_choices(parsed_choices, &display)
     } else if info.kept_count == 0 {
         // 没解析到模型选项：后台模型补生成，失败才用贴剧情兜底。
         let supplemented = supplement_theater_choices(state, c.id, title, &display).await;
@@ -6635,7 +6973,7 @@ async fn theater_turn(
         let allowed = |l: Level| l <= level;
         merge_and_apply_status(&conn, c.id, &parsed_status, &allowed)
     };
-    Ok(TheaterTurnOut { display, choices, status, markers })
+    Ok(TheaterTurnOut { display, choices, status, markers, stream_truncated })
 }
 
 async fn theater_start(
@@ -6899,6 +7237,7 @@ async fn theater_start(
             "",
             choices_override,
             serial_ctx.clone(),
+            None,
         )
         .await?;
         (out.display, out.choices, out.status)
@@ -6979,6 +7318,26 @@ async fn theater_chat(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
     Json(body): Json<Value>,
+) -> ApiResult {
+    theater_chat_core(state, id, body, None).await
+}
+
+async fn theater_chat_stream(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> Response {
+    let enabled = state.conn().map(|c| streaming_enabled(&c)).unwrap_or(true);
+    spawn_ndjson(move |tx| async move {
+        theater_chat_core(state, id, body, if enabled { Some(tx) } else { None }).await
+    })
+}
+
+async fn theater_chat_core(
+    state: Arc<AppState>,
+    id: i64,
+    body: Value,
+    stream_tx: Option<StreamTx>,
 ) -> ApiResult {
     let session_id = body
         .get("session_id")
@@ -7101,10 +7460,11 @@ async fn theater_chat(
         &session.summary,
         choices_override,
         serial_ctx,
+        stream_tx.clone(),
     )
     .await?;
-    let (reply, choices, status, markers) =
-        (out.display, out.choices, out.status, out.markers);
+    let (reply, choices, status, markers, out_truncated) =
+        (out.display, out.choices, out.status, out.markers, out.stream_truncated);
     let conn = state.conn()?;
     // 并发重复请求：回复已落就回已有那条。
     if let Some((_, Some((_, existing_reply, existing_choices, existing_status)))) =
@@ -7236,6 +7596,7 @@ async fn theater_chat(
         "status": status_value(&status),
         "address_term": c.address_term,
         "settlement": settlement,
+        "stream_truncated": out_truncated,
     })))
 }
 
@@ -7416,6 +7777,20 @@ fn upsert_memory(
     importance: f64,
     level: Level,
 ) -> Result<bool, Response> {
+    // 记忆性格包（0.1.12）：重要性倍率 + 正/负向权重（记仇/只记甜蜜）。
+    let importance = match crate::plugins::memory_traits_for_character(conn, character_id) {
+        Some(t) => {
+            const NEG: &[&str] = &["吵", "委屈", "生气", "失望", "难过", "哭", "冷战", "误会", "伤心", "讨厌"];
+            const POS: &[&str] = &["开心", "喜欢", "礼物", "惊喜", "甜", "笑", "抱", "亲", "幸福", "感动"];
+            let sentiment = if NEG.iter().any(|k| content.contains(k)) {
+                t.negative_weight
+            } else if POS.iter().any(|k| content.contains(k)) {
+                t.positive_weight
+            } else { 1.0 };
+            clamp01(importance * t.importance_weight * sentiment)
+        }
+        None => importance,
+    };
     let existing: Vec<(i64, String)> = conn
         .prepare("SELECT id,content FROM memories WHERE character_id=?1")
         .map_err(db_err)?
@@ -9745,6 +10120,7 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
             },
             "theater_level_global": get_setting(&conn, "theater_level_global") == "1",
             "theater_choices_enabled": theater_choices_enabled(&conn),
+            "streaming_enabled": streaming_enabled(&conn),
             "custom_prompt_pack": get_setting(&conn, "custom_prompt_pack"),
             "prompt_pack": if crate::plugins::theater_level_installed(&conn) {
                 crate::plugins::theater_level_prompt_pack(&conn).unwrap_or_default()
@@ -11408,6 +11784,9 @@ fn import_backup_value_inner(
         });
         if let Some(b) = settings.and_then(|s| opt_bool(s, "theater_choices_enabled")) {
             let _ = set_setting(&tx, "theater_choices_enabled", if b { "1" } else { "0" });
+        }
+        if let Some(b) = settings.and_then(|s| opt_bool(s, "streaming_enabled")) {
+            let _ = set_setting(&tx, "streaming_enabled", if b { "1" } else { "0" });
         }
         // 自写词包与总开关常驻：备份带了就恢复，不依赖插件包。
         if let Some(custom) = settings

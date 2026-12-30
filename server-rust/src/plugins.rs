@@ -18,7 +18,17 @@
 //!                        "level","is_constant","probability","depth"}],
 //!     "prompt_packs": [{"id","name","kind":"instruction|style","level","content"}],
 //!     "personality_templates": [{"id","name","summary","description"}],
-//!     "status_field_templates": [{"id","name","fields":[{"label","value","level"}]}]
+//!     "status_field_templates": [{"id","name","fields":[{"label","value","level"}]}],
+//!     // 生活扩展第一批（0.1.11）：
+//!     "life_events": [{"id","period","text"}],
+//!     "routines": [{"id","name","periods":[{"from","to","status","proactive"}]}],
+//!     // 生活扩展第二批：
+//!     "festivals": [{"id","name","date":"MM-DD","advance_days","text"}],
+//!     "growth_routes": [{"id","name","stages":[{"name","condition","min_stage",
+//!                        "min_closeness","address_term","change"}]}],
+//!     "tone_packs": [{"id","name","address_terms":[阶段0..4称呼],"tone"}],
+//!     "memory_traits": [{"id","name","description","importance_weight",
+//!                        "decay_rate","positive_weight","negative_weight"}]
 //!   }
 //! }
 //! ```
@@ -162,6 +172,12 @@ const MAX_STATUS_FIELDS_PER_TEMPLATE: usize = 50;
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LIFE_EVENTS: usize = 500;
 const MAX_ROUTINES: usize = 20;
+// 生活扩展第二批上限。
+const MAX_FESTIVALS: usize = 100;
+const MAX_GROWTH_ROUTES: usize = 20;
+const MAX_GROWTH_STAGES: usize = 20;
+const MAX_TONE_PACKS: usize = 20;
+const MAX_MEMORY_TRAITS: usize = 20;
 /// 生活事件时段（与 period_of_day 口径一致，any=任意时段）。
 pub const LIFE_PERIODS: [&str; 8] = ["清晨", "上午", "中午", "下午", "傍晚", "夜晚", "深夜", "any"];
 
@@ -276,6 +292,82 @@ fn arr<'a>(contents: &'a Value, key: &str) -> Result<Vec<&'a Value>, String> {
     }
 }
 
+/// 可选整数范围校验（生活扩展第二批）：缺省/为 null 返回 None；
+/// 写了但不是整数或越界整包拒绝（与作息小时口径一致，不悄悄夹值）。
+fn opt_i64_range(
+    item: &Value,
+    key: &str,
+    min: i64,
+    max: i64,
+    label: &str,
+) -> Result<Option<i64>, String> {
+    match item.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v
+                .as_i64()
+                .ok_or_else(|| format!("{label} 必须是整数（{min}-{max}）。"))?;
+            if !(min..=max).contains(&n) {
+                return Err(format!("{label} 超出范围（{min}-{max}），收到 {n}，整包拒绝。"));
+            }
+            Ok(Some(n))
+        }
+    }
+}
+
+/// 可选小数范围校验：口径同 opt_i64_range。
+fn opt_f64_range(
+    item: &Value,
+    key: &str,
+    min: f64,
+    max: f64,
+    label: &str,
+) -> Result<Option<f64>, String> {
+    match item.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v
+                .as_f64()
+                .ok_or_else(|| format!("{label} 必须是数字（{min}-{max}）。"))?;
+            if !n.is_finite() || n < min || n > max {
+                return Err(format!("{label} 超出范围（{min}-{max}），收到 {n}，整包拒绝。"));
+            }
+            Ok(Some(n))
+        }
+    }
+}
+
+/// 解析每年固定日期 MM-DD（严格两位数；2 月允许 29 日，闰年才有当天）。
+/// 农历/相对规则暂不支持，写了会在校验时整包拒绝并说明。
+fn parse_month_day(raw: &str) -> Option<(u32, u32)> {
+    let b = raw.as_bytes();
+    if b.len() != 5 || b[2] != b'-' {
+        return None;
+    }
+    if !b.iter().enumerate().all(|(i, c)| i == 2 || c.is_ascii_digit()) {
+        return None;
+    }
+    let month: u32 = raw[0..2].parse().ok()?;
+    let day: u32 = raw[3..5].parse().ok()?;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 29,
+        _ => return None,
+    };
+    if day == 0 || day > max_day {
+        return None;
+    }
+    Some((month, day))
+}
+
+/// 月日在闰年模板中的序数（1 月 1 日=1，12 月 31 日=366），
+/// 供节日「还有几天」跨年计算；2 月 29 日序数 60。
+fn month_day_ordinal(month: u32, day: u32) -> i64 {
+    const BEFORE: [i64; 12] = [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335];
+    BEFORE[(month - 1) as usize] + day as i64
+}
+
 /// 校验并规范化一个插件包。成功返回 (规范化包, warnings)；
 /// 失败返回中文错误，调用方整包拒绝、不写任何数据。
 pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
@@ -316,7 +408,7 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
     if !contents.is_object() {
         return Err("contents 必须是对象。".to_string());
     }
-    const KNOWN: [&str; 7] = [
+    const KNOWN: [&str; 11] = [
         "scenes",
         "world_entries",
         "prompt_packs",
@@ -324,6 +416,10 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         "status_field_templates",
         "life_events",
         "routines",
+        "festivals",
+        "growth_routes",
+        "tone_packs",
+        "memory_traits",
     ];
     if let Some(obj) = contents.as_object() {
         for key in obj.keys() {
@@ -614,6 +710,193 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         }));
     }
 
+    // 节日仪式（生活扩展第二批）：每年固定日期 MM-DD，临近/当天注入。
+    let mut festivals = Vec::new();
+    let mut seen = Vec::new();
+    for (i, item) in arr(&contents, "festivals")?.into_iter().enumerate() {
+        if festivals.len() >= MAX_FESTIVALS {
+            return Err(format!("节日太多（上限 {MAX_FESTIVALS} 个），整包拒绝。"));
+        }
+        if !item.is_object() {
+            return Err("festivals 里有条目不是对象。".to_string());
+        }
+        let fname = truncate_chars(&s(item, "name"), 60);
+        let text = truncate_chars(&s(item, "text"), 500);
+        if fname.is_empty() || text.is_empty() {
+            return Err("节日必须有 name 和 text（仪式/氛围文本）。".to_string());
+        }
+        let date_raw = s(item, "date");
+        if parse_month_day(&date_raw).is_none() {
+            return Err(format!(
+                "节日「{fname}」date 必须是每年固定日期 MM-DD（如 01-01、12-25；农历/相对规则暂不支持），收到「{date_raw}」。"
+            ));
+        }
+        let advance_days = opt_i64_range(
+            item, "advance_days", 0, 30,
+            &format!("节日「{fname}」advance_days（提前天数）"),
+        )?
+        .unwrap_or(3);
+        festivals.push(json!({
+            "id": item_id(item, "festival", i, &mut seen)?,
+            "name": fname,
+            "date": date_raw,
+            "advance_days": advance_days,
+            "text": text,
+        }));
+    }
+    // 成长路线（生活扩展第二批）：阶段列表，门槛（关系阶段/亲近值）
+    // 须从低到高排，解锁后称呼/互动按该阶段变化。
+    let mut growth_routes = Vec::new();
+    let mut seen = Vec::new();
+    for (i, item) in arr(&contents, "growth_routes")?.into_iter().enumerate() {
+        if growth_routes.len() >= MAX_GROWTH_ROUTES {
+            return Err(format!("成长路线太多（上限 {MAX_GROWTH_ROUTES} 条），整包拒绝。"));
+        }
+        if !item.is_object() {
+            return Err("growth_routes 里有条目不是对象。".to_string());
+        }
+        let rname = truncate_chars(&s(item, "name"), 60);
+        if rname.is_empty() {
+            return Err("成长路线必须有 name。".to_string());
+        }
+        let stage_items = match item.get("stages") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a.iter().collect::<Vec<_>>(),
+            Some(_) => return Err(format!("成长路线「{rname}」stages 必须是数组。")),
+        };
+        let mut stages = Vec::new();
+        let mut prev_stage = 0i64;
+        let mut prev_closeness = 0.0f64;
+        for st in stage_items {
+            if stages.len() >= MAX_GROWTH_STAGES {
+                return Err(format!(
+                    "成长路线「{rname}」阶段太多（上限 {MAX_GROWTH_STAGES} 个），整包拒绝。"
+                ));
+            }
+            if !st.is_object() {
+                return Err("growth_routes 的 stages 里有条目不是对象。".to_string());
+            }
+            let st_name = truncate_chars(&s(st, "name"), 60);
+            let change = truncate_chars(&s(st, "change"), 500);
+            if st_name.is_empty() || change.is_empty() {
+                return Err(format!(
+                    "成长路线「{rname}」每个阶段必须有 name 和 change（称呼/互动变化文本）。"
+                ));
+            }
+            let min_stage = opt_i64_range(
+                st, "min_stage", 0, 4,
+                &format!("成长路线「{rname}」阶段「{st_name}」min_stage（关系阶段）"),
+            )?
+            .unwrap_or(0);
+            let min_closeness = opt_f64_range(
+                st, "min_closeness", 0.0, 1.0,
+                &format!("成长路线「{rname}」阶段「{st_name}」min_closeness（亲近阈值）"),
+            )?
+            .unwrap_or(0.0);
+            if min_stage < prev_stage || min_closeness < prev_closeness {
+                return Err(format!(
+                    "成长路线「{rname}」阶段门槛要从低到高排（min_stage/min_closeness 不能倒退）。"
+                ));
+            }
+            prev_stage = min_stage;
+            prev_closeness = min_closeness;
+            stages.push(json!({
+                "name": st_name,
+                "condition": truncate_chars(&s(st, "condition"), 200),
+                "min_stage": min_stage,
+                "min_closeness": min_closeness,
+                "address_term": truncate_chars(&s(st, "address_term"), 40),
+                "change": change,
+            }));
+        }
+        if stages.is_empty() {
+            return Err(format!("成长路线「{rname}」没有阶段。"));
+        }
+        growth_routes.push(json!({
+            "id": item_id(item, "route", i, &mut seen)?,
+            "name": rname,
+            "stages": stages,
+        }));
+    }
+    // 称呼语气（生活扩展第二批）：按关系阶段 0-4 的称呼表 + 语气说明。
+    // 称呼表可只写前几阶，规范化补齐 5 格；空位查询时沿用更早阶段。
+    let mut tone_packs = Vec::new();
+    let mut seen = Vec::new();
+    for (i, item) in arr(&contents, "tone_packs")?.into_iter().enumerate() {
+        if tone_packs.len() >= MAX_TONE_PACKS {
+            return Err(format!("称呼语气包太多（上限 {MAX_TONE_PACKS} 个），整包拒绝。"));
+        }
+        if !item.is_object() {
+            return Err("tone_packs 里有条目不是对象。".to_string());
+        }
+        let tname = truncate_chars(&s(item, "name"), 60);
+        let tone = truncate_chars(&s(item, "tone"), 1000);
+        if tname.is_empty() || tone.is_empty() {
+            return Err("称呼语气包必须有 name 和 tone（语气说明文本）。".to_string());
+        }
+        let terms_raw = match item.get("address_terms") {
+            Some(Value::Array(a)) => a,
+            _ => {
+                return Err(format!(
+                    "称呼语气包「{tname}」必须有 address_terms 称呼表（按关系阶段 0-4 排列的数组）。"
+                ))
+            }
+        };
+        if terms_raw.is_empty() || terms_raw.len() > 5 {
+            return Err(format!(
+                "称呼语气包「{tname}」address_terms 须为 1-5 个（对应关系阶段 0-4）。"
+            ));
+        }
+        let mut terms: Vec<String> = Vec::new();
+        for t in terms_raw {
+            let Some(t) = t.as_str() else {
+                return Err(format!("称呼语气包「{tname}」称呼必须是字符串。"));
+            };
+            terms.push(truncate_chars(t.trim(), 40));
+        }
+        if terms.iter().all(|t| t.is_empty()) {
+            return Err(format!("称呼语气包「{tname}」称呼表不能全空。"));
+        }
+        terms.resize(5, String::new());
+        tone_packs.push(json!({
+            "id": item_id(item, "tone", i, &mut seen)?,
+            "name": tname,
+            "address_terms": terms,
+            "tone": tone,
+        }));
+    }
+    // 记忆性格（生活扩展第二批）：记忆偏好参数（倍率，1=默认）+ 说明。
+    // 记仇=negative_weight 高，只记甜蜜=positive 高/negative 低，
+    // 健忘=decay_rate 高、importance_weight 低。
+    let mut memory_traits = Vec::new();
+    let mut seen = Vec::new();
+    for (i, item) in arr(&contents, "memory_traits")?.into_iter().enumerate() {
+        if memory_traits.len() >= MAX_MEMORY_TRAITS {
+            return Err(format!("记忆性格太多（上限 {MAX_MEMORY_TRAITS} 个），整包拒绝。"));
+        }
+        if !item.is_object() {
+            return Err("memory_traits 里有条目不是对象。".to_string());
+        }
+        let mname = truncate_chars(&s(item, "name"), 60);
+        if mname.is_empty() {
+            return Err("记忆性格必须有 name。".to_string());
+        }
+        let weight = |key: &str, label: &str| -> Result<f64, String> {
+            Ok(opt_f64_range(item, key, 0.0, 3.0,
+                &format!("记忆性格「{mname}」{key}（{label}）"))?
+                .unwrap_or(1.0))
+        };
+        memory_traits.push(json!({
+            "id": item_id(item, "memory", i, &mut seen)?,
+            "name": mname,
+            "description": truncate_chars(&s(item, "description"), 500),
+            "importance_weight": weight("importance_weight", "重要性权重")?,
+            "decay_rate": weight("decay_rate", "衰减速度")?,
+            "positive_weight": weight("positive_weight", "甜蜜记忆权重")?,
+            "negative_weight": weight("negative_weight", "负面记忆权重")?,
+        }));
+    }
+
     if scenes.is_empty()
         && world.is_empty()
         && packs.is_empty()
@@ -621,6 +904,10 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         && status_templates.is_empty()
         && life_events.is_empty()
         && routines.is_empty()
+        && festivals.is_empty()
+        && growth_routes.is_empty()
+        && tone_packs.is_empty()
+        && memory_traits.is_empty()
     {
         return Err("这个插件包里没有任何可导入的内容。".to_string());
     }
@@ -640,6 +927,10 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
             "status_field_templates": status_templates,
             "life_events": life_events,
             "routines": routines,
+            "festivals": festivals,
+            "growth_routes": growth_routes,
+            "tone_packs": tone_packs,
+            "memory_traits": memory_traits,
         },
     });
     if manifest.to_string().len() > MAX_MANIFEST_BYTES {
@@ -665,6 +956,10 @@ pub fn content_counts(manifest: &Value) -> Value {
         "status_field_templates": n("status_field_templates"),
         "life_events": n("life_events"),
         "routines": n("routines"),
+        "festivals": n("festivals"),
+        "growth_routes": n("growth_routes"),
+        "tone_packs": n("tone_packs"),
+        "memory_traits": n("memory_traits"),
     })
 }
 
@@ -943,6 +1238,273 @@ pub fn routine_for_character(
                     }
                 }
             }
+        }
+    }
+    None
+}
+
+// ---------- 生活扩展第二批生效查询 ----------
+// 全部按角色启用过滤（plugins_for_character 口径：缺行=启用）。
+// 成长路线/称呼语气/记忆性格多包多条时取第一条生效（与作息
+// 「取第一套命中」同口径），想换效果把想要的放前面或拆包、
+// 或对该角色关掉排在前面的包。
+
+/// 一条临近/当天的节日提醒（供日常注入）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct FestivalNotice {
+    pub plugin_id: String,
+    pub festival_id: String,
+    pub name: String,
+    /// 每年固定日期 MM-DD。
+    pub date: String,
+    /// 还有几天（0=今天）。
+    pub days_until: i64,
+    /// 仪式/氛围文本。
+    pub text: String,
+}
+
+/// 某角色临近的节日：今天起 advance_days 天内（含今天）的全部节日，
+/// 按还有几天升序（同天数按包安装顺序）。month/day 不合法返回空。
+/// 跨年按每年循环算（如 12 月 30 日看 01-01 还有 2 天）；
+/// 02-29 的节日只在闰年当天命中，提前提醒照常。
+pub fn festivals_for_character(
+    conn: &Connection,
+    character_id: i64,
+    month: u32,
+    day: u32,
+) -> Vec<FestivalNotice> {
+    if parse_month_day(&format!("{month:02}-{day:02}")).is_none() {
+        return Vec::new();
+    }
+    let today = month_day_ordinal(month, day);
+    let mut out = Vec::new();
+    for p in plugins_for_character(conn, character_id) {
+        for item in contents_arr(&p.manifest, "festivals") {
+            let Some((m, d)) = parse_month_day(&s(item, "date")) else {
+                continue;
+            };
+            let text = s(item, "text");
+            if text.is_empty() {
+                continue;
+            }
+            let days_until = (month_day_ordinal(m, d) - today).rem_euclid(366);
+            let advance = item
+                .get("advance_days")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(3)
+                .clamp(0, 30);
+            if days_until <= advance {
+                out.push(FestivalNotice {
+                    plugin_id: p.id.clone(),
+                    festival_id: s(item, "id"),
+                    name: s(item, "name"),
+                    date: s(item, "date"),
+                    days_until,
+                    text,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|f| f.days_until);
+    out
+}
+
+/// 成长路线的一个阶段。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrowthStage {
+    pub name: String,
+    /// 解锁条件描述（给人看的，可空）。
+    pub condition: String,
+    /// 解锁所需关系阶段 0-4。
+    pub min_stage: i64,
+    /// 解锁所需亲近值 0-1。
+    pub min_closeness: f64,
+    /// 本阶段称呼（可空=不改称呼）。
+    pub address_term: String,
+    /// 称呼/互动变化文本。
+    pub change: String,
+}
+
+/// 某角色在成长路线上的当前位置。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrowthRouteState {
+    pub plugin_id: String,
+    pub route_id: String,
+    pub route_name: String,
+    /// 已解锁的最高阶段；一个都没解锁为 None。
+    pub current: Option<GrowthStage>,
+    /// 下一个待解锁阶段；全部解锁为 None。
+    pub next: Option<GrowthStage>,
+    pub unlocked_count: usize,
+    pub total_stages: usize,
+}
+
+/// 某角色的成长路线状态：取第一条启用的路线，按当前关系阶段
+/// stage（0-4）与亲近值 closeness（0-1）算已解锁到哪一阶。
+/// 没装/没启用返回 None。
+pub fn growth_route_for_character(
+    conn: &Connection,
+    character_id: i64,
+    stage: i64,
+    closeness: f64,
+) -> Option<GrowthRouteState> {
+    let stage = stage.clamp(0, 4);
+    let closeness = if closeness.is_finite() {
+        closeness.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    for p in plugins_for_character(conn, character_id) {
+        for item in contents_arr(&p.manifest, "growth_routes") {
+            let stages: Vec<GrowthStage> = item
+                .get("stages")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|st| GrowthStage {
+                            name: s(st, "name"),
+                            condition: s(st, "condition"),
+                            min_stage: st
+                                .get("min_stage")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0)
+                                .clamp(0, 4),
+                            min_closeness: st
+                                .get("min_closeness")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0)
+                                .clamp(0.0, 1.0),
+                            address_term: s(st, "address_term"),
+                            change: s(st, "change"),
+                        })
+                        .filter(|st| !st.name.is_empty() && !st.change.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if stages.is_empty() {
+                continue;
+            }
+            // 校验已保证门槛从低到高，解锁必然是连续的一段前缀。
+            let unlocked = stages
+                .iter()
+                .take_while(|st| st.min_stage <= stage && st.min_closeness <= closeness)
+                .count();
+            return Some(GrowthRouteState {
+                plugin_id: p.id.clone(),
+                route_id: s(item, "id"),
+                route_name: s(item, "name"),
+                current: unlocked.checked_sub(1).map(|i| stages[i].clone()),
+                next: stages.get(unlocked).cloned(),
+                unlocked_count: unlocked,
+                total_stages: stages.len(),
+            });
+        }
+    }
+    None
+}
+
+/// 某角色当前生效的称呼语气。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TonePackState {
+    pub plugin_id: String,
+    pub pack_id: String,
+    pub name: String,
+    /// 当前关系阶段的称呼（该阶为空时沿用更早阶段的；都没有为空串）。
+    pub address_term: String,
+    /// 语气说明文本。
+    pub tone: String,
+    /// 完整称呼表（阶段 0-4，空位为空串）。
+    pub address_terms: Vec<String>,
+}
+
+/// 某角色的称呼语气：取第一条启用的语气包，按关系阶段 stage
+/// （0-4）取称呼。没装/没启用返回 None。
+pub fn tone_pack_for_character(
+    conn: &Connection,
+    character_id: i64,
+    stage: i64,
+) -> Option<TonePackState> {
+    let stage = stage.clamp(0, 4) as usize;
+    for p in plugins_for_character(conn, character_id) {
+        for item in contents_arr(&p.manifest, "tone_packs") {
+            let mut terms: Vec<String> = item
+                .get("address_terms")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .take(5)
+                        .map(|t| t.as_str().unwrap_or_default().trim().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            terms.resize(5, String::new());
+            let tone = s(item, "tone");
+            if tone.is_empty() && terms.iter().all(|t| t.is_empty()) {
+                continue;
+            }
+            let address_term = (0..=stage)
+                .rev()
+                .find_map(|i| terms.get(i).filter(|t| !t.is_empty()).cloned())
+                .unwrap_or_default();
+            return Some(TonePackState {
+                plugin_id: p.id.clone(),
+                pack_id: s(item, "id"),
+                name: s(item, "name"),
+                address_term,
+                tone,
+                address_terms: terms,
+            });
+        }
+    }
+    None
+}
+
+/// 某角色当前生效的记忆性格参数（倍率，1=默认，范围 0-3）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryTraits {
+    pub plugin_id: String,
+    pub trait_id: String,
+    pub name: String,
+    pub description: String,
+    /// 重要性权重：重要事记得多牢。
+    pub importance_weight: f64,
+    /// 衰减速度：越大忘得越快。
+    pub decay_rate: f64,
+    /// 甜蜜（正面）记忆权重。
+    pub positive_weight: f64,
+    /// 负面记忆权重（记仇程度）。
+    pub negative_weight: f64,
+}
+
+/// 某角色的记忆性格参数：取第一条启用的。没装/没启用返回 None
+/// （调用方走默认参数，即各权重均为 1）。
+pub fn memory_traits_for_character(
+    conn: &Connection,
+    character_id: i64,
+) -> Option<MemoryTraits> {
+    for p in plugins_for_character(conn, character_id) {
+        for item in contents_arr(&p.manifest, "memory_traits") {
+            let name = s(item, "name");
+            if name.is_empty() {
+                continue;
+            }
+            let weight = |key: &str| {
+                item.get(key)
+                    .and_then(|v| v.as_f64())
+                    .filter(|n| n.is_finite())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 3.0)
+            };
+            return Some(MemoryTraits {
+                plugin_id: p.id.clone(),
+                trait_id: s(item, "id"),
+                name,
+                description: s(item, "description"),
+                importance_weight: weight("importance_weight"),
+                decay_rate: weight("decay_rate"),
+                positive_weight: weight("positive_weight"),
+                negative_weight: weight("negative_weight"),
+            });
         }
     }
     None
@@ -1679,6 +2241,203 @@ mod tests {
             Some(("com.example.pack".to_string(), "cafe".to_string()))
         );
         assert!(parse_scene_full_id("rainy_cafe").is_none());
+    }
+
+    fn life_batch2_package() -> Value {
+        json!({
+            "format": "tazai-plugin", "format_version": 1,
+            "id": "com.example.life.batch2", "name": "生活扩展第二批示例",
+            "version": "1.0.0", "author": "作者", "description": "说明",
+            "contents": {
+                "festivals": [
+                    {"id": "new-year", "name": "元旦", "date": "01-01",
+                     "advance_days": 3, "text": "新年第一天，互道新年好。"},
+                    {"id": "year-end", "name": "跨年夜", "date": "12-31",
+                     "text": "一起数倒计时。"},
+                    {"id": "far", "name": "植树节", "date": "03-12",
+                     "advance_days": 0, "text": "给绿植浇水。"}
+                ],
+                "growth_routes": [{
+                    "id": "slowly", "name": "慢慢熟悉",
+                    "stages": [
+                        {"name": "初识", "condition": "刚认识", "min_stage": 0,
+                         "min_closeness": 0.0, "address_term": "你",
+                         "change": "客气有分寸。"},
+                        {"name": "亲近", "min_stage": 2, "min_closeness": 0.45,
+                         "address_term": "你呀", "change": "称呼变亲昵。"},
+                        {"name": "专属", "min_stage": 4, "min_closeness": 0.9,
+                         "change": "只属于彼此的默契。"}
+                    ]
+                }],
+                "tone_packs": [{
+                    "id": "gentle", "name": "温和日常",
+                    "address_terms": ["你", "", "你呀"],
+                    "tone": "说话温和，多用短句。"
+                }],
+                "memory_traits": [{
+                    "id": "sweet", "name": "只记甜蜜",
+                    "description": "开心的事记得牢。",
+                    "positive_weight": 2.0, "negative_weight": 0.3
+                }]
+            }
+        })
+    }
+
+    #[test]
+    fn life_batch2_validate_and_counts() {
+        let (manifest, warnings) = validate_package(&life_batch2_package()).unwrap();
+        assert!(warnings.is_empty());
+        let counts = content_counts(&manifest);
+        assert_eq!(counts["festivals"], 3);
+        assert_eq!(counts["growth_routes"], 1);
+        assert_eq!(counts["tone_packs"], 1);
+        assert_eq!(counts["memory_traits"], 1);
+        // 默认值：advance_days 缺省 3；称呼表补齐 5 格；记忆权重缺省 1
+        let c = &manifest["contents"];
+        assert_eq!(c["festivals"][1]["advance_days"], 3);
+        assert_eq!(c["tone_packs"][0]["address_terms"].as_array().unwrap().len(), 5);
+        assert_eq!(c["memory_traits"][0]["importance_weight"], 1.0);
+        assert_eq!(c["memory_traits"][0]["decay_rate"], 1.0);
+        // 未知类型仍警告不拒绝（保持现有口径）
+        let mut pkg = life_batch2_package();
+        pkg["contents"]["future_type"] = json!([{"id": "f"}]);
+        let (_, warnings) = validate_package(&pkg).unwrap();
+        assert_eq!(warnings.len(), 1);
+        // 只有新四类之一也算有内容（不判空包）
+        let mut pkg = life_batch2_package();
+        pkg["contents"] = json!({"festivals": [
+            {"name": "元旦", "date": "01-01", "text": "新年好。"}]});
+        assert!(validate_package(&pkg).is_ok());
+    }
+
+    #[test]
+    fn life_batch2_rejects_bad_packages() {
+        let bad = |mutate: &dyn Fn(&mut Value)| {
+            let mut pkg = life_batch2_package();
+            mutate(&mut pkg);
+            assert!(validate_package(&pkg).is_err());
+        };
+        // 坏日期：月份越界/2 月 30 日/带年份/没补零/农历写法/缺日期
+        for date in ["13-01", "02-30", "04-31", "2026-01-01", "1-1", "农历正月初一", ""] {
+            bad(&|pkg| pkg["contents"]["festivals"][0]["date"] = json!(date));
+        }
+        // 02-29 合法（闰年）
+        let mut pkg = life_batch2_package();
+        pkg["contents"]["festivals"][0]["date"] = json!("02-29");
+        assert!(validate_package(&pkg).is_ok());
+        // advance_days 越界/非整数
+        for v in [json!(31), json!(-1), json!(1.5), json!("3")] {
+            bad(&|pkg| pkg["contents"]["festivals"][0]["advance_days"] = v.clone());
+        }
+        // 节日缺 name/text、条数超限、id 重复
+        bad(&|pkg| pkg["contents"]["festivals"][0]["text"] = json!(""));
+        bad(&|pkg| {
+            pkg["contents"]["festivals"] = Value::Array(
+                (0..101).map(|i| json!({"id": format!("f{i}"), "name": "节",
+                    "date": "01-01", "text": "x"})).collect());
+        });
+        bad(&|pkg| pkg["contents"]["festivals"][1]["id"] = json!("new-year"));
+        // 成长路线：没阶段/阶段太多/缺 change/门槛越界/门槛倒退
+        bad(&|pkg| pkg["contents"]["growth_routes"][0]["stages"] = json!([]));
+        bad(&|pkg| {
+            pkg["contents"]["growth_routes"][0]["stages"] = Value::Array(
+                (0..21).map(|i| json!({"name": format!("阶{i}"), "change": "x"})).collect());
+        });
+        bad(&|pkg| pkg["contents"]["growth_routes"][0]["stages"][0]["change"] = json!(""));
+        bad(&|pkg| pkg["contents"]["growth_routes"][0]["stages"][0]["min_stage"] = json!(5));
+        bad(&|pkg| pkg["contents"]["growth_routes"][0]["stages"][0]["min_closeness"] = json!(1.5));
+        bad(&|pkg| pkg["contents"]["growth_routes"][0]["stages"][0]["min_closeness"] = json!(-0.1));
+        bad(&|pkg| {
+            pkg["contents"]["growth_routes"][0]["stages"][2]["min_closeness"] = json!(0.1);
+        });
+        // 称呼语气：缺称呼表/全空/超过 5 个/非字符串/缺 tone
+        bad(&|pkg| { pkg["contents"]["tone_packs"][0].as_object_mut()
+            .unwrap().remove("address_terms"); });
+        bad(&|pkg| pkg["contents"]["tone_packs"][0]["address_terms"] = json!(["", ""]));
+        bad(&|pkg| pkg["contents"]["tone_packs"][0]["address_terms"] =
+            json!(["a", "b", "c", "d", "e", "f"]));
+        bad(&|pkg| pkg["contents"]["tone_packs"][0]["address_terms"] = json!([1]));
+        bad(&|pkg| pkg["contents"]["tone_packs"][0]["tone"] = json!(""));
+        // 记忆性格：权重越界/非数字/缺 name
+        for v in [json!(3.1), json!(-0.1), json!("2")] {
+            bad(&|pkg| pkg["contents"]["memory_traits"][0]["decay_rate"] = v.clone());
+        }
+        bad(&|pkg| pkg["contents"]["memory_traits"][0]["name"] = json!(""));
+        // 路线/语气/记忆条数超限
+        bad(&|pkg| {
+            pkg["contents"]["tone_packs"] = Value::Array(
+                (0..21).map(|i| json!({"id": format!("t{i}"), "name": "语气",
+                    "address_terms": ["你"], "tone": "x"})).collect());
+        });
+    }
+
+    #[test]
+    fn life_batch2_query_and_character_filter() {
+        let conn = test_conn();
+        let (manifest, _) = validate_package(&life_batch2_package()).unwrap();
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        // 节日：12-30 时跨年夜还有 1 天、元旦还有 2 天（跨年算），
+        // 植树节 advance_days=0 不提前；按天数升序
+        let hits = festivals_for_character(&conn, 1, 12, 30);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].name, "跨年夜");
+        assert_eq!(hits[0].days_until, 1);
+        assert_eq!(hits[1].name, "元旦");
+        assert_eq!(hits[1].days_until, 2);
+        // 当天命中 days_until=0；远日子无命中；坏日期输入返回空
+        let hits = festivals_for_character(&conn, 1, 1, 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].days_until, 0);
+        assert!(festivals_for_character(&conn, 1, 6, 15).is_empty());
+        assert!(festivals_for_character(&conn, 1, 13, 1).is_empty());
+        // 成长路线：阶段/亲近双门槛
+        let state = growth_route_for_character(&conn, 1, 0, 0.0).unwrap();
+        assert_eq!(state.current.as_ref().unwrap().name, "初识");
+        assert_eq!(state.next.as_ref().unwrap().name, "亲近");
+        assert_eq!(state.unlocked_count, 1);
+        // 阶段够但亲近不够，不解锁
+        let state = growth_route_for_character(&conn, 1, 2, 0.3).unwrap();
+        assert_eq!(state.current.as_ref().unwrap().name, "初识");
+        let state = growth_route_for_character(&conn, 1, 4, 0.95).unwrap();
+        assert_eq!(state.current.as_ref().unwrap().name, "专属");
+        assert!(state.next.is_none());
+        assert_eq!(state.unlocked_count, 3);
+        // 称呼语气：空位沿用更早阶段
+        assert_eq!(tone_pack_for_character(&conn, 1, 0).unwrap().address_term, "你");
+        assert_eq!(tone_pack_for_character(&conn, 1, 1).unwrap().address_term, "你");
+        assert_eq!(tone_pack_for_character(&conn, 1, 4).unwrap().address_term, "你呀");
+        // 记忆性格：显式值 + 默认值
+        let traits = memory_traits_for_character(&conn, 1).unwrap();
+        assert_eq!(traits.name, "只记甜蜜");
+        assert_eq!(traits.positive_weight, 2.0);
+        assert_eq!(traits.negative_weight, 0.3);
+        assert_eq!(traits.importance_weight, 1.0);
+        assert_eq!(traits.decay_rate, 1.0);
+        // 按角色关掉后四类全不生效，其他角色不受影响
+        set_plugin_enabled_for(&conn, "com.example.life.batch2", 2, false).unwrap();
+        assert!(festivals_for_character(&conn, 2, 1, 1).is_empty());
+        assert!(growth_route_for_character(&conn, 2, 4, 0.95).is_none());
+        assert!(tone_pack_for_character(&conn, 2, 4).is_none());
+        assert!(memory_traits_for_character(&conn, 2).is_none());
+        assert!(memory_traits_for_character(&conn, 1).is_some());
+    }
+
+    #[test]
+    fn life_batch2_examples_validate() {
+        // 四个示例包随仓库发布，必须能被现行校验通过且对应计数非零。
+        for (raw, key) in [
+            (include_str!("../../docs/extensions/示例-生活扩展-节日仪式.json"), "festivals"),
+            (include_str!("../../docs/extensions/示例-生活扩展-成长路线.json"), "growth_routes"),
+            (include_str!("../../docs/extensions/示例-生活扩展-称呼语气.json"), "tone_packs"),
+            (include_str!("../../docs/extensions/示例-生活扩展-记忆性格.json"), "memory_traits"),
+        ] {
+            let package: Value = serde_json::from_str(raw).unwrap();
+            let (manifest, warnings) = validate_package(&package).unwrap();
+            assert!(warnings.is_empty(), "{key}");
+            assert!(content_counts(&manifest)[key].as_u64().unwrap() > 0, "{key}");
+            // 导出往返地基：规范化包可再次校验
+            assert!(validate_package(&manifest).is_ok(), "{key}");
+        }
     }
 
     #[test]

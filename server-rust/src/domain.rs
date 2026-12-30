@@ -3876,9 +3876,154 @@ pub const DAILY_STYLE_GUIDE: &str = "【说话方式】像真人发消息：多�
 /// 黄金对话调优（0.1.0）：剧场风格指引（与长度/排版要求叠加）。
 pub const THEATER_STYLE_GUIDE: &str = "【演出感】台词要像她本人会说的话：口语、带性格，不要念设定、不要总结剧情。旁白只写动作神态与环境，一两句就够，别抢台词。节奏有呼吸：试探、停顿、反应、推进交替来，不要一轮把所有事演完。对方的台词/动作要接住并给出真实反应（心跳、躲闪、嘴硬、主动都按她的性子），不要无视对方只顾自己演。\n";
 
+/// 流式 SSE 增量解析（0.1.12）：上游 OpenAI 兼容流
+/// `data: {choices:[{delta:{content}}]}`，分片可跨 chunk；
+/// reasoning_content 是思考过程，永不进正文。半行不吐。
+#[derive(Default)]
+pub struct SseDeltaParser {
+    buf: String,
+}
+
+impl SseDeltaParser {
+    pub fn feed(&mut self, chunk: &str) -> Vec<String> {
+        self.buf.push_str(chunk);
+        let mut out = Vec::new();
+        while let Some(pos) = self.buf.find('\n') {
+            let line: String = self.buf.drain(..=pos).collect();
+            let line = line.trim();
+            let Some(data) = line.strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" { continue; }
+            let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+            if let Some(content) = v.pointer("/choices/0/delta/content") {
+                match content {
+                    Value::String(s) if !s.is_empty() => out.push(s.clone()),
+                    Value::Array(parts) => {
+                        for part in parts {
+                            if let Some(t) = part.get("text").and_then(|t| t.as_str()) {
+                                if !t.is_empty() { out.push(t.to_string()); }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 流式展示文本（0.1.12）：累计原文 -> 当前可安全上屏的正文。
+/// 剧场 JSON 只露 reply 字段增量；选项段/状态段/结算标记一律
+/// 不闪现，等流结束后由完整解析统一处理。
+pub fn stream_display_text(raw: &str, theater: bool) -> String {
+    let trimmed = raw.trim_start();
+    if theater && trimmed.starts_with('{') {
+        return extract_json_reply_prefix(trimmed).unwrap_or_default();
+    }
+    let mut text = raw.to_string();
+    for marker in ["【本幕完成】", "【关键选择】", "【旗标】", "【选择】"] {
+        if let Some(pos) = text.find(marker) {
+            text.truncate(pos);
+        }
+    }
+    let (clean, _) = strip_status_bar(&text);
+    // 尾部半截状态行（【现 / **心情）先扣住，补齐再判定。
+    let clean = match clean.rfind('\n') {
+        Some(pos) => {
+            let tail = &clean[pos + 1..];
+            if tail.starts_with('【') || tail.starts_with("**") {
+                clean[..pos].to_string()
+            } else { clean }
+        }
+        None => clean,
+    };
+    clean.trim_end().to_string()
+}
+
+/// 从未闭合的剧场 JSON 里增量抽 reply 字符串（处理转义）。
+fn extract_json_reply_prefix(raw: &str) -> Option<String> {
+    for key in ["\"reply\"", "\"content\"", "\"text\""] {
+        let Some(kpos) = raw.find(key) else { continue };
+        let rest = &raw[kpos + key.len()..];
+        let Some(colon) = rest.find(':') else { return Some(String::new()) };
+        let rest = rest[colon + 1..].trim_start();
+        let Some(rest) = rest.strip_prefix('"') else { continue };
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '"' => break,
+                '\\' => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('r') => out.push('\r'),
+                    Some('u') => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        if hex.len() == 4 {
+                            if let Ok(n) = u32::from_str_radix(&hex, 16) {
+                                if let Some(c) = char::from_u32(n) { out.push(c); }
+                            }
+                        }
+                    }
+                    Some(other) => out.push(other),
+                    None => break,
+                },
+                other => out.push(other),
+            }
+        }
+        // reply 内的结算/选项标记同样不闪现。
+        let mut text = out;
+        for marker in ["【本幕完成】", "【关键选择】", "【旗标】", "【选择】"] {
+            if let Some(pos) = text.find(marker) { text.truncate(pos); }
+        }
+        return Some(text.trim_end().to_string());
+    }
+    Some(String::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sse_delta_parser_chunked() {
+        // 0.1.12 流式：SSE 分片跨 chunk、reasoning 不进正文、[DONE] 结束。
+        let mut p = SseDeltaParser::default();
+        let mut out = String::new();
+        for chunk in [
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"想\",\"content\":\"你\"}}]}\n",
+            "\ndata: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\r\n\r\n",
+            "data: [DONE]\n\n",
+        ] {
+            for d in p.feed(chunk) { out.push_str(&d); }
+        }
+        assert_eq!(out, "你好");
+        // 半行不提前吐，补齐后才出。
+        let mut p2 = SseDeltaParser::default();
+        assert!(p2.feed("data: {\"choices\":[{\"delta\":{\"content\":\"半").is_empty());
+        let rest = p2.feed("句\"}}]}\n\n");
+        assert_eq!(rest.concat(), "半句");
+    }
+
+    #[test]
+    fn stream_display_hides_json_and_markers() {
+        // 剧场 JSON 只露 reply 正文，choices/状态/结算标记不闪现。
+        assert_eq!(
+            stream_display_text("{\"reply\":\"（雨停了）\\n「走吧」\",\"choices\":[\"好\"]}", true),
+            "（雨停了）\n「走吧」");
+        assert_eq!(stream_display_text("{\"reply\":\"演到一半", true), "演到一半");
+        assert_eq!(stream_display_text("{\"rep", true), "");
+        assert_eq!(
+            stream_display_text("正文到这里。\n【本幕完成】\n【关键选择】留下", true),
+            "正文到这里。");
+        assert_eq!(
+            stream_display_text("正文。\n【选择】\n1. 走\n2. 留", true),
+            "正文。");
+        // 日常状态段不露。
+        let daily = stream_display_text("好呀。\n【现场】心情: 开心", false);
+        assert!(!daily.contains("现场"), "{daily}");
+    }
 
     #[test]
     fn gender_normalize_and_pronoun() {

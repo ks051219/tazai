@@ -381,6 +381,8 @@ data class AppSettings(
     val weatherStatus: List<WeatherStatus> = emptyList(),
     /** 剧场选项开关：默认开，关掉后演出页不显示选项。 */
     val theaterChoicesEnabled: Boolean = true,
+    /** 流式输出开关（0.1.12）：默认开，关掉回退整段。 */
+    val streamingEnabled: Boolean = true,
 )
 
 /** 最近一次天气查询结果（0.1.1 设置页可验证）。 */
@@ -741,6 +743,7 @@ data class TheaterReply(
     val choices: List<String>,
     val status: List<StatusField> = emptyList(),
     val settlement: TheaterSettlement? = null,
+    val streamTruncated: Boolean = false,
 )
 
 val RELATIONSHIPS = listOf("陌生人", "朋友", "暧昧", "恋人", "伴侣", "家人")
@@ -1129,6 +1132,8 @@ data class ChatSendResult(
     val reply: String,
     val userMessageId: Long = 0,
     val replyMessageId: Long = 0,
+    /** 流式中途断流：已保留出到的部分，可重新生成。 */
+    val streamTruncated: Boolean = false,
 )
 
 fun parseSettings(o: JSONObject): AppSettings = AppSettings(
@@ -1144,6 +1149,7 @@ fun parseSettings(o: JSONObject): AppSettings = AppSettings(
     userCity = o.optString("user_city"),
     weatherStatus = parseWeatherStatus(o),
     theaterChoicesEnabled = o.optFlexibleBoolean("theater_choices_enabled", true),
+    streamingEnabled = o.optFlexibleBoolean("streaming_enabled", true),
 )
 
 /** 模型配置对象，字段形状容错；掩码也兼容旧字段名 api_key。 */
@@ -1593,6 +1599,7 @@ fun parseTheaterReply(o: JSONObject): TheaterReply = TheaterReply(
     choices = o.optChoices(),
     status = parseStatus(o.optJSONArray("status")),
     settlement = parseTheaterSettlement(o),
+    streamTruncated = o.optFlexibleBoolean("stream_truncated", false),
 )
 
 // ---------- 聊天时间分隔（0.0.19，微信式） ----------
@@ -1742,6 +1749,10 @@ data class InstalledPluginInfo(
     val statusTemplateCount: Int,
     val lifeEventCount: Int = 0,
     val routineCount: Int = 0,
+    val festivalCount: Int = 0,
+    val growthRouteCount: Int = 0,
+    val tonePackCount: Int = 0,
+    val memoryTraitCount: Int = 0,
     val instructions: List<PluginInstruction>,
     val enabledInstructions: List<String>,
     val personalityTemplates: List<PluginTemplateInfo>,
@@ -1763,6 +1774,10 @@ data class PluginPreview(
     val statusTemplateCount: Int,
     val lifeEventCount: Int = 0,
     val routineCount: Int = 0,
+    val festivalCount: Int = 0,
+    val growthRouteCount: Int = 0,
+    val tonePackCount: Int = 0,
+    val memoryTraitCount: Int = 0,
     val instructions: List<PluginInstruction>,
     val warnings: List<String>,
     val alreadyInstalled: Boolean,
@@ -1803,6 +1818,10 @@ fun parsePluginPreview(o: JSONObject): PluginPreview = PluginPreview(
     statusTemplateCount = o.pluginCount("status_field_templates"),
     lifeEventCount = o.pluginCount("life_events"),
     routineCount = o.pluginCount("routines"),
+    festivalCount = o.pluginCount("festivals"),
+    growthRouteCount = o.pluginCount("growth_routes"),
+    tonePackCount = o.pluginCount("tone_packs"),
+    memoryTraitCount = o.pluginCount("memory_traits"),
     instructions = parsePluginInstructions(o),
     warnings = o.optJSONArray("warnings")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->
@@ -1862,6 +1881,10 @@ fun parseInstalledPlugin(o: JSONObject): InstalledPluginInfo? {
         statusTemplateCount = o.pluginCount("status_field_templates"),
         lifeEventCount = o.pluginCount("life_events"),
         routineCount = o.pluginCount("routines"),
+        festivalCount = o.pluginCount("festivals"),
+        growthRouteCount = o.pluginCount("growth_routes"),
+        tonePackCount = o.pluginCount("tone_packs"),
+        memoryTraitCount = o.pluginCount("memory_traits"),
         instructions = parsePluginInstructions(o),
         enabledInstructions = o.optJSONArray("enabled_instructions")?.let { arr ->
             (0 until arr.length()).mapNotNull { i ->
@@ -1886,6 +1909,7 @@ fun parsePluginList(o: JSONObject): List<InstalledPluginInfo> {
 fun pluginCountsText(
     scenes: Int, world: Int, packs: Int, personality: Int, statusTemplates: Int,
     lifeEvents: Int = 0, routines: Int = 0,
+    festivals: Int = 0, growthRoutes: Int = 0, tonePacks: Int = 0, memoryTraits: Int = 0,
 ): String {
     val parts = mutableListOf<String>()
     if (scenes > 0) parts += "剧场幕 $scenes"
@@ -1895,6 +1919,10 @@ fun pluginCountsText(
     if (statusTemplates > 0) parts += "状态字段模板 $statusTemplates"
     if (lifeEvents > 0) parts += "生活事件 $lifeEvents 条"
     if (routines > 0) parts += "作息 $routines 套"
+    if (festivals > 0) parts += "节日仪式 $festivals 个"
+    if (growthRoutes > 0) parts += "成长路线 $growthRoutes 条"
+    if (tonePacks > 0) parts += "称呼语气 $tonePacks 套"
+    if (memoryTraits > 0) parts += "记忆性格 $memoryTraits 套"
     return if (parts.isEmpty()) "没有内容" else parts.joinToString(" · ")
 }
 

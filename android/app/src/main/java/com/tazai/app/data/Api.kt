@@ -197,6 +197,69 @@ object Api {
         }
     }
 
+    /**
+     * 流式请求（0.1.12）：后端 NDJSON 事件流，delta 行是累计展示
+     * 文本（整段替换上屏），final 行 data 与整段接口同形，error 行
+     * 抛 ApiException。设置里关流式时后端整段跑、只回 final。
+     */
+    private suspend fun streamRequest(
+        path: String,
+        body: JSONObject,
+        onDelta: (String) -> Unit,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val conn = (URL(base + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5_000
+            readTimeout = MODEL_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("Accept", "application/x-ndjson")
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            if (status !in 200..299) {
+                val text = conn.errorStream?.bufferedReader(Charsets.UTF_8)
+                    ?.readText().orEmpty()
+                val err = runCatching { JSONObject(text).optJSONObject("error") }.getOrNull()
+                throw ApiException(
+                    err?.optString("code").orEmpty().ifBlank { "http_$status" },
+                    err?.optString("message").orEmpty().ifBlank { "请求失败（$status）" },
+                )
+            }
+            var finalData: JSONObject? = null
+            conn.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) return@forEachLine
+                val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+                    ?: return@forEachLine
+                when (obj.optString("type")) {
+                    "delta" -> onDelta(obj.optString("text"))
+                    "final" -> finalData = obj.optJSONObject("data") ?: JSONObject()
+                    "error" -> {
+                        val err = obj.optJSONObject("error")
+                        throw ApiException(
+                            err?.optString("code").orEmpty().ifBlank { "model_error" },
+                            err?.optString("message").orEmpty()
+                                .ifBlank { "回复失败，再试一次。" },
+                        )
+                    }
+                }
+            }
+            finalData ?: throw ApiException("network", "回复中途断开了，再试一次。")
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            throw ApiException("timeout", "等太久了，模型没回上。再试一次。")
+        } catch (e: Exception) {
+            throw ApiException("network", "连不上本地服务，请稍后再试。")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun waitHealthy(retries: Int = 40): Boolean {
         repeat(retries) {
             val ok = runCatching {
@@ -343,17 +406,19 @@ object Api {
     /** 聊天可能等模型，放宽超时。带本地时间，后端据此感知时段。 */
     suspend fun chat(
         id: Long, text: String, quoteMessageId: Long? = null, clientMsgId: String = "",
+        onDelta: (String) -> Unit = {},
     ): ChatSendResult {
         val body = JSONObject().put("text", text).put("local_time", localTimeNow())
         if (quoteMessageId != null && quoteMessageId > 0) {
             body.put("quote_message_id", quoteMessageId)
         }
         if (clientMsgId.isNotBlank()) body.put("client_msg_id", clientMsgId)
-        val o = JSONObject(request("POST", "/characters/$id/chat", body, timeoutMs = MODEL_TIMEOUT_MS))
+        val o = streamRequest("/characters/$id/chat/stream", body, onDelta)
         return ChatSendResult(
             reply = o.optString("reply"),
             userMessageId = o.optLong("user_message_id"),
             replyMessageId = o.optLong("reply_message_id"),
+            streamTruncated = o.optFlexibleBoolean("stream_truncated", false),
         )
     }
 
@@ -540,6 +605,7 @@ object Api {
     suspend fun theaterChat(
         id: Long, sessionId: Long, text: String,
         clientMsgId: String = "", choicesEnabled: Boolean? = null,
+        onDelta: (String) -> Unit = {},
     ): TheaterReply {
         val body = JSONObject()
             .put("session_id", sessionId)
@@ -548,7 +614,7 @@ object Api {
         if (clientMsgId.isNotBlank()) body.put("client_msg_id", clientMsgId)
         if (choicesEnabled != null) body.put("choices_enabled", choicesEnabled)
         return parseTheaterReply(
-            JSONObject(request("POST", "/characters/$id/theater/chat", body, timeoutMs = MODEL_TIMEOUT_MS))
+            streamRequest("/characters/$id/theater/chat/stream", body, onDelta)
         )
     }
 

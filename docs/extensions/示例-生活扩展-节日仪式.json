@@ -1,0 +1,62 @@
+{
+  "author": "TA在开发",
+  "contents": {
+    "festivals": [
+      {
+        "advance_days": 3,
+        "date": "01-01",
+        "id": "new-year",
+        "name": "元旦",
+        "text": "新年的第一天，TA 会想起跨年夜的烟花，想和你互道一声新年好，还会认真许一个小小的新年愿望。"
+      },
+      {
+        "advance_days": 2,
+        "date": "03-12",
+        "id": "arbor-day",
+        "name": "植树节",
+        "text": "植树节前后，TA 惦记着给窗台上的绿植换土浇水，说春天该添一点新绿。"
+      },
+      {
+        "advance_days": 3,
+        "date": "05-01",
+        "id": "labour-day",
+        "name": "劳动节",
+        "text": "五一假期，TA 想把攒了很久的家务一次做完，再留半天什么都不干，纯粹休息。"
+      },
+      {
+        "advance_days": 2,
+        "date": "06-01",
+        "id": "childrens-day",
+        "name": "儿童节",
+        "text": "儿童节，TA 会半开玩笑地说大人也要过节，想吃一根小时候那种奶油冰棍。"
+      },
+      {
+        "advance_days": 2,
+        "date": "09-10",
+        "id": "teachers-day",
+        "name": "教师节",
+        "text": "教师节，TA 想起以前的老师，会念叨要不要发条消息问候一声。"
+      },
+      {
+        "advance_days": 5,
+        "date": "10-01",
+        "id": "national-day",
+        "name": "国庆节",
+        "text": "国庆假期临近，TA 开始盘算去哪儿走走，又怕人多，最后多半提议去近郊散散步、吃顿好的。"
+      },
+      {
+        "advance_days": 3,
+        "date": "12-31",
+        "id": "year-end",
+        "name": "跨年夜",
+        "text": "跨年夜，TA 想和你一起数倒计时，回顾这一年发生的事，把没说出口的感谢说出来。"
+      }
+    ]
+  },
+  "description": "生活扩展第二批示例：每年固定日期的节日仪式。导入后对角色启用，临近/当天时节日氛围会进 TA 的日常。日期只支持公历 MM-DD，农历节日暂不支持。",
+  "format": "tazai-plugin",
+  "format_version": 1,
+  "id": "com.example.life.festivals",
+  "name": "节日仪式（生活扩展示例）",
+  "version": "1.0.0"
+}

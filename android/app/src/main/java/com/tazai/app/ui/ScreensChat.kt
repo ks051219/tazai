@@ -85,6 +85,7 @@ fun ChatScreen(
     var loadingOlder by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var streamingText by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
     var emojiOpen by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
@@ -159,7 +160,7 @@ fun ChatScreen(
     // 进屏靠倒序布局直接停在最新消息，绝不动画滚过整段历史。
     val lastMessageId = messages.lastOrNull()?.id
     var firstBottom by remember { mutableStateOf(true) }
-    LaunchedEffect(lastMessageId, sending) {
+    LaunchedEffect(lastMessageId, sending, streamingText.length) {
         if (firstBottom) {
             firstBottom = false
             return@LaunchedEffect
@@ -203,9 +204,12 @@ fun ChatScreen(
             }
         }
         sending = true
+        streamingText = ""
         scope.launch {
             runCatching {
-                Api.chat(character.id, text, quote?.id?.takeIf { it > 0 }, clientMsgId)
+                Api.chat(character.id, text, quote?.id?.takeIf { it > 0 }, clientMsgId) {
+                    streamingText = it
+                }
             }
                 .onSuccess { result ->
                     val reply = result.reply
@@ -240,6 +244,9 @@ fun ChatScreen(
                         // 成功才清空，而且只清刚发出去的那句；
                         // 发送期间新打的字保留不动。
                         if (input.trim() == text) input = ""
+                        if (result.streamTruncated) {
+                            showMessage("回复中途断了，已保留出到的部分；长按这条可以重新生成。")
+                        }
                     }
                 }
                 .onFailure { e ->
@@ -256,6 +263,7 @@ fun ChatScreen(
                     }
                 }
             sending = false
+            streamingText = ""
         }
     }
 
@@ -351,7 +359,7 @@ fun ChatScreen(
                                         .background(Palette.Card)
                                         .padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
-                                    Text("${character.name}正在想…", color = Palette.Muted,
+                                    Text(streamingText.ifBlank { "${character.name}正在想…" }, color = if (streamingText.isBlank()) Palette.Muted else Palette.Ink,
                                         style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
