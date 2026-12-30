@@ -78,7 +78,9 @@ fun JournalScreen(
     onOpenTheater: () -> Unit,
     onOpenUnlock: () -> Unit,
     showMessage: (String) -> Unit,
+    onOpenHeart: () -> Unit = {},
 ) {
+    var heartOpenCount by remember { mutableStateOf(0) }
     var detail by remember { mutableStateOf<CharacterDetail?>(null) }
     var prefs by remember { mutableStateOf<CharacterPrefs?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -95,6 +97,10 @@ fun JournalScreen(
             .onSuccess { detail = it }
             .onFailure { showMessage(friendlyError(it, "手账加载失败。")) }
         runCatching { Api.prefs(character.id) }.onSuccess { prefs = it }
+        launch {
+            runCatching { Api.hearts(character.id) }
+                .onSuccess { list -> heartOpenCount = list.count { it.status == "open" } }
+        }
         loading = false
     }
 
@@ -119,6 +125,11 @@ fun JournalScreen(
                         JournalGridEntry("记忆", "记得与淡忘", onClick = onOpenMemory),
                         JournalGridEntry("解锁", "关系的新事", onClick = onOpenUnlock),
                         JournalGridEntry("世界书", "${character.pronoun}的设定集", onClick = onOpenWorld),
+                        JournalGridEntry(
+                            "心事", "心愿与抱怨",
+                            badgeCount = heartOpenCount,
+                            onClick = onOpenHeart,
+                        ),
                         JournalGridEntry("纪念日", "你们的日子", onClick = onOpenAnniversaries),
                         JournalGridEntry(
                             "小剧场",

@@ -180,6 +180,8 @@ pub fn router(state: AppState) -> Router {
         .route("/characters/:id/messages/clear", post(clear_messages))
         .route("/characters/:id/reset", post(reset_character))
         .route("/data/usage", get(data_usage))
+        .route("/characters/:id/hearts", get(list_hearts))
+        .route("/hearts/:id/resolve", post(resolve_heart))
         .route("/characters/:id/chat", post(chat))
         .route("/characters/:id/chat/stream", post(chat_stream))
         .route("/characters/:id/prefs", get(get_prefs).put(put_prefs))
@@ -1669,7 +1671,7 @@ async fn reset_character(
     let tx = conn.transaction().map_err(db_err)?;
     for table in [
         "messages", "memories", "diaries", "relationship_events",
-        "anniversaries", "life_events", "theater_sessions", "serial_progress",
+        "anniversaries", "life_events", "theater_sessions", "serial_progress", "character_hearts",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE character_id=?1"), [id])
             .map_err(db_err)?;
@@ -1717,6 +1719,126 @@ async fn data_usage(State(state): State<Arc<AppState>>) -> ApiResult {
     let mut items = Vec::new();
     for row in rows { items.push(row.map_err(db_err)?); }
     Ok(ok_json(json!({"items": items})))
+}
+
+// ---------- TA 的心事（0.1.13 界面批，独立可回滚） ----------
+
+const WISH_WORDS: &[&str] = &["想要", "想去", "好想", "希望有一天", "愿望", "想吃", "想看", "想买"];
+const COMPLAINT_WORDS: &[&str] = &[
+    "你都不", "你好久", "为什么不理", "有点委屈", "好委屈", "有点难过",
+    "有点失望", "你是不是忘了", "等了你好久",
+];
+
+/// 从 TA 的话里挑心愿/抱怨句（本地规则，不调模型、不花钱）。
+fn heart_candidates(text: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for sentence in text.split(|c| "。！？!?\n".contains(c)) {
+        let sentence = sentence.trim();
+        if sentence.chars().count() < 4 || sentence.chars().count() > 80 {
+            continue;
+        }
+        if WISH_WORDS.iter().any(|w| sentence.contains(w)) {
+            out.push(("wish", sentence.to_string()));
+        } else if COMPLAINT_WORDS.iter().any(|w| sentence.contains(w)) {
+            out.push(("complaint", sentence.to_string()));
+        }
+    }
+    out
+}
+
+/// 打开心事页时懒提取：扫最近 TA 的日常消息与日记，去重落库，每次最多新加 5 条。
+fn extract_hearts(conn: &Connection, character_id: i64) {
+    let mut texts: Vec<(String, String, String)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT content,created_at FROM messages WHERE character_id=?1 \
+         AND kind='daily' AND role='assistant' ORDER BY id DESC LIMIT 200",
+    ) {
+        if let Ok(rows) = stmt.query_map([character_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for row in rows.flatten() {
+                texts.push((row.0, "聊天里说的".to_string(), row.1));
+            }
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT content,created_at FROM diaries WHERE character_id=?1 ORDER BY id DESC LIMIT 30",
+    ) {
+        if let Ok(rows) = stmt.query_map([character_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for row in rows.flatten() {
+                texts.push((row.0, "日记里写的".to_string(), row.1));
+            }
+        }
+    }
+    let mut added = 0;
+    for (text, source, at) in texts {
+        if added >= 5 { break; }
+        for (kind, content) in heart_candidates(&text) {
+            if added >= 5 { break; }
+            let exists: bool = conn.query_row(
+                "SELECT 1 FROM character_hearts WHERE character_id=?1 AND content=?2",
+                params![character_id, content], |_| Ok(true),
+            ).unwrap_or(false);
+            if !exists {
+                let _ = conn.execute(
+                    "INSERT INTO character_hearts(character_id,kind,content,source,status,created_at) \
+                     VALUES(?1,?2,?3,?4,'open',?5)",
+                    params![character_id, kind, content, source, at],
+                );
+                added += 1;
+            }
+        }
+    }
+}
+
+async fn list_hearts(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    extract_hearts(&conn, id);
+    let mut stmt = conn.prepare(
+        "SELECT id,kind,content,source,status,created_at FROM character_hearts \
+         WHERE character_id=?1 ORDER BY status='open' DESC, id DESC LIMIT 100",
+    ).map_err(db_err)?;
+    let rows = stmt.query_map([id], |r| {
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?,
+            "content": r.get::<_, String>(2)?, "source": r.get::<_, String>(3)?,
+            "status": r.get::<_, String>(4)?, "created_at": r.get::<_, String>(5)?,
+        }))
+    }).map_err(db_err)?;
+    let mut items = Vec::new();
+    for row in rows { items.push(row.map_err(db_err)?); }
+    let open_count = items.iter().filter(|i| i["status"] == "open").count();
+    Ok(ok_json(json!({"items": items, "open_count": open_count})))
+}
+
+async fn resolve_heart(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let action = opt_str(&body, "action").unwrap_or_default();
+    let status = match action.as_str() {
+        "done" => "done",
+        "seen" => "seen",
+        _ => return Err(bad_request("action 只能是 done 或 seen。")),
+    };
+    let conn = state.conn()?;
+    let changed = conn.execute(
+        "UPDATE character_hearts SET status=?1,resolved_at=?2 WHERE id=?3",
+        params![status, now_iso(), id],
+    ).map_err(db_err)?;
+    if changed == 0 {
+        return Err(not_found("这条心事不存在。"));
+    }
+    Ok(ok_json(json!({"ok": true})))
 }
 
 // ---------- 消息与聊天 ----------
@@ -9793,6 +9915,18 @@ fn rollback_written_avatars(written: Vec<WrittenAvatar>) {
 /// 单个角色全数据组装（资料/三维/偏好/记忆/消息/世界书/日记/剧场场次/
 /// 正则/状态字段）。全量备份与单角色导出共用；绝不含任何密钥/设置。
 /// 返回 (角色 JSON, 导出时跳过的坏行/失败计数)，计数进响应完整性标记。
+fn hearts_export(conn: &Connection, id: i64) -> Vec<Value> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT kind,content,source,status,created_at FROM character_hearts WHERE character_id=?1 ORDER BY id ASC",
+    ) else { return Vec::new() };
+    let Ok(rows) = stmt.query_map([id], |r| {
+        Ok(json!({"kind": r.get::<_, String>(0)?, "content": r.get::<_, String>(1)?,
+            "source": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)?,
+            "created_at": r.get::<_, String>(4)?}))
+    }) else { return Vec::new() };
+    rows.flatten().collect()
+}
+
 fn export_character_json(
     conn: &Connection,
     db_path: &std::path::Path,
@@ -10157,6 +10291,7 @@ fn export_character_json(
         "serial_progress": crate::plugins::export_serial_progress(conn, id),
         // 0.1.11 分层与角色扩展来源随全量+单角色备份。
         "character_layers": layers_export,
+        "hearts": hearts_export(conn, id),
         "character_extension": extension_export,
     });
     if let Some(image) = avatar_image {
@@ -11813,6 +11948,23 @@ fn import_backup_value_inner(
                     now_iso()],
             ).map_err(db_err)?;
         }
+        // 0.1.13 心事恢复（旧备份无此项容错）。
+        for row in v_array(ch, "hearts").iter().take(500) {
+            let kind = v_str(row, "kind");
+            let content = truncate_chars(v_str(row, "content").trim(), 200);
+            if content.is_empty() || !["wish", "complaint"].contains(&kind.as_str()) {
+                continue;
+            }
+            let status = v_str(row, "status");
+            tx.execute(
+                "INSERT INTO character_hearts(character_id,kind,content,source,status,created_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![new_id, kind, content,
+                    truncate_chars(&v_str(row, "source"), 40),
+                    if ["open", "done", "seen"].contains(&status.as_str()) { status } else { "open".to_string() },
+                    truncate_chars(&v_str(row, "created_at"), 40)],
+            ).map_err(db_err)?;
+        }
         if let Some(ext) = ch.get("character_extension").filter(|v| v.is_object()) {
             let manifest_json = v_str(ext, "manifest_json");
             if !manifest_json.is_empty() && manifest_json.len() <= 20 * 1024 * 1024 {
@@ -13177,5 +13329,13 @@ mod tests {
         assert_eq!(mem, 1);
         let world: i64 = conn.query_row("SELECT COUNT(*) FROM world_entries WHERE character_id=?1", [cid], |r| r.get(0)).unwrap();
         assert_eq!(world, 1);
+    }
+
+    #[test]
+    fn heart_candidates_pick_wish_and_complaint() {
+        let found = heart_candidates("今天好累。我好想去看海。你都不理我，有点委屈。明天见。");
+        assert!(found.iter().any(|(k, c)| *k == "wish" && c.contains("看海")));
+        assert!(found.iter().any(|(k, _)| *k == "complaint"));
+        assert!(heart_candidates("今天天气不错，我们去散步吧。").is_empty());
     }
 }

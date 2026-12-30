@@ -245,6 +245,7 @@ data class JournalGridEntry(
     val title: String,
     val hint: String,
     val showDot: Boolean = false,
+    val badgeCount: Int = 0,
     val onClick: () -> Unit,
 )
 
@@ -308,7 +309,17 @@ private fun JournalGridCell(entry: JournalGridEntry, modifier: Modifier) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (entry.showDot) {
+        if (entry.badgeCount > 0) {
+            Box(
+                Modifier.align(Alignment.TopEnd)
+                    .clip(CircleShape)
+                    .background(Color(0xFFD95F4B))
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text("${entry.badgeCount}", color = Color.White, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold)
+            }
+        } else if (entry.showDot) {
             Box(
                 Modifier.align(Alignment.TopEnd)
                     .size(8.dp)

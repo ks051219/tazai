@@ -465,6 +465,21 @@ object Api {
         }
     }
 
+    suspend fun hearts(id: Long): List<HeartItem> {
+        val arr = JSONObject(request("GET", "/characters/$id/hearts"))
+            .optJSONArray("items") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            HeartItem(o.optLong("id"), o.optSafeText("kind"), o.optSafeText("content"),
+                o.optSafeText("source"), o.optSafeText("status").ifBlank { "open" },
+                o.optSafeText("created_at"))
+        }
+    }
+
+    suspend fun resolveHeart(heartId: Long, action: String) {
+        request("POST", "/hearts/$heartId/resolve", JSONObject().put("action", action))
+    }
+
     suspend fun journalSeen(id: Long) {
         request("POST", "/characters/$id/journal/seen", JSONObject())
     }

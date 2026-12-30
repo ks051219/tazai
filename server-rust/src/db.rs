@@ -1120,6 +1120,11 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "bound_character_id",
         "ALTER TABLE theater_personas ADD COLUMN bound_character_id INTEGER NOT NULL DEFAULT 0",
     )?;
+    // 0.1.13 界面批：TA 的心事（心愿/抱怨），删 TA 随角色级联。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS character_hearts (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'wish', content TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '');\
+         CREATE INDEX IF NOT EXISTS idx_hearts_char ON character_hearts(character_id, status, id);",
+    ).map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);",
     )

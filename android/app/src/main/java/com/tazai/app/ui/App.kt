@@ -63,6 +63,7 @@ private sealed interface Route {
     data class StatusFields(val character: CharacterItem) : Route
     data class Anniversaries(val character: CharacterItem) : Route
     data class Unlock(val character: CharacterItem) : Route
+    data class Heart(val character: CharacterItem) : Route
     data object Create : Route
     data object Import : Route
     data class Settings(val page: SettingsPage) : Route
@@ -386,6 +387,7 @@ fun TazaiApp() {
                                     navigate(Route.Settings(SettingsPage.Model))
                                 },
                                 showMessage = ::showMessage,
+                                onOpenHeart = { navigate(Route.Heart(r.character)) },
                             )
 
                             is Route.Theater -> TheaterScreen(
@@ -411,6 +413,13 @@ fun TazaiApp() {
                                 },
                                 onOpenTheater = { navigate(Route.Theater(r.character)) },
                                 onOpenUnlock = { navigate(Route.Unlock(r.character)) },
+                                showMessage = ::showMessage,
+                                onOpenHeart = { navigate(Route.Heart(r.character)) },
+                            )
+
+                            is Route.Heart -> HeartScreen(
+                                character = r.character,
+                                onBack = { goBack() },
                                 showMessage = ::showMessage,
                             )
 

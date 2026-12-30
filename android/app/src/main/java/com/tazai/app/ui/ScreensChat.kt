@@ -78,6 +78,7 @@ fun ChatScreen(
     onOpenTheater: () -> Unit,
     onNeedModelSettings: () -> Unit,
     showMessage: (String) -> Unit,
+    onOpenHeart: () -> Unit = {},
 ) {
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var loading by remember { mutableStateOf(true) }
@@ -282,6 +283,7 @@ fun ChatScreen(
             onOpenJournal = { onOpenJournal() },
             onOpenTheater = { onOpenTheater() },
             onClearMessages = { clearDialog = true },
+            onOpenHeart = onOpenHeart,
         )
 
         Box(Modifier.weight(1f)) {
@@ -524,7 +526,13 @@ private fun ChatHeader(
     onOpenJournal: () -> Unit,
     onOpenTheater: () -> Unit,
     onClearMessages: () -> Unit = {},
+    onOpenHeart: () -> Unit = {},
 ) {
+    var heartOpen by remember(character.id) { mutableStateOf(0) }
+    LaunchedEffect(character.id) {
+        runCatching { Api.hearts(character.id) }
+            .onSuccess { list -> heartOpen = list.count { it.status == "open" } }
+    }
     // 顶部（0.0.20 设计稿 B）：名字与状态行居中、取消头像，
     // 左侧只留返回、右侧「···」进手账/剧场。只改布局不改配色。
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -554,7 +562,20 @@ private fun ChatHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(Modifier.align(Alignment.CenterEnd)) {
+        Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
+          Box {
+            Text(
+                "✉", style = MaterialTheme.typography.titleLarge, color = Palette.Muted,
+                modifier = Modifier.clickable { onOpenHeart() }.padding(6.dp),
+            )
+            if (heartOpen > 0) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape)
+                        .background(Color(0xFFD95F4B))
+                )
+            }
+          }
+          Box {
             Text(
                 "···", style = MaterialTheme.typography.titleLarge, color = Palette.Muted,
                 modifier = Modifier.clickable { onMenuOpenChange(true) }.padding(6.dp),
@@ -580,6 +601,7 @@ private fun ChatHeader(
                     },
                 ),
             )
+          }
         }
     }
 }

@@ -2062,3 +2062,10 @@ data class DataUsageItem(
     val characterId: Long, val name: String,
     val messageCount: Long, val bytes: Long,
 )
+
+/** TA 的心事一条（0.1.13）：wish 心愿 / complaint 抱怨。 */
+data class HeartItem(
+    val id: Long, val kind: String, val content: String,
+    val source: String = "", val status: String = "open",
+    val createdAt: String = "",
+)
