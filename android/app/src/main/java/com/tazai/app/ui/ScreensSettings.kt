@@ -1387,6 +1387,8 @@ fun DataScreen(
                 ) { Text(if (importing) "正在导入…" else "选择备份文件") }
             }
             Spacer(Modifier.height(14.dp))
+            DataUsageCard(characters, showMessage)
+            Spacer(Modifier.height(14.dp))
             CharacterTransferCard(characters, showMessage, onImported)
             Spacer(Modifier.height(32.dp))
         }

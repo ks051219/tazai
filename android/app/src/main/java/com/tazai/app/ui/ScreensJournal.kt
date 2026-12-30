@@ -1164,7 +1164,11 @@ avatarPicker()
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
                 ) { Text("保存") }
-                Spacer(Modifier.height(26.dp))
+                ResetCharacterSection(
+                    character = character,
+                    onReset = { onSaved() },
+                    showMessage = showMessage,
+                )
                 Spacer(Modifier.height(18.dp))
                 TextButton(onClick = { confirmDelete = true }) {
                     Text("删除角色", color = Palette.Danger)

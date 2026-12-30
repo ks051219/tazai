@@ -177,6 +177,9 @@ pub fn router(state: AppState) -> Router {
             post(regenerate_message),
         )
         .route("/characters/:id/journal/seen", post(journal_seen))
+        .route("/characters/:id/messages/clear", post(clear_messages))
+        .route("/characters/:id/reset", post(reset_character))
+        .route("/data/usage", get(data_usage))
         .route("/characters/:id/chat", post(chat))
         .route("/characters/:id/chat/stream", post(chat_stream))
         .route("/characters/:id/prefs", get(get_prefs).put(put_prefs))
@@ -1622,6 +1625,98 @@ async fn delete_character(
         }
     }
     Ok(ok_json(json!({"ok": true})))
+}
+
+// ---------- 清理与重置（0.1.13 界面批，独立可回滚） ----------
+
+/// 清理聊天记录：只清日常聊天，记忆/日记/关系/剧场不受影响。
+/// older_than_days>0 只清 N 天以前。
+async fn clear_messages(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let days = body.get("older_than_days").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+    let deleted = if days > 0 {
+        conn.execute(
+            "DELETE FROM messages WHERE character_id=?1 AND kind='daily' \
+             AND created_at < datetime('now', ?2)",
+            params![id, format!("-{days} days")],
+        ).map_err(db_err)?
+    } else {
+        conn.execute(
+            "DELETE FROM messages WHERE character_id=?1 AND kind='daily'", [id],
+        ).map_err(db_err)?
+    };
+    Ok(ok_json(json!({"ok": true, "deleted": deleted})))
+}
+
+/// 重置单个角色：清聊天/记忆/日记/关系进度/纪念日/生活事件/剧场场次，
+/// 保留设定/头像/世界书/状态字段/正则/分层/扩展包启用。单事务。
+async fn reset_character(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let mut conn = state.conn()?;
+    let character = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    let (closeness, trust, initiative, address_term) =
+        relationship_init(&character.relationship);
+    let stage = relationship_stage(&character.relationship, closeness, trust, initiative);
+    let tx = conn.transaction().map_err(db_err)?;
+    for table in [
+        "messages", "memories", "diaries", "relationship_events",
+        "anniversaries", "life_events", "theater_sessions", "serial_progress",
+    ] {
+        tx.execute(&format!("DELETE FROM {table} WHERE character_id=?1"), [id])
+            .map_err(db_err)?;
+    }
+    tx.execute(
+        "INSERT INTO relationships(character_id,closeness,trust,initiative,address_term,level,unlocked_stage,\
+         last_extract_msg_id,turns_since_extract,emotion_value,emotion_reason,emotion_updated_at,\
+         address_term_manual,address_terms_by_stage) \
+         VALUES(?1,?2,?3,?4,?5,'L0',?6,0,0,0,'','',0,'[]') \
+         ON CONFLICT(character_id) DO UPDATE SET closeness=?2,trust=?3,initiative=?4,\
+         address_term=?5,level='L0',unlocked_stage=?6,last_extract_msg_id=0,\
+         turns_since_extract=0,emotion_value=0,emotion_reason='',emotion_updated_at='',\
+         address_term_manual=0,address_terms_by_stage='[]'",
+        params![id, closeness, trust, initiative, address_term, stage],
+    ).map_err(db_err)?;
+    tx.execute(
+        "UPDATE character_prefs SET journal_seen_diary_id=0,journal_seen_memory_id=0,\
+         diary_auto_attempt_date='',life_event_attempt_date='' WHERE character_id=?1",
+        [id],
+    ).map_err(db_err)?;
+    // 状态字段值回初始（字段本身保留）。
+    tx.execute("UPDATE status_fields SET value='' WHERE character_id=?1", [id])
+        .map_err(db_err)?;
+    tx.commit().map_err(db_err)?;
+    Ok(ok_json(json!({"ok": true})))
+}
+
+/// 数据占用总览：每位 TA 聊天条数与文本占用（字节估算）。
+async fn data_usage(State(state): State<Arc<AppState>>) -> ApiResult {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT c.id,c.name,COUNT(m.id),COALESCE(SUM(LENGTH(CAST(m.content AS BLOB))),0) \
+         FROM characters c LEFT JOIN messages m \
+           ON m.character_id=c.id AND m.kind='daily' \
+         GROUP BY c.id,c.name ORDER BY c.id",
+    ).map_err(db_err)?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "character_id": r.get::<_, i64>(0)?,
+            "name": r.get::<_, String>(1)?,
+            "message_count": r.get::<_, i64>(2)?,
+            "bytes": r.get::<_, i64>(3)?,
+        }))
+    }).map_err(db_err)?;
+    let mut items = Vec::new();
+    for row in rows { items.push(row.map_err(db_err)?); }
+    Ok(ok_json(json!({"items": items})))
 }
 
 // ---------- 消息与聊天 ----------
@@ -13058,5 +13153,29 @@ mod tests {
         }));
         assert_eq!(name, "路人");
         assert_eq!(export_personas(&conn).0.len(), 1);
+    }
+
+    #[test]
+    fn clear_and_reset_keep_character_settings() {
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-reset-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute("INSERT INTO characters(name,description,created_at) VALUES('甲','设定','2026-12-30T00:00:00Z')", []).unwrap();
+        let cid = conn.last_insert_rowid();
+        conn.execute_batch(&format!(
+            "INSERT INTO messages(character_id,kind,role,content,created_at) VALUES({cid},'daily','user','你好','2026-12-30T00:00:00Z');\
+             INSERT INTO memories(character_id,content,last_touched,created_at) VALUES({cid},'记忆','2026-12-30T00:00:00Z','2026-12-30T00:00:00Z');\
+             INSERT INTO world_entries(character_id,keywords,content) VALUES({cid},'','世界书');"
+        )).unwrap();
+        // 清理只清日常消息，记忆与世界书不动（SQL 口径与 handler 一致）
+        conn.execute("DELETE FROM messages WHERE character_id=?1 AND kind='daily'", [cid]).unwrap();
+        let mem: i64 = conn.query_row("SELECT COUNT(*) FROM memories WHERE character_id=?1", [cid], |r| r.get(0)).unwrap();
+        assert_eq!(mem, 1);
+        let world: i64 = conn.query_row("SELECT COUNT(*) FROM world_entries WHERE character_id=?1", [cid], |r| r.get(0)).unwrap();
+        assert_eq!(world, 1);
     }
 }

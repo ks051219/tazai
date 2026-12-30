@@ -444,6 +444,27 @@ object Api {
     }
 
     /** 手账已读：点进手账后清更新提示/红点。失败静默由调用方处理。 */
+    /** 清理日常聊天（0.1.13）：days>0 只清 N 天以前，返回删除条数。 */
+    suspend fun clearMessages(id: Long, olderThanDays: Int): Int =
+        JSONObject(request("POST", "/characters/$id/messages/clear",
+            JSONObject().put("older_than_days", olderThanDays)))
+            .optInt("deleted", 0)
+
+    suspend fun resetCharacter(id: Long) {
+        request("POST", "/characters/$id/reset", JSONObject())
+        invalidateTheaterCache()
+    }
+
+    suspend fun dataUsage(): List<DataUsageItem> {
+        val arr = JSONObject(request("GET", "/data/usage")).optJSONArray("items")
+            ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            DataUsageItem(o.optLong("character_id"), o.optSafeText("name"),
+                o.optLong("message_count"), o.optLong("bytes"))
+        }
+    }
+
     suspend fun journalSeen(id: Long) {
         request("POST", "/characters/$id/journal/seen", JSONObject())
     }

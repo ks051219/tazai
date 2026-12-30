@@ -2056,3 +2056,9 @@ fun parseCharacterExtensionPreview(o: JSONObject): CharacterExtensionPreview {
             ?.takeIf { it.isNotEmpty() },
     )
 }
+
+/** 数据占用总览一行（0.1.13 清理入口）。 */
+data class DataUsageItem(
+    val characterId: Long, val name: String,
+    val messageCount: Long, val bytes: Long,
+)

@@ -88,6 +88,7 @@ fun ChatScreen(
     var sending by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
+    var clearDialog by remember { mutableStateOf(false) }
     var emojiOpen by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     // 上一句没发出去时的原文和气泡 id：输入保留、可以一键重试且不重复气泡。
@@ -280,6 +281,7 @@ fun ChatScreen(
             // 菜单 180ms 人为延迟去掉，点完立刻导航。
             onOpenJournal = { onOpenJournal() },
             onOpenTheater = { onOpenTheater() },
+            onClearMessages = { clearDialog = true },
         )
 
         Box(Modifier.weight(1f)) {
@@ -413,6 +415,19 @@ fun ChatScreen(
     }
 
 
+    if (clearDialog) {
+        ClearMessagesDialog(
+            character = character,
+            onDismiss = { clearDialog = false },
+            onCleared = { deleted ->
+                clearDialog = false
+                scope.launch { loadMessages() }
+                showMessage("已清理 $deleted 条聊天记录。")
+            },
+            showMessage = showMessage,
+        )
+    }
+
     // 长按消息菜单（0.0.20）：引用 / 让TA记住这句 / 重新生成 / 删除 / 复制。
     menuTarget?.let { target ->
         val isAssistant = target.role == "assistant"
@@ -508,6 +523,7 @@ private fun ChatHeader(
     onBack: () -> Unit,
     onOpenJournal: () -> Unit,
     onOpenTheater: () -> Unit,
+    onClearMessages: () -> Unit = {},
 ) {
     // 顶部（0.0.20 设计稿 B）：名字与状态行居中、取消头像，
     // 左侧只留返回、右侧「···」进手账/剧场。只改布局不改配色。
@@ -557,6 +573,10 @@ private fun ChatHeader(
                     ThemedMenuItem("🎭", "进入小剧场") {
                         onMenuOpenChange(false)
                         onOpenTheater()
+                    },
+                    ThemedMenuItem("🗑", "清理聊天记录") {
+                        onMenuOpenChange(false)
+                        onClearMessages()
                     },
                 ),
             )
