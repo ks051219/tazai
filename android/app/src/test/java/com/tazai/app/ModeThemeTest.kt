@@ -49,7 +49,7 @@ class ModeThemeTest {
         // toJson 字段名与接口约定一致
         val json = defaultModeSwitches("oneshot").toJson()
         assertEquals(false, json.getBoolean("proactive"))
-        assertTrue(json.has("random_events"))
+        assertTrue(json.has("hearts") && json.has("life_events"))
     }
 
     @Test

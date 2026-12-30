@@ -1855,7 +1855,7 @@ fun parsePluginPreview(o: JSONObject): PluginPreview = PluginPreview(
     tonePackCount = o.pluginCount("tone_packs"),
     memoryTraitCount = o.pluginCount("memory_traits"),
     randomEventCount = pluginContentCount(o, "random_events"),
-    themeCount = maxOf(pluginContentCount(o, "themes"), parseThemesFromPlugin(o).size),
+    themeCount = parseThemesFromPlugin(o).size.takeIf { it > 0 } ?: pluginContentCount(o, "themes"),
     instructions = parsePluginInstructions(o),
     warnings = o.optJSONArray("warnings")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->
@@ -1920,7 +1920,7 @@ fun parseInstalledPlugin(o: JSONObject): InstalledPluginInfo? {
         tonePackCount = o.pluginCount("tone_packs"),
         memoryTraitCount = o.pluginCount("memory_traits"),
         randomEventCount = pluginContentCount(o, "random_events"),
-        themeCount = maxOf(pluginContentCount(o, "themes"), parseThemesFromPlugin(o).size),
+        themeCount = parseThemesFromPlugin(o).size.takeIf { it > 0 } ?: pluginContentCount(o, "themes"),
         themes = parseThemesFromPlugin(o),
         instructions = parsePluginInstructions(o),
         enabledInstructions = o.optJSONArray("enabled_instructions")?.let { arr ->

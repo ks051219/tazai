@@ -60,7 +60,7 @@ data class ModeSwitches(
 fun defaultModeSwitches(mode: String): ModeSwitches = when (normalizeCharacterMode(mode)) {
     "light" -> ModeSwitches(
         proactive = false, memory = true, diary = false,
-        growth = true, randomEvents = true,
+        growth = true, randomEvents = false,
     )
     "oneshot" -> ModeSwitches(
         proactive = false, memory = false, diary = false,
@@ -90,7 +90,7 @@ fun parseModeSwitches(raw: Any?, mode: String): ModeSwitches {
         diary = pick("diary", "diary_enabled", fallback = defaults.diary),
         growth = pick("relationship_growth", "growth", "growth_enabled", "relationship_growth", fallback = defaults.growth),
         randomEvents = pick(
-            "random_events", "random_event", "random_events_enabled",
+            "hearts", "life_events", "random_events", "random_event", "random_events_enabled",
             fallback = defaults.randomEvents,
         ),
     )
