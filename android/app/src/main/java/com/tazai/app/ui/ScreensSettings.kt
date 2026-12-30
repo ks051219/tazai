@@ -139,13 +139,11 @@ fun ChatPrefsScreen(
     var weatherStatus by remember { mutableStateOf<List<com.tazai.app.data.WeatherStatus>>(emptyList()) }
     var checkingWeather by remember { mutableStateOf(false) }
     var theaterChoices by remember { mutableStateOf(true) }
-    var streaming by remember { mutableStateOf(true) }
 
     LaunchedEffect(characters) {
         runCatching { Api.settings() }.onSuccess {
             userName = it.userName; userCity = it.userCity; weatherStatus = it.weatherStatus
             theaterChoices = it.theaterChoicesEnabled
-            streaming = it.streamingEnabled
         }
         characters.forEach { c ->
             runCatching { Api.prefs(c.id) }.onSuccess { prefsMap[c.id] = it }
@@ -241,25 +239,6 @@ fun ChatPrefsScreen(
                         }.onSuccess { theaterChoices = it.theaterChoicesEnabled }
                             .onFailure {
                                 theaterChoices = !on
-                                showMessage(friendlyError(it, "保存失败。"))
-                            }
-                    }
-                }
-            }
-            SectionTitle("回复方式")
-            PaperCard {
-                SwitchRow(
-                    "流式输出",
-                    "开着时回复逐字出现，不用等整段；关掉等整段生成完再显示",
-                    streaming,
-                ) { on ->
-                    streaming = on
-                    scope.launch {
-                        runCatching {
-                            Api.putSettings(JSONObject().put("streaming_enabled", on))
-                        }.onSuccess { streaming = it.streamingEnabled }
-                            .onFailure {
-                                streaming = !on
                                 showMessage(friendlyError(it, "保存失败。"))
                             }
                     }

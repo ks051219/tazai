@@ -253,9 +253,7 @@ fun PluginsScreen(
                         "剧情" -> plugin.sceneCount > 0
                         "生活" -> plugin.worldCount > 0 || plugin.personalityCount > 0 ||
                             plugin.statusTemplateCount > 0 || plugin.lifeEventCount > 0 ||
-                            plugin.routineCount > 0 || plugin.festivalCount > 0 ||
-                            plugin.growthRouteCount > 0 || plugin.tonePackCount > 0 ||
-                            plugin.memoryTraitCount > 0
+                            plugin.routineCount > 0
                         "功能" -> plugin.packCount > 0
                         else -> true
                     }
@@ -441,8 +439,6 @@ private fun PluginCard(
                         plugin.sceneCount, plugin.worldCount, plugin.packCount,
                         plugin.personalityCount, plugin.statusTemplateCount,
                         plugin.lifeEventCount, plugin.routineCount,
-                        plugin.festivalCount, plugin.growthRouteCount,
-                        plugin.tonePackCount, plugin.memoryTraitCount,
                     ) + if (plugin.attachmentCount > 0) {
                         " · 场景图 ${plugin.attachmentCount} 张"
                     } else {
@@ -621,8 +617,6 @@ private fun PluginImportConfirmDialog(
                         preview.sceneCount, preview.worldCount, preview.packCount,
                         preview.personalityCount, preview.statusTemplateCount,
                         preview.lifeEventCount, preview.routineCount,
-                        preview.festivalCount, preview.growthRouteCount,
-                        preview.tonePackCount, preview.memoryTraitCount,
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
