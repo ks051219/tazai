@@ -108,6 +108,7 @@ fun JournalScreen(
                 JournalHead(character, d)
                 if (d != null) JournalGrowthCard(d)
                 JournalDiaryExcerpt(character, onOpenDiary)
+                LifeLineCard(character, showMessage)
                 JournalGrid(
                     listOf(
                         JournalGridEntry(

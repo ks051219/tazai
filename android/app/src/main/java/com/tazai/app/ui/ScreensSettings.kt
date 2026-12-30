@@ -1475,7 +1475,7 @@ private fun backupUnlockErrorText(e: Throwable): String =
 /** 验全量备份形状，返回角色数；形状不对抛中文报错（明文/解密后共用）。 */
 private fun validateFullBackup(parsed: JSONObject): Int {
     if (parsed.optString("app") != "tazai") {
-        throw IllegalArgumentException("这不是《TA在》的备份文件，没法导入。")
+        throw IllegalArgumentException("这不是《朝守暮候》的备份文件，没法导入。")
     }
     if (parsed.optInt("backup_version", -1) != 1) {
         throw IllegalArgumentException("备份版本不支持，请用当前版本重新导出。")
@@ -1590,7 +1590,7 @@ fun DataScreen(
                 .onFailure {
                     // 失败保留已选备份，可以换一种方式或直接重试，不用重选文件。
                     val message =
-                        friendlyError(it, "导入失败，请确认这是《TA在》的备份文件。")
+                        friendlyError(it, "导入失败，请确认这是《朝守暮候》的备份文件。")
                     failureMessage = message
                     showMessage(message + "已选的备份还在，可以再试一次。")
                 }
@@ -1630,7 +1630,7 @@ fun DataScreen(
                         JSONObject(text.trim().trimStart('\uFEFF'))
                     }.getOrElse {
                         throw IllegalArgumentException(
-                            "这个文件读不出来，请确认是《TA在》的备份 JSON。"
+                            "这个文件读不出来，请确认是《朝守暮候》的备份 JSON。"
                         )
                     }
                     // 加密信封先弹口令框（count=-1 标记），解开后再验形状；

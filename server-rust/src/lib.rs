@@ -1,4 +1,4 @@
-//! 《TA在》Rust 后端：axum 本地服务，SQLite 单库。
+//! 《朝守暮候》Rust 后端：axum 本地服务，SQLite 单库。
 //!
 //! - Android：JNI 入口 `Java_com_tazai_app_core_LocalServer_nativeStart`
 //!   在后台线程启动服务，绑定 127.0.0.1:port，数据库为 rootDir/tazai.db。

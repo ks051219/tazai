@@ -1,4 +1,4 @@
-# 《TA在》Rust 后端（server-rust）
+# 《朝守暮候》Rust 后端（server-rust）
 
 axum + tokio + rusqlite(bundled) 本地服务，SQLite 单库 `rootDir/tazai.db`，只绑 `127.0.0.1`。
 

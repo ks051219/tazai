@@ -98,7 +98,7 @@ object AppUpdate {
                 !line.startsWith("- 分支") && !line.startsWith("- 提交") &&
                 !line.startsWith("- 构建号") && !line.startsWith("- 签名") &&
                 !line.startsWith("- 校验") && !line.startsWith("下载 APK") &&
-                !(line.startsWith("《TA在》") && line.contains("versionCode"))
+                !((line.startsWith("《朝守暮候》") || line.startsWith("《TA在》")) && line.contains("versionCode"))
         }
         .joinToString("\n")
         .take(1500)

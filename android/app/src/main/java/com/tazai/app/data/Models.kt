@@ -2106,3 +2106,25 @@ data class HeartItem(
     val source: String = "", val status: String = "open",
     val createdAt: String = "",
 )
+
+/** 一周生活线（0.1.16）：TA 本周在忙的一件事，每天推进一格。 */
+data class WeeklyLineInfo(
+    val title: String, val detail: String, val status: String,
+    val dayIndex: Int, val todayBeat: String,
+)
+
+/** 心愿纪念物（0.1.16）：心愿实现后留在手账的纪念卡。 */
+data class KeepsakeItem(
+    val id: Long, val title: String, val quote: String, val keptDate: String,
+)
+
+/** 共同小事（0.1.16）：TA 的邀请与一起做过的记录。 */
+data class SharedMomentItem(
+    val id: Long, val kind: String, val title: String, val status: String,
+)
+
+data class LifeLineInfo(
+    val weekly: WeeklyLineInfo?,
+    val keepsakes: List<KeepsakeItem>,
+    val sharedMoments: List<SharedMomentItem>,
+)

@@ -489,6 +489,42 @@ object Api {
         request("POST", "/hearts/$heartId/resolve", JSONObject().put("action", action))
     }
 
+    /** 一周生活线 + 纪念物 + 共同小事（0.1.16），容错解析。 */
+    suspend fun lifeLine(id: Long): LifeLineInfo {
+        val root = JSONObject(request("GET", "/characters/$id/life-line"))
+        val w = root.optJSONObject("weekly")
+        val weekly = w?.let {
+            WeeklyLineInfo(
+                it.optSafeText("title"), it.optSafeText("detail"),
+                it.optSafeText("status").ifBlank { "active" },
+                it.optInt("day_index", 0), it.optSafeText("today_beat"),
+            )
+        }
+        val keepsakes = root.optJSONArray("keepsakes")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { o ->
+                    KeepsakeItem(o.optLong("id"), o.optSafeText("title"),
+                        o.optSafeText("quote"), o.optSafeText("kept_date"))
+                }
+            }
+        } ?: emptyList()
+        val moments = root.optJSONArray("shared_moments")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { o ->
+                    SharedMomentItem(o.optLong("id"), o.optSafeText("kind"),
+                        o.optSafeText("title"),
+                        o.optSafeText("status").ifBlank { "invited" })
+                }
+            }
+        } ?: emptyList()
+        return LifeLineInfo(weekly, keepsakes, moments)
+    }
+
+    suspend fun respondSharedMoment(momentId: Long, action: String) {
+        request("POST", "/shared-moments/$momentId/respond",
+            JSONObject().put("action", action))
+    }
+
     suspend fun journalSeen(id: Long) {
         request("POST", "/characters/$id/journal/seen", JSONObject())
     }

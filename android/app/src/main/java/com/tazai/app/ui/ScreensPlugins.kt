@@ -143,7 +143,7 @@ fun PluginsScreen(
                         runCatching { JSONObject(zip.pluginJson.trim().trimStart('\uFEFF')) }
                             .getOrElse {
                                 throw IllegalArgumentException(
-                                    "这个 zip 里的 plugin.json 读不出来，请确认是《TA在》插件包。"
+                                    "这个 zip 里的 plugin.json 读不出来，请确认是《朝守暮候》插件包。"
                                 )
                             }
                     }
@@ -160,7 +160,7 @@ fun PluginsScreen(
                         runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
                             .getOrElse {
                                 throw IllegalArgumentException(
-                                    "这个文件读不出来，请确认是《TA在》插件包 JSON 或 zip。"
+                                    "这个文件读不出来，请确认是《朝守暮候》插件包 JSON 或 zip。"
                                 )
                             }
                     }

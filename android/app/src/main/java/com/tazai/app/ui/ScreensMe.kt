@@ -297,7 +297,7 @@ fun SettingsHubScreen(
             }
             Spacer(Modifier.height(18.dp))
             Text(
-                "TA在 v${AppUpdate.currentVersionName(context)} · 数据保存在本机",
+                "朝守暮候 v${AppUpdate.currentVersionName(context)} · 数据保存在本机",
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,

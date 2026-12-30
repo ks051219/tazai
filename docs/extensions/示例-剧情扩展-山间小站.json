@@ -4,7 +4,7 @@
   "id": "com.example.story.mountain-station",
   "name": "山间小站（剧情扩展示例）",
   "version": "1.0.0",
-  "author": "TA在开发",
+  "author": "朝守暮候开发",
   "description": "剧情扩展示例：两幕连载，演完第一幕解锁第二幕。导入后在小剧场选幕页出现。",
   "contents": {
     "scenes": [

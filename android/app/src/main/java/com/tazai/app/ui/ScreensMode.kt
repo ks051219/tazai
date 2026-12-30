@@ -86,6 +86,12 @@ private fun ModeSwitchList(
     ModeSwitchRow("随机事件", "扩展包的随机事件会找上 TA", switches.randomEvents) {
         onChange(current, switches.copy(randomEvents = it))
     }
+    ModeSwitchRow("一周生活线", "TA 每周有一件在忙的事，每天推进一点", switches.weeklyLine) {
+        onChange(current, switches.copy(weeklyLine = it))
+    }
+    ModeSwitchRow("共同小事", "TA 会邀请你一起散步、听歌、做饭", switches.sharedMoments) {
+        onChange(current, switches.copy(sharedMoments = it))
+    }
 }
 
 @Composable

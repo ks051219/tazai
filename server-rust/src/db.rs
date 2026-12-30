@@ -1155,6 +1155,15 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS character_hearts (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'wish', content TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '');\
          CREATE INDEX IF NOT EXISTS idx_hearts_char ON character_hearts(character_id, status, id);",
     ).map_err(|e| e.to_string())?;
+    // 0.1.16：一周生活线 / 心愿纪念物 / 共同小事，三张新表只加法建，
+    // 删 TA 随角色级联；旧库升级不丢任何已有数据。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS weekly_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, week_key TEXT NOT NULL DEFAULT '', theme TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', beats_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'active', last_mentioned_date TEXT NOT NULL DEFAULT '', mention_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(character_id, week_key));\
+         CREATE TABLE IF NOT EXISTS keepsakes (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, heart_id INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', quote TEXT NOT NULL DEFAULT '', kept_date TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_keepsakes_heart ON keepsakes(character_id, heart_id) WHERE heart_id>0;\
+         CREATE TABLE IF NOT EXISTS shared_moments (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'invited', invited_date TEXT NOT NULL DEFAULT '', done_at TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
+         CREATE INDEX IF NOT EXISTS idx_shared_moments_char ON shared_moments(character_id, status, id);",
+    ).map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);",
     )

@@ -1,4 +1,4 @@
-# 《TA在》云端构建 —— 最终版
+# 《朝守暮候》云端构建 —— 最终版
 # 用户只需把本文件贴到仓库 .github/workflows/android-build.yml 一次，
 # 并在仓库 Settings → Secrets and variables → Actions 添加密钥 DEBUG_KEYSTORE_B64。
 # 之后 main / batch* / plugin 分支推送自动构建，也可在 Actions 页面手动触发。
@@ -42,7 +42,7 @@ env:
 
 jobs:
   build:
-    name: 构建《TA在》APK
+    name: 构建《朝守暮候》APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -375,7 +375,7 @@ jobs:
             ' CHANGELOG.md)
           fi
           cat > release-notes.md <<EOF
-          《TA在》$VERSION_NAME（versionCode $VERSION_CODE）
+          《朝守暮候》$VERSION_NAME（versionCode $VERSION_CODE）
 
           $CHANGELOG_SECTION
 
@@ -392,10 +392,10 @@ jobs:
               echo "::error title=发布失败::向已有 prerelease $TAG 上传 APK 失败，请看上方 gh 输出。"
               exit 1
             fi
-            gh release edit "$TAG" --title "《TA在》$VERSION_NAME · 构建 ${{ github.run_number }}" --notes-file release-notes.md --prerelease
+            gh release edit "$TAG" --title "《朝守暮候》$VERSION_NAME · 构建 ${{ github.run_number }}" --notes-file release-notes.md --prerelease
           else
             if ! gh release create "$TAG" "$APK_PATH" \
-                --title "《TA在》$VERSION_NAME · 构建 ${{ github.run_number }}" \
+                --title "《朝守暮候》$VERSION_NAME · 构建 ${{ github.run_number }}" \
                 --notes-file release-notes.md --prerelease; then
               echo "::error title=发布失败::创建 prerelease $TAG 失败，常见原因是权限或网络，请看上方 gh 输出后重新运行。"
               exit 1
@@ -408,7 +408,7 @@ jobs:
         timeout-minutes: 2
         run: |
           {
-            echo "## 《TA在》构建摘要"
+            echo "## 《朝守暮候》构建摘要"
             echo ""
             echo "- 版本：${{ steps.version.outputs.name }}（versionCode ${{ steps.version.outputs.code }}）"
             echo "- 分支：${{ github.ref_name }}，提交：${{ github.sha }}"

@@ -95,7 +95,7 @@ object BackupCrypto {
         }
         if (password.isEmpty()) throw WrongPasswordException()
         if (envelope.optString("app") != "tazai") {
-            throw IllegalArgumentException("这不是《TA在》的备份文件，没法导入。")
+            throw IllegalArgumentException("这不是《朝守暮候》的备份文件，没法导入。")
         }
         if (envelope.optInt("backup_version", -1) != 1) {
             throw IllegalArgumentException("备份版本不支持，请用当前版本重新导出。")

@@ -37,7 +37,7 @@ fun characterModeLabel(mode: String): String =
 fun characterModeHint(mode: String): String = when (normalizeCharacterMode(mode)) {
     "light" -> "日常陪聊为主：记得重要的事，少主动打扰，不催成长。"
     "oneshot" -> "演完一段故事就好：不写日记、不长期记忆、不主动找你。"
-    else -> "把 TA 带回家慢慢养成：记忆、日记、成长、主动联系都开着。"
+    else -> "守晨昏，候归来：记忆、日记、成长、主动联系都开着。"
 }
 
 /** 模式单项开关（资料页可逐个改，改动不改变预设名）。 */
@@ -47,6 +47,8 @@ data class ModeSwitches(
     val diary: Boolean = true,
     val growth: Boolean = true,
     val randomEvents: Boolean = true,
+    val weeklyLine: Boolean = true,
+    val sharedMoments: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("proactive", proactive)
@@ -55,16 +57,20 @@ data class ModeSwitches(
         .put("relationship_growth", growth)
         .put("hearts", randomEvents)
         .put("life_events", randomEvents)
+        .put("weekly_line", weeklyLine)
+        .put("shared_moments", sharedMoments)
 }
 
 fun defaultModeSwitches(mode: String): ModeSwitches = when (normalizeCharacterMode(mode)) {
     "light" -> ModeSwitches(
         proactive = false, memory = true, diary = false,
         growth = true, randomEvents = false,
+        weeklyLine = false, sharedMoments = false,
     )
     "oneshot" -> ModeSwitches(
         proactive = false, memory = false, diary = false,
         growth = false, randomEvents = false,
+        weeklyLine = false, sharedMoments = false,
     )
     else -> ModeSwitches()
 }
@@ -93,6 +99,8 @@ fun parseModeSwitches(raw: Any?, mode: String): ModeSwitches {
             "hearts", "life_events", "random_events", "random_event", "random_events_enabled",
             fallback = defaults.randomEvents,
         ),
+        weeklyLine = pick("weekly_line", fallback = defaults.weeklyLine),
+        sharedMoments = pick("shared_moments", fallback = defaults.sharedMoments),
     )
 }
 

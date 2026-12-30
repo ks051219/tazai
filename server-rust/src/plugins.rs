@@ -55,7 +55,9 @@ use serde_json::{json, Value};
 use crate::db::now_iso;
 use crate::domain::{classify_content_level, truncate_chars, Level};
 
-pub const PLUGIN_FORMAT: &str = "tazai-plugin";
+/// 0.1.16 改名：导出写新标识，导入新旧都认（旧包兼容）。
+pub const PLUGIN_FORMAT: &str = "chaoshou-plugin";
+pub const PLUGIN_FORMAT_LEGACY: &str = "tazai-plugin";
 pub const PLUGIN_FORMAT_VERSION: i64 = 1;
 
 /// 通用内容分级（中性化）：主应用只认 level 分寸（L0 日常 / L1 暧昧 /
@@ -436,8 +438,8 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
     if !raw.is_object() {
         return Err("插件包必须是 JSON 对象。".to_string());
     }
-    if s(raw, "format") != PLUGIN_FORMAT {
-        return Err("这不是《TA在》插件包（缺少 format: \"tazai-plugin\" 标记）。".to_string());
+    if ![PLUGIN_FORMAT, PLUGIN_FORMAT_LEGACY].contains(&s(raw, "format").as_str()) {
+        return Err("这不是《朝守暮候》扩展包（缺少 format 标记）。".to_string());
     }
     let format_version = raw
         .get("format_version")

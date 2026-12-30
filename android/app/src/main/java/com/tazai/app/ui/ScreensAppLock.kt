@@ -76,7 +76,7 @@ private fun promptFingerprint(
     )
     prompt.authenticate(
         BiometricPrompt.PromptInfo.Builder()
-            .setTitle("解锁《TA在》")
+            .setTitle("解锁《朝守暮候》")
             .setSubtitle("用指纹确认是你")
             .setNegativeButtonText("用密码")
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
@@ -121,7 +121,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(140.dp))
-        Text("TA在", style = MaterialTheme.typography.headlineMedium)
+        Text("朝守暮候", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(12.dp))
         Text(
             when {
@@ -210,7 +210,7 @@ fun AppLockSettingsScreen(
             ScreenHeader("应用锁", "打开应用先确认是你，密码只存摘要不存明文", onBack)
             PaperCard {
                 Text(
-                    if (hasPin) "已开启：每次打开《TA在》都要先解锁。" else "还没开启。设一个 4–6 位数字密码，打开应用时先确认是你。",
+                    if (hasPin) "已开启：每次打开《朝守暮候》都要先解锁。" else "还没开启。设一个 4–6 位数字密码，打开应用时先确认是你。",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 if (hasPin) {
@@ -311,7 +311,7 @@ fun AppLockSettingsScreen(
     if (confirmClose) {
         ConfirmDialog(
             title = "关闭应用锁？",
-            text = "之后打开《TA在》就直接进主界面，不再确认身份。",
+            text = "之后打开《朝守暮候》就直接进主界面，不再确认身份。",
             confirmLabel = "关闭",
             danger = true,
             onDismiss = { confirmClose = false },

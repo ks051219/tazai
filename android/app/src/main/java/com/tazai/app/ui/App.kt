@@ -101,6 +101,12 @@ fun TazaiApp() {
         true
     }
     var proactiveChecked by remember { mutableStateOf(false) }
+    // 0.1.16 首次引导：存量用户（已有角色或已配模型）直接标记完成不打扰；
+    // 全新安装走四步引导，跳过模型后进聊天弹补配提醒。
+    var showOnboarding by remember { mutableStateOf(false) }
+    var onboardingChecked by remember { mutableStateOf(false) }
+    var modelReady by remember { mutableStateOf<Boolean?>(null) }
+    var modelPromptDismissedFor by remember { mutableStateOf<Long?>(null) }
 
     fun showMessage(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
@@ -173,6 +179,29 @@ fun TazaiApp() {
     }
 
     LaunchedEffect(Unit) { startLocalServer() }
+
+    // 首次引导判定：服务就绪、角色加载完后查一次。
+    LaunchedEffect(serverReady, loadingCharacters) {
+        if (!serverReady || loadingCharacters || onboardingChecked) return@LaunchedEffect
+        onboardingChecked = true
+        val prefs = context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+        val profiles = runCatching { Api.modelProfiles() }.getOrDefault(emptyList())
+        modelReady = profiles.any { it.apiKeySet }
+        if (prefs.getBoolean("onboarding_done", false)) return@LaunchedEffect
+        if (characters.isNotEmpty() || modelReady == true) {
+            prefs.edit().putBoolean("onboarding_done", true).apply()
+        } else {
+            showOnboarding = true
+        }
+    }
+
+    // 回到对话/列表时刷新模型就绪状态（补配完回来提醒自动消失）。
+    LaunchedEffect(route) {
+        if (serverReady && (route == Route.Tabs || route is Route.Chat)) {
+            runCatching { Api.modelProfiles() }
+                .onSuccess { modelReady = it.any { p -> p.apiKeySet } }
+        }
+    }
 
     // 0.1.15 主题包：服务就绪后拉已装扩展包主题并生效（节日/绑定/全局）。
     LaunchedEffect(serverReady) {
@@ -293,6 +322,56 @@ fun TazaiApp() {
             }
             return@FilePickerHost
         }
+        if (showOnboarding) {
+            fun finishOnboarding() {
+                context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+                    .edit().putBoolean("onboarding_done", true).apply()
+                showOnboarding = false
+            }
+            TimeBackdrop {
+                OnboardingScreen(
+                    onFinish = { ready ->
+                        modelReady = ready
+                        finishOnboarding()
+                    },
+                    onCreate = { finishOnboarding(); navigate(Route.Create) },
+                    onImportCard = { finishOnboarding(); navigate(Route.Import) },
+                    onImportPackage = {
+                        finishOnboarding()
+                        navigate(Route.Settings(SettingsPage.Plugins))
+                    },
+                    showMessage = ::showMessage,
+                )
+            }
+            return@FilePickerHost
+        }
+        // 跳过模型补配提醒：进聊天且没配模型时弹一次（设计稿演示弹窗）。
+        val chatRoute = route as? Route.Chat
+        if (chatRoute != null && modelReady == false &&
+            modelPromptDismissedFor != chatRoute.character.id
+        ) {
+            ThemedDialog(
+                title = "还差一步：添加大模型",
+                onDismiss = { modelPromptDismissedFor = chatRoute.character.id },
+                content = {
+                    Text(
+                        "TA 的回复需要大模型才能生成。花一分钟补上，就能开始聊了。" +
+                            "填好的密钥只保存在这台手机上。",
+                    )
+                },
+                buttons = {
+                    DialogButtons(
+                        confirmLabel = "去添加",
+                        dismissLabel = "先看看",
+                        onDismiss = { modelPromptDismissedFor = chatRoute.character.id },
+                        onConfirm = {
+                            modelPromptDismissedFor = chatRoute.character.id
+                            navigate(Route.Settings(SettingsPage.Model))
+                        },
+                    )
+                },
+            )
+        }
         // 启动检查更新：解锁且本地服务起来后查一轮，有新版才弹窗，失败静默。
         StartupUpdateCheck(
             enabled = serverReady && context.getSharedPreferences(
@@ -384,7 +463,15 @@ fun TazaiApp() {
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Spacer(Modifier.height(140.dp))
-                            Text("TA在", style = MaterialTheme.typography.headlineMedium)
+                            ChaoshouLogo(72.dp)
+                            Spacer(Modifier.height(16.dp))
+                            Text("朝守暮候", style = MaterialTheme.typography.headlineMedium)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "守晨昏，候归来",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Palette.Muted,
+                            )
                             Spacer(Modifier.height(16.dp))
                             LoadingRow("正在打开…")
                         }

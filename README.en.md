@@ -1,10 +1,10 @@
-# TA在 (TA Zai)
+# Chaoshou Muhou (朝守暮候)
 
 [中文](README.md) | **English** | [日本語](README.ja.md)
 
 A single-user, multi-character AI companionship app for Android. It is not another SillyTavern: character cards and lorebooks are just the doorway to bring characters in. The core is **long-term, raising-style companionship** — a character's personality, forms of address, and relationship with you evolve as you spend time together; they reach out to you proactively, remember what matters, and let small things fade.
 
-Current version: 0.1.9 (early development; features and UI are still changing quickly).
+Current version: 0.1.16 (early development; features and UI are still changing quickly).
 
 New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 

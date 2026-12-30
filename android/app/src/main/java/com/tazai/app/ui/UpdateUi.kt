@@ -120,7 +120,7 @@ fun UpdateDialog(info: UpdateInfo, onDismiss: () -> Unit) {
                 if (needPermission) {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "还差一步：系统需要你允许《TA在》安装应用。点下面按钮去开启，回来再点「下载并安装」。",
+                        "还差一步：系统需要你允许《朝守暮候》安装应用。点下面按钮去开启，回来再点「下载并安装」。",
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                 }

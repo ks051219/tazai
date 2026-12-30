@@ -2,7 +2,7 @@
 name = "tazai-server"
 version = "0.1.2"
 edition = "2021"
-description = "《TA在》本地后端：axum + SQLite，JNI 内嵌于 Android 单 APK"
+description = "《朝守暮候》本地后端：axum + SQLite，JNI 内嵌于 Android 单 APK"
 
 [lib]
 name = "tazai_server"

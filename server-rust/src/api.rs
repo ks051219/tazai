@@ -182,6 +182,8 @@ pub fn router(state: AppState) -> Router {
         .route("/data/usage", get(data_usage))
         .route("/characters/:id/hearts", get(list_hearts))
         .route("/hearts/:id/resolve", post(resolve_heart))
+        .route("/characters/:id/life-line", get(life_line))
+        .route("/shared-moments/:id/respond", post(respond_shared_moment))
         .route("/characters/:id/chat", post(chat))
         .route("/characters/:id/chat/stream", post(chat_stream))
         .route("/characters/:id/prefs", get(get_prefs).put(put_prefs))
@@ -391,11 +393,14 @@ struct ModeSwitches {
     relationship_growth: bool,
     hearts: bool,
     life_events: bool,
+    weekly_line: bool,
+    shared_moments: bool,
 }
 
-const MODE_SWITCH_KEYS: [&str; 6] = [
+const MODE_SWITCH_KEYS: [&str; 8] = [
     "proactive", "diary", "memory_extract",
     "relationship_growth", "hearts", "life_events",
+    "weekly_line", "shared_moments",
 ];
 
 impl ModeSwitches {
@@ -407,6 +412,8 @@ impl ModeSwitches {
             "relationship_growth": self.relationship_growth,
             "hearts": self.hearts,
             "life_events": self.life_events,
+            "weekly_line": self.weekly_line,
+            "shared_moments": self.shared_moments,
         })
     }
     fn set(&mut self, key: &str, value: bool) {
@@ -417,6 +424,8 @@ impl ModeSwitches {
             "relationship_growth" => self.relationship_growth = value,
             "hearts" => self.hearts = value,
             "life_events" => self.life_events = value,
+            "weekly_line" => self.weekly_line = value,
+            "shared_moments" => self.shared_moments = value,
             _ => {}
         }
     }
@@ -436,14 +445,17 @@ fn mode_preset_switches(mode: &str) -> ModeSwitches {
         "light" => ModeSwitches {
             proactive: false, diary: false, memory_extract: true,
             relationship_growth: true, hearts: false, life_events: false,
+            weekly_line: false, shared_moments: false,
         },
         "oneshot" => ModeSwitches {
             proactive: false, diary: false, memory_extract: false,
             relationship_growth: false, hearts: false, life_events: false,
+            weekly_line: false, shared_moments: false,
         },
         _ => ModeSwitches {
             proactive: true, diary: true, memory_extract: true,
             relationship_growth: true, hearts: true, life_events: true,
+            weekly_line: true, shared_moments: true,
         },
     }
 }
@@ -1882,6 +1894,7 @@ async fn reset_character(
     for table in [
         "messages", "memories", "diaries", "relationship_events",
         "anniversaries", "life_events", "theater_sessions", "serial_progress", "character_hearts",
+        "weekly_lines", "keepsakes", "shared_moments",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE character_id=?1"), [id])
             .map_err(db_err)?;
@@ -2049,7 +2062,458 @@ async fn resolve_heart(
     if changed == 0 {
         return Err(not_found("这条心事不存在。"));
     }
+    // 0.1.16 心愿实现留纪念物进手账（抱怨不留）。
+    if status == "done" {
+        create_keepsake_for_heart(&conn, id);
+    }
     Ok(ok_json(json!({"ok": true})))
+}
+
+// ---------- 一周生活线 / 心愿纪念物 / 共同小事（0.1.16） ----------
+// 本地确定性生成，不调模型、不花钱：主题从身份/爱好/心愿长出，
+// 相似主题两周冷却，约五分之一是安静周；每天推进一格，
+// 主动/日记注入后标记已提，防重复念叨。关开关只停生成/注入不删数据。
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// (本周一日期键, 今天是周内第几天 0=周一)
+fn week_key_and_day(local_time: Option<&str>) -> (String, usize) {
+    let (y, m, d) = resolve_local_date(local_time);
+    let days = days_from_civil(y, m, d);
+    let dow = ((days + 3).rem_euclid(7)) as usize;
+    let (wy, wm, wd) = civil_from_days(days - dow as i64);
+    (format!("{wy:04}-{wm:02}-{wd:02}"), dow)
+}
+
+fn life_hash(seed: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in seed.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+struct WeeklyTheme {
+    key: &'static str,
+    keywords: &'static [&'static str],
+    title: &'static str,
+    beats: [&'static str; 7],
+}
+
+const WEEKLY_THEMES: &[WeeklyTheme] = &[
+    WeeklyTheme { key: "cooking", keywords: &["做饭", "厨", "美食", "吃", "烘焙", "菜"],
+        title: "这周想把一道菜练熟",
+        beats: ["翻了翻收藏的菜谱，挑了一道一直想试的", "去买了缺的调料，顺手带了点新鲜的菜",
+            "第一次试做，火候差了一点，味道倒还行", "调整了配比，这次顺手多了",
+            "做成了自己满意的版本，心里有点小得意", "想着哪天做给重要的人尝尝",
+            "把这道菜记进了自己的小本子，算这周的小成就"] },
+    WeeklyTheme { key: "music", keywords: &["音乐", "歌", "琴", "唱", "吉他", "钢琴"],
+        title: "这周在练一首喜欢的歌",
+        beats: ["把那首歌循环了几遍，决定这周练下来", "跟着谱子慢慢顺，手指还有点生",
+            "卡在副歌那一段，练得有点烦躁", "突然顺过去了，自己都愣了一下",
+            "录了一小段听，居然还不错", "边做别的事边哼，心情很好",
+            "整首能完整弹/唱下来了，留作这周的纪念"] },
+    WeeklyTheme { key: "reading", keywords: &["书", "读", "写", "诗", "小说", "文学"],
+        title: "这周在慢慢读一本书",
+        beats: ["翻开了搁置很久的那本书", "读到一段很喜欢的话，折了页角",
+            "进度慢下来，但不急，慢慢看", "书里有句话一直在脑子里转",
+            "读过半了，开始舍不得读完", "想把喜欢的段落分享给重要的人",
+            "合上书，这周的阅读时光很安静很满足"] },
+    WeeklyTheme { key: "garden", keywords: &["花", "植物", "园", "猫", "狗", "宠物"],
+        title: "这周在照顾家里的小生命",
+        beats: ["给阳台的花换了位置，晒晒太阳", "发现冒了新芽，盯着看了好一会儿",
+            "浇水施肥，顺便擦了擦叶子", "有一株蔫蔫的，有点担心",
+            "缓过来了，新叶舒展开", "拍了张照片留着，绿意很治愈",
+            "一周下来都好好的，心里踏实"] },
+    WeeklyTheme { key: "craft", keywords: &["手工", "画", "摄影", "拍", "手账", "编织"],
+        title: "这周在做一件小手工",
+        beats: ["把材料摊开，决定这周做完它", "起了个头，形状慢慢出来了",
+            "做错了一处，拆了重来有点心疼", "越做越顺，手感回来了",
+            "主体完成了，剩收尾的细节", "摆在桌上看了又看，挺满意",
+            "收尾完成，这件小东西有了自己的位置"] },
+    WeeklyTheme { key: "exercise", keywords: &["跑", "运动", "瑜伽", "散步", "健身", "游泳"],
+        title: "这周想把作息动起来",
+        beats: ["决定这周每天活动一会儿，先从散步开始", "出门走了一圈，风很舒服",
+            "有点想偷懒，还是换了鞋出门", "身体轻快了些，睡得也沉",
+            "走了一条没走过的路，发现一家小店", "状态不错，想把这个习惯留下来",
+            "一周坚持下来了，给自己记一功"] },
+    WeeklyTheme { key: "work", keywords: &["工作", "项目", "考试", "学习", "考研", "论文", "代码"],
+        title: "这周有一件正事要推进",
+        beats: ["把这周要做的事列了个清单", "开了头，比想象中顺利一点",
+            "卡在一个难点上，查了不少资料", "换了个思路，慢慢通了",
+            "进度过半，心里有底了", "收尾阶段，逐项核对",
+            "这周的正事告一段落，松了口气"] },
+    WeeklyTheme { key: "home", keywords: &["家", "房间", "整理", "收纳", "装修"],
+        title: "这周在慢慢收拾自己的小窝",
+        beats: ["看着有点乱的角落，决定这周整理它", "先清掉积攒的杂物，腾出空间",
+            "翻到一件旧东西，想起些往事", "重新布置了小角落，顺眼多了",
+            "添了一件小物件，房间有了新气息", "坐在收拾好的角落发了会儿呆",
+            "小窝变舒服了，这周没白忙"] },
+];
+
+/// 选本周主题：爱好关键词加权 + 心愿优先，近两周主题冷却排除，
+/// 同分用确定性散列轮换（同角色同周稳定，不同周换）。
+fn pick_weekly_theme(
+    profile_text: &str,
+    open_wish: Option<&str>,
+    recent_themes: &[String],
+    seed: &str,
+) -> Option<&'static WeeklyTheme> {
+    let mut scored: Vec<(i64, u64, &'static WeeklyTheme)> = WEEKLY_THEMES.iter()
+        .filter(|t| !recent_themes.iter().any(|r| r == t.key))
+        .map(|t| {
+            let mut score = t.keywords.iter().filter(|k| profile_text.contains(*k)).count() as i64 * 10;
+            if let Some(wish) = open_wish {
+                if t.keywords.iter().any(|k| wish.contains(k)) { score += 25; }
+            }
+            (score, life_hash(&format!("{seed}:{}", t.key)), t)
+        }).collect();
+    if scored.is_empty() {
+        // 冷却把候选排空时退回全集（宁可重复也不空转）。
+        scored = WEEKLY_THEMES.iter()
+            .map(|t| (0, life_hash(&format!("{seed}:{}", t.key)), t)).collect();
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    scored.first().map(|(_, _, t)| *t)
+}
+
+#[derive(Clone)]
+struct WeeklyLine {
+    id: i64,
+    week_key: String,
+    theme: String,
+    title: String,
+    detail: String,
+    beats: Vec<String>,
+    status: String,
+    last_mentioned_date: String,
+    mention_count: i64,
+}
+
+fn load_weekly_line(conn: &Connection, character_id: i64, week_key: &str) -> Option<WeeklyLine> {
+    conn.query_row(
+        "SELECT id,week_key,theme,title,detail,beats_json,status,last_mentioned_date,mention_count \
+         FROM weekly_lines WHERE character_id=?1 AND week_key=?2",
+        params![character_id, week_key],
+        |r| {
+            let beats_json: String = r.get(5)?;
+            Ok(WeeklyLine {
+                id: r.get(0)?, week_key: r.get(1)?, theme: r.get(2)?,
+                title: r.get(3)?, detail: r.get(4)?,
+                beats: serde_json::from_str(&beats_json).unwrap_or_default(),
+                status: r.get(6)?, last_mentioned_date: r.get(7)?, mention_count: r.get(8)?,
+            })
+        },
+    ).ok()
+}
+
+/// 确保本周生活线存在（开关关时不生成）。安静周约五分之一，
+/// 有未实现心愿时不安排安静周，先把心愿往前推。
+fn ensure_weekly_line(conn: &Connection, c: &CharacterRow, local_time: Option<&str>)
+    -> Option<WeeklyLine>
+{
+    if !c.switches.weekly_line { return None; }
+    let (week_key, _) = week_key_and_day(local_time);
+    if let Some(line) = load_weekly_line(conn, c.id, &week_key) {
+        return Some(line);
+    }
+    let open_wish: Option<String> = conn.query_row(
+        "SELECT content FROM character_hearts WHERE character_id=?1 AND kind='wish' \
+         AND status='open' ORDER BY id DESC LIMIT 1",
+        [c.id], |r| r.get(0)).ok();
+    let recent: Vec<String> = conn.prepare(
+        "SELECT theme FROM weekly_lines WHERE character_id=?1 AND week_key<?2 \
+         ORDER BY week_key DESC LIMIT 2")
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map(params![c.id, week_key], |r| r.get::<_, String>(0))?;
+            Ok(rows.flatten().collect())
+        }).unwrap_or_default();
+    let seed = format!("{}:{}", c.id, week_key);
+    let quiet = open_wish.is_none() && life_hash(&seed) % 5 == 4;
+    let (theme, title, detail, beats, status) = if quiet {
+        ("quiet".to_string(), "安静的一周".to_string(),
+         "这周没有什么要赶的事，慢慢过日子。".to_string(),
+         vec!["日子过得平平静静的".to_string(); 7], "quiet".to_string())
+    } else {
+        let profile = format!("{} {} {}", c.summary, c.description, c.relationship);
+        let t = pick_weekly_theme(&profile, open_wish.as_deref(), &recent, &seed)?;
+        let detail = match &open_wish {
+            Some(wish) if t.keywords.iter().any(|k| wish.contains(k)) =>
+                format!("和心里那个愿望有关：「{}」，这周往前推一小步。", truncate_chars(wish, 40)),
+            _ => "是 TA 这周给自己找的一件具体小事，每天推进一点。".to_string(),
+        };
+        (t.key.to_string(), t.title.to_string(), detail,
+         t.beats.iter().map(|b| b.to_string()).collect(), "active".to_string())
+    };
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO weekly_lines(character_id,week_key,theme,title,detail,beats_json,\
+         status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+        params![c.id, week_key, theme, title, detail,
+            serde_json::to_string(&beats).unwrap_or_else(|_| "[]".into()),
+            status, now_iso()],
+    );
+    load_weekly_line(conn, c.id, &week_key)
+}
+
+fn mark_weekly_mentioned(conn: &Connection, line_id: i64, date: &str) {
+    let _ = conn.execute(
+        "UPDATE weekly_lines SET last_mentioned_date=?1, mention_count=mention_count+1, \
+         updated_at=?2 WHERE id=?3",
+        params![date, now_iso(), line_id]);
+}
+
+/// 生活线注入文本 + 待标记 id（主动/日记成功后标记，聊天不标记靠措辞防重复）。
+fn weekly_context(conn: &Connection, c: &CharacterRow, local_time: Option<&str>, purpose: &str)
+    -> (String, Option<i64>)
+{
+    let Some(line) = ensure_weekly_line(conn, c, local_time) else {
+        return (String::new(), None);
+    };
+    let (_, dow) = week_key_and_day(local_time);
+    let today = today_key(local_time);
+    if line.status == "quiet" {
+        return (format!(
+            "【这周的生活】这周你过得安静，没有什么要赶的事。聊起来可以淡淡带一句这种松弛感，不要硬找话题、不要汇报行程。\n"),
+            None);
+    }
+    let beat = line.beats.get(dow).cloned().unwrap_or_default();
+    let mentioned_today = line.last_mentioned_date == today;
+    match purpose {
+        "proactive" => {
+            if mentioned_today { return (String::new(), None); }
+            (format!("【你这周在忙的事】{}。今天的进展：{}。这次主动找对方，可以自然分享这件正在推进的小事（一句带过，别像汇报进度）。\n",
+                line.title, beat), Some(line.id))
+        }
+        "diary" => (format!("【你这周在忙的事】{}。今天的进展：{}。写日记时可以自然带上这条生活线的推进，和聊天里提过的保持一致。\n",
+            line.title, beat), Some(line.id)),
+        _ => {
+            let guard = if mentioned_today {
+                "今天已经提过这件事了，对方不主动聊起就不要再重复讲。"
+            } else {
+                "聊到相关话题时自然带出一句就够，不要每句都提、不要像汇报进度。"
+            };
+            (format!("【你这周在忙的事】{}（第 {}/7 天）。今天的进展：{}。{}\n",
+                line.title, dow + 1, beat, guard), None)
+        }
+    }
+}
+
+/// 心愿实现 → 纪念物（幂等：同一心愿只留一件）。
+fn create_keepsake_for_heart(conn: &Connection, heart_id: i64) {
+    let row: Option<(i64, String, String)> = conn.query_row(
+        "SELECT character_id,kind,content FROM character_hearts WHERE id=?1",
+        [heart_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
+    let Some((character_id, kind, content)) = row else { return };
+    if kind != "wish" || content.trim().is_empty() { return; }
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO keepsakes(character_id,heart_id,title,quote,kept_date,created_at) \
+         VALUES(?1,?2,?3,?4,?5,?6)",
+        params![character_id, heart_id, truncate_chars(content.trim(), 30),
+            truncate_chars(content.trim(), 120), today_key(None), now_iso()]);
+}
+
+/// 存量已实现心愿补纪念物（打开生活线时懒补，幂等）。
+fn backfill_keepsakes(conn: &Connection, character_id: i64) {
+    let ids: Vec<i64> = conn.prepare(
+        "SELECT h.id FROM character_hearts h WHERE h.character_id=?1 AND h.kind='wish' \
+         AND h.status='done' AND NOT EXISTS (SELECT 1 FROM keepsakes k \
+         WHERE k.character_id=h.character_id AND k.heart_id=h.id) LIMIT 50")
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([character_id], |r| r.get::<_, i64>(0))?;
+            Ok(rows.flatten().collect())
+        }).unwrap_or_default();
+    for id in ids { create_keepsake_for_heart(conn, id); }
+}
+
+/// 纪念物回调注入：约三天一次自然想起一件，不天天念。
+fn keepsake_context(conn: &Connection, c: &CharacterRow, local_time: Option<&str>) -> String {
+    let today = today_key(local_time);
+    if life_hash(&format!("keepsake:{}:{}", c.id, today)) % 3 != 0 {
+        return String::new();
+    }
+    let rows: Vec<(String, String)> = conn.prepare(
+        "SELECT title,kept_date FROM keepsakes WHERE character_id=?1 ORDER BY id DESC LIMIT 20")
+        .and_then(|mut stmt| {
+            let mapped = stmt.query_map([c.id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)) })?;
+            Ok(mapped.flatten().collect())
+        }).unwrap_or_default();
+    if rows.is_empty() { return String::new(); }
+    let idx = (life_hash(&format!("pick:{}:{}", c.id, today)) as usize) % rows.len();
+    let (title, kept_date) = &rows[idx];
+    format!("【一件留着的纪念】「{title}」的心愿在 {kept_date} 实现了，纪念卡留在手账里。聊到相关话题时可以自然想起这件事，带着一点珍惜，不要刻意煽情。\n")
+}
+
+const SHARED_KINDS: &[(&str, &str)] = &[
+    ("walk", "一起散步"),
+    ("music", "一起听一首歌"),
+    ("cook", "一起做一顿饭"),
+    ("movie", "一起看一部电影"),
+    ("tea", "一起喝杯茶慢慢聊"),
+    ("stars", "一起看一会儿夜空"),
+    ("read", "一起读几页书"),
+    ("photo", "一起翻翻旧照片"),
+];
+
+/// 共同小事邀请：无未处理邀请、距上次邀请满 4 天、关系到熟悉阶段才发。
+fn ensure_shared_invite(conn: &Connection, c: &CharacterRow, local_time: Option<&str>) {
+    if !c.switches.shared_moments || effective_stage(c) < 1 { return; }
+    let open: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM shared_moments WHERE character_id=?1 AND status='invited'",
+        [c.id], |r| r.get(0)).unwrap_or(0);
+    if open > 0 { return; }
+    let (last_date, last_kind): (String, String) = conn.query_row(
+        "SELECT invited_date,kind FROM shared_moments WHERE character_id=?1 \
+         ORDER BY id DESC LIMIT 1", [c.id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap_or_default();
+    let today = today_key(local_time);
+    if !last_date.is_empty() {
+        let parse = |s: &str| {
+            let mut it = s.split('-');
+            match (it.next(), it.next(), it.next()) {
+                (Some(y), Some(m), Some(d)) => Some(days_from_civil(
+                    y.parse().unwrap_or(0), m.parse().unwrap_or(1), d.parse().unwrap_or(1))),
+                _ => None,
+            }
+        };
+        if let (Some(a), Some(b)) = (parse(&today), parse(&last_date)) {
+            if a - b < 4 { return; }
+        }
+    }
+    let candidates: Vec<(&str, &str)> = SHARED_KINDS.iter()
+        .filter(|(k, _)| *k != last_kind).cloned().collect();
+    let idx = (life_hash(&format!("shared:{}:{}", c.id, today)) as usize) % candidates.len();
+    let (kind, title) = candidates[idx];
+    let _ = conn.execute(
+        "INSERT INTO shared_moments(character_id,kind,title,status,invited_date,created_at) \
+         VALUES(?1,?2,?3,'invited',?4,?5)",
+        params![c.id, kind, title, today, now_iso()]);
+}
+
+/// 共同小事注入：未处理邀请可自然提一句；今天刚一起做过可回味。
+fn shared_context(conn: &Connection, c: &CharacterRow, local_time: Option<&str>) -> String {
+    if !c.switches.shared_moments { return String::new(); }
+    ensure_shared_invite(conn, c, local_time);
+    let today = today_key(local_time);
+    let done_today: Option<String> = conn.query_row(
+        "SELECT title FROM shared_moments WHERE character_id=?1 AND status='done' \
+         AND substr(done_at,1,10)=?2 ORDER BY id DESC LIMIT 1",
+        params![c.id, today], |r| r.get(0)).ok();
+    if let Some(title) = done_today {
+        return format!("【今天一起做的小事】你们今天{title}了，这是共同经历。聊起来可以自然回味一句，不要反复念叨。\n");
+    }
+    let invite: Option<String> = conn.query_row(
+        "SELECT title FROM shared_moments WHERE character_id=?1 AND status='invited' \
+         ORDER BY id DESC LIMIT 1", [c.id], |r| r.get(0)).ok();
+    match invite {
+        Some(title) => format!("【一个小邀请】你心里想{title}，还没正式说出口。气氛合适时可以自然发出这个邀请，不要催促、不要每句都提。\n"),
+        None => String::new(),
+    }
+}
+
+async fn life_line(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    backfill_keepsakes(&conn, id);
+    ensure_shared_invite(&conn, &c, None);
+    let weekly = ensure_weekly_line(&conn, &c, None).map(|line| {
+        let (_, dow) = week_key_and_day(None);
+        json!({
+            "id": line.id, "week_key": line.week_key, "theme": line.theme,
+            "title": line.title, "detail": line.detail, "status": line.status,
+            "day_index": dow, "today_beat": line.beats.get(dow).cloned().unwrap_or_default(),
+            "beats": line.beats, "mention_count": line.mention_count,
+        })
+    });
+    let keepsakes: Vec<Value> = conn.prepare(
+        "SELECT id,title,quote,kept_date FROM keepsakes WHERE character_id=?1 \
+         ORDER BY id DESC LIMIT 50")
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([id], |r| Ok(json!({
+                "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?,
+                "quote": r.get::<_, String>(2)?, "kept_date": r.get::<_, String>(3)?,
+            })))?;
+            Ok(rows.flatten().collect())
+        }).unwrap_or_default();
+    let moments: Vec<Value> = conn.prepare(
+        "SELECT id,kind,title,status,invited_date,done_at FROM shared_moments \
+         WHERE character_id=?1 ORDER BY id DESC LIMIT 30")
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([id], |r| Ok(json!({
+                "id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?,
+                "title": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)?,
+                "invited_date": r.get::<_, String>(4)?, "done_at": r.get::<_, String>(5)?,
+            })))?;
+            Ok(rows.flatten().collect())
+        }).unwrap_or_default();
+    Ok(ok_json(json!({
+        "weekly": weekly,
+        "keepsakes": keepsakes,
+        "shared_moments": moments,
+        "weekly_enabled": c.switches.weekly_line,
+        "shared_enabled": c.switches.shared_moments,
+    })))
+}
+
+async fn respond_shared_moment(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let action = opt_str(&body, "action").unwrap_or_default();
+    if action != "done" && action != "decline" {
+        return Err(bad_request("action 只能是 done 或 decline。"));
+    }
+    let conn = state.conn()?;
+    let row: Option<(i64, String, String)> = conn.query_row(
+        "SELECT character_id,title,status FROM shared_moments WHERE id=?1",
+        [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
+    let Some((character_id, title, status)) = row else {
+        return Err(not_found("这件小事不存在。"));
+    };
+    if status != "invited" {
+        return Err(bad_request("这件小事已经处理过了。"));
+    }
+    if action == "decline" {
+        conn.execute(
+            "UPDATE shared_moments SET status='declined' WHERE id=?1", [id])
+            .map_err(db_err)?;
+        return Ok(ok_json(json!({"ok": true, "status": "declined"})));
+    }
+    let now = now_iso();
+    conn.execute(
+        "UPDATE shared_moments SET status='done',done_at=?1 WHERE id=?2",
+        params![now, id]).map_err(db_err)?;
+    // 共同经历进长期记忆 + 今日生活事件（日记生成时自然带上）。
+    let _ = conn.execute(
+        "INSERT INTO memories(character_id,content,importance,strength,level,last_touched,created_at) \
+         VALUES(?1,?2,0.75,0.9,'L0',?3,?3)",
+        params![character_id, format!("和对方一起做了小事：{title}，是两个人一起的共同经历。"), now]);
+    if let Ok(Some(c)) = load_character(&conn, character_id) {
+        if c.switches.life_events {
+            let _ = conn.execute(
+                "INSERT INTO life_events(character_id,event_date,content,used_in,created_at) \
+                 VALUES(?1,?2,?3,'',?4)",
+                params![character_id, today_key(None),
+                    format!("和对方{title}，心里暖暖的"), now]);
+        }
+    }
+    Ok(ok_json(json!({"ok": true, "status": "done"})))
 }
 
 // ---------- 消息与聊天 ----------
@@ -3931,6 +4395,10 @@ fn build_daily_messages(
     system.push_str(&anniversary_context(conn, c, local_time));
     system.push_str(&emotion_context(c));
     system.push_str(&life_context(conn, c, local_time, "chat").0);
+    // 0.1.16 一周生活线 + 纪念物回调 + 共同小事邀请（日常注入）。
+    system.push_str(&weekly_context(conn, c, local_time, "chat").0);
+    system.push_str(&keepsake_context(conn, c, local_time));
+    system.push_str(&shared_context(conn, c, local_time));
     // 0.1.15 随机事件（日常 scope，日常分寸内才注入）。
     system.push_str(&random_event_context(
         conn, c, "chat", local_time, &allowed,
@@ -6511,12 +6979,13 @@ fn validate_character_extension(body: &Value) -> Result<(Value, Option<Vec<u8>>)
     }
     let m: Value = serde_json::from_str(raw)
         .map_err(|_| "这个角色包已损坏（manifest 读不出来），已拒绝导入。".to_string())?;
-    if ext_str(&m, "format") != "tazai-extension" {
-        return Err("这不是《TA在》扩展包，已拒绝导入。".into());
+    // 0.1.16 改名：新标识 chaoshou-extension 与旧 tazai-extension 都认，旧包照常导入。
+    if !["chaoshou-extension", "tazai-extension"].contains(&ext_str(&m, "format")) {
+        return Err("这不是《朝守暮候》扩展包，已拒绝导入。".into());
     }
     let version = m.get("format_version").and_then(|v| v.as_i64()).unwrap_or(-1);
     if version > 1 {
-        return Err("这个角色包版本太新，请先升级《TA在》再导入。".into());
+        return Err("这个角色包版本太新，请先升级《朝守暮候》再导入。".into());
     }
     if version != 1 {
         return Err("这个角色包格式版本不对，已拒绝导入。".into());
@@ -9520,7 +9989,7 @@ async fn proactive_message(
     };
 
     // 同步块二：组装 prompt（人设+关系三维+称呼+时间+日常分级过滤的记忆/世界书）。
-    let (messages, profiles, life_used_ids) = {
+    let (messages, profiles, life_used_ids, weekly_used_id) = {
         let conn = state.conn()?;
         let profiles = background_attempt_profiles(&conn);
         let (tl_global, tl_char) = theater_level_flags(&conn, id);
@@ -9580,6 +10049,10 @@ async fn proactive_message(
         system.push_str(&emotion_context(&c));
         let (life_text, life_ids) = life_context(&conn, &c, local_time.as_deref(), "proactive");
         system.push_str(&life_text);
+        // 0.1.16 生活线推进进主动消息，成功后标记防重复。
+        let (weekly_text, weekly_id) = weekly_context(&conn, &c, local_time.as_deref(), "proactive");
+        system.push_str(&weekly_text);
+        system.push_str(&shared_context(&conn, &c, local_time.as_deref()));
         system.push_str(&weather_context(&conn, &c, &get_setting(&conn, "user_city")));
         append_context(&mut system, &ctx);
         if !recent.is_empty() {
@@ -9602,7 +10075,7 @@ async fn proactive_message(
             &[("user".to_string(), "（请你主动发一条消息。）".to_string())],
         );
         push_post_history(&mut messages, &c, &user_name, false);
-        (messages, profiles, life_ids)
+        (messages, profiles, life_ids, weekly_id)
     };
     // 主动消息常由后台触发：模型失败不报错崩掉，返回 sent:false + error code，
     // 不落消息、不更新 last_proactive_at，下次可重试。
@@ -9642,6 +10115,9 @@ async fn proactive_message(
     )
     .map_err(db_err)?;
     mark_life_used(&conn, &life_used_ids, "proactive");
+    if let Some(line_id) = weekly_used_id {
+        mark_weekly_mentioned(&conn, line_id, &today_key(local_time.as_deref()));
+    }
     Ok(ok_json(json!({
         "sent": true,
         "message": {
@@ -9744,7 +10220,7 @@ async fn generate_diary_inner(
     refresh_weather(state, id).await;
     let today = resolve_local_date(local_time.as_deref());
 
-    let (messages, profiles, c, user_name, cap, life_used_ids) = {
+    let (messages, profiles, c, user_name, cap, life_used_ids, weekly_used_id) = {
         let conn = state.conn()?;
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
         let user_name = user_name_of(&conn);
@@ -9857,6 +10333,8 @@ async fn generate_diary_inner(
         system.push_str(&emotion_context(&c));
         let (life_text, life_ids) = life_context(&conn, &c, local_time.as_deref(), "diary");
         system.push_str(&life_text);
+        let (weekly_text, weekly_id) = weekly_context(&conn, &c, local_time.as_deref(), "diary");
+        system.push_str(&weekly_text);
         system.push_str(&weather_context(&conn, &c, &get_setting(&conn, "user_city")));
         // 0.1.10 日记改版：以 TA 自己的生活为主，用户只是生活一部分。
         // 阶段越深用户占比自然升高，但自己的生活永不归零。
@@ -9889,7 +10367,7 @@ async fn generate_diary_inner(
                 "今天你和对方聊了这些（这只是你今天生活的一部分，写日记时挑真正触动你的带一两处即可，不要逐条复述）：\n{transcript}"))],
         );
         push_post_history(&mut messages, &c, &user_name, false);
-        (messages, profiles, c, user_name, cap, life_ids)
+        (messages, profiles, c, user_name, cap, life_ids, weekly_id)
     };
     // 自动写日记是后台活：聊天进行中让路、失败退避；手动写不挡。
     let raw = if background {
@@ -9912,6 +10390,9 @@ async fn generate_diary_inner(
     .map_err(db_err)?;
     let diary_id = conn.last_insert_rowid();
     mark_life_used(&conn, &life_used_ids, "diary");
+    if let Some(line_id) = weekly_used_id {
+        mark_weekly_mentioned(&conn, line_id, &today_key(local_time.as_deref()));
+    }
     Ok(json!({
         "diary": diary_json(diary_id, id, &content, cap.as_str(), &created_at),
         "created": true,
@@ -10356,6 +10837,39 @@ fn rollback_written_avatars(written: Vec<WrittenAvatar>) {
 /// 单个角色全数据组装（资料/三维/偏好/记忆/消息/世界书/日记/剧场场次/
 /// 正则/状态字段）。全量备份与单角色导出共用；绝不含任何密钥/设置。
 /// 返回 (角色 JSON, 导出时跳过的坏行/失败计数)，计数进响应完整性标记。
+/// 0.1.16 三表导出（白名单表名，坏行跳过不拖整份备份）。
+fn life_line_export(conn: &Connection, id: i64, table: &str) -> Vec<Value> {
+    let sql = match table {
+        "weekly_lines" => "SELECT week_key,theme,title,detail,beats_json,status,last_mentioned_date,mention_count FROM weekly_lines WHERE character_id=?1 ORDER BY id ASC",
+        "keepsakes" => "SELECT title,quote,kept_date FROM keepsakes WHERE character_id=?1 ORDER BY id ASC",
+        _ => "SELECT kind,title,status,invited_date,done_at,note FROM shared_moments WHERE character_id=?1 ORDER BY id ASC",
+    };
+    let Ok(mut stmt) = conn.prepare(sql) else { return Vec::new() };
+    let cols = stmt.column_count();
+    let Ok(rows) = stmt.query_map([id], |r| {
+        let mut obj = serde_json::Map::new();
+        for i in 0..cols {
+            let name = match (table, i) {
+                ("weekly_lines", 0) => "week_key", ("weekly_lines", 1) => "theme",
+                ("weekly_lines", 2) => "title", ("weekly_lines", 3) => "detail",
+                ("weekly_lines", 4) => "beats_json", ("weekly_lines", 5) => "status",
+                ("weekly_lines", 6) => "last_mentioned_date", ("weekly_lines", _) => "mention_count",
+                ("keepsakes", 0) => "title", ("keepsakes", 1) => "quote",
+                ("keepsakes", _) => "kept_date",
+                (_, 0) => "kind", (_, 1) => "title", (_, 2) => "status",
+                (_, 3) => "invited_date", (_, 4) => "done_at", (_, _) => "note",
+            };
+            if name == "mention_count" {
+                obj.insert(name.into(), json!(r.get::<_, i64>(i).unwrap_or(0)));
+            } else {
+                obj.insert(name.into(), json!(r.get::<_, String>(i).unwrap_or_default()));
+            }
+        }
+        Ok(Value::Object(obj))
+    }) else { return Vec::new() };
+    rows.flatten().collect()
+}
+
 fn hearts_export(conn: &Connection, id: i64) -> Vec<Value> {
     let Ok(mut stmt) = conn.prepare(
         "SELECT kind,content,source,status,created_at FROM character_hearts WHERE character_id=?1 ORDER BY id ASC",
@@ -10736,6 +11250,10 @@ fn export_character_json(
         "character_extension": extension_export,
     });
     // 0.1.15 模式与生效开关随全量+单角色备份往返（避 json! 递归上限）。
+    // 0.1.16 生活线/纪念物/共同小事随备份往返（避 json! 递归上限）。
+    exported["weekly_lines"] = json!(life_line_export(conn, id, "weekly_lines"));
+    exported["keepsakes"] = json!(life_line_export(conn, id, "keepsakes"));
+    exported["shared_moments"] = json!(life_line_export(conn, id, "shared_moments"));
     exported["mode"] = json!(c.mode);
     exported["mode_switches"] = c.switches.to_json();
     if let Some(image) = avatar_image {
@@ -11008,7 +11526,7 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
         return Err(bad_request("备份内容不是完整的备份文件，已取消导入（原有数据未改动）。"));
     }
     if backup.get("app").and_then(|a| a.as_str()) != Some("tazai") {
-        return Err(bad_request("这不是《TA在》的备份文件，没法导入。"));
+        return Err(bad_request("这不是《朝守暮候》的备份文件，没法导入。"));
     }
     let version_ok = backup
         .get("backup_version")
@@ -12456,6 +12974,51 @@ fn import_backup_value_inner(
                     truncate_chars(&v_str(row, "created_at"), 40)],
             ).map_err(db_err)?;
         }
+        // 0.1.16 生活线/纪念物/共同小事恢复（旧备份无此项容错，坏行跳过）。
+        for row in v_array(ch, "weekly_lines").iter().take(200) {
+            let week_key = truncate_chars(v_str(row, "week_key").trim(), 20);
+            if week_key.is_empty() { continue; }
+            let status = v_str(row, "status");
+            tx.execute(
+                "INSERT OR IGNORE INTO weekly_lines(character_id,week_key,theme,title,detail,beats_json,status,last_mentioned_date,mention_count,created_at,updated_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
+                params![new_id, week_key,
+                    truncate_chars(&v_str(row, "theme"), 40),
+                    truncate_chars(&v_str(row, "title"), 80),
+                    truncate_chars(&v_str(row, "detail"), 200),
+                    truncate_chars(&v_str(row, "beats_json"), 4000),
+                    if status == "quiet" { "quiet" } else { "active" },
+                    truncate_chars(&v_str(row, "last_mentioned_date"), 20),
+                    row.get("mention_count").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 999),
+                    now_iso()],
+            ).map_err(db_err)?;
+        }
+        for row in v_array(ch, "keepsakes").iter().take(500) {
+            let title = truncate_chars(v_str(row, "title").trim(), 60);
+            if title.is_empty() { continue; }
+            tx.execute(
+                "INSERT INTO keepsakes(character_id,heart_id,title,quote,kept_date,created_at) \
+                 VALUES(?1,0,?2,?3,?4,?5)",
+                params![new_id, title,
+                    truncate_chars(&v_str(row, "quote"), 200),
+                    truncate_chars(&v_str(row, "kept_date"), 20), now_iso()],
+            ).map_err(db_err)?;
+        }
+        for row in v_array(ch, "shared_moments").iter().take(500) {
+            let title = truncate_chars(v_str(row, "title").trim(), 60);
+            if title.is_empty() { continue; }
+            let status = v_str(row, "status");
+            tx.execute(
+                "INSERT INTO shared_moments(character_id,kind,title,status,invited_date,done_at,note,created_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![new_id,
+                    truncate_chars(&v_str(row, "kind"), 40), title,
+                    if ["invited", "done", "declined"].contains(&status.as_str()) { status } else { "done".to_string() },
+                    truncate_chars(&v_str(row, "invited_date"), 20),
+                    truncate_chars(&v_str(row, "done_at"), 40),
+                    truncate_chars(&v_str(row, "note"), 200), now_iso()],
+            ).map_err(db_err)?;
+        }
         if let Some(ext) = ch.get("character_extension").filter(|v| v.is_object()) {
             let manifest_json = v_str(ext, "manifest_json");
             if !manifest_json.is_empty() && manifest_json.len() <= 20 * 1024 * 1024 {
@@ -12927,7 +13490,7 @@ async fn import_character_package(
     if let Some(app) = package.get("app").and_then(|a| a.as_str()) {
         if app != "tazai" {
             app_log(&state.db_path, "WARN", "character_package.import", "角色包来源不符，已拒绝");
-            return Err(bad_request("这不是《TA在》的角色包，没法导入。"));
+            return Err(bad_request("这不是《朝守暮候》的角色包，没法导入。"));
         }
     }
     if let Some(v) = package.get("character_export_version").and_then(|v| v.as_i64()) {
@@ -13880,6 +14443,45 @@ mod tests {
         assert_eq!(mem, 1);
         let world: i64 = conn.query_row("SELECT COUNT(*) FROM world_entries WHERE character_id=?1", [cid], |r| r.get(0)).unwrap();
         assert_eq!(world, 1);
+    }
+
+
+    #[test]
+    fn weekly_theme_cooldown_and_wish_0116() {
+        // 爱好加权：爱做饭的角色优先 cooking
+        let t = pick_weekly_theme("喜欢做饭和美食", None, &[], "1:2026-12-28").unwrap();
+        assert_eq!(t.key, "cooking");
+        // 近两周冷却：cooking 被排除后换别的
+        let t2 = pick_weekly_theme("喜欢做饭和美食", None,
+            &["cooking".to_string()], "1:2027-01-04").unwrap();
+        assert_ne!(t2.key, "cooking");
+        // 心愿加权压过爱好
+        let t3 = pick_weekly_theme("喜欢做饭", Some("好想学一首歌"), &[], "1:2026-12-28").unwrap();
+        assert_eq!(t3.key, "music");
+        // 周键：2026-12-30 是周三，本周一 2026-12-28，day=2
+        let (key, dow) = week_key_and_day(Some("2026-12-30 22:00"));
+        assert_eq!(key, "2026-12-28");
+        assert_eq!(dow, 2);
+        // 模式开关：新两项 long 开、light/oneshot 关
+        assert!(mode_preset_switches("long").weekly_line);
+        assert!(mode_preset_switches("long").shared_moments);
+        assert!(!mode_preset_switches("light").weekly_line);
+        assert!(!mode_preset_switches("oneshot").shared_moments);
+    }
+
+    #[test]
+    fn extension_format_legacy_compat_0116() {
+        // 旧标识 tazai-plugin 与新标识 chaoshou-plugin 都能过校验
+        for format in ["tazai-plugin", "chaoshou-plugin"] {
+            let raw = json!({"format": format, "format_version": 1,
+                "id": "com.example.compat", "name": "兼容测试", "version": "1.0.0",
+                "contents": {"world_entries": [
+                    {"id": "e1", "keywords": "茶", "content": "喜欢喝茶。", "level": "L0"}]}});
+            assert!(crate::plugins::validate_package(&raw).is_ok(), "{format}");
+        }
+        let bad = json!({"format": "other", "format_version": 1,
+            "id": "com.example.x", "name": "x", "version": "1", "contents": {}});
+        assert!(crate::plugins::validate_package(&bad).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@
   "id": "com.example.life.campus",
   "name": "校园日常（生活事件+作息示例）",
   "version": "1.0.0",
-  "author": "TA在开发",
+  "author": "朝守暮候开发",
   "description": "生活扩展示例：按时段的生活事件与学生作息。导入后按角色启用，事件供主动消息/日记/聊天同源取用，作息影响状态与主动时段。",
   "contents": {
     "life_events": [
