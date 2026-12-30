@@ -65,65 +65,6 @@ import java.util.Locale
 
 enum class SettingsPage { Hub, ChatPrefs, Plugins, Model, Data, AppLock, Update, Logs }
 
-@Composable
-fun SettingsHubScreen(onOpen: (SettingsPage) -> Unit) {
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Spacer(Modifier.height(28.dp))
-            Text("我", style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "设置都在这里，其余都围着角色转。",
-                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
-            )
-            Spacer(Modifier.height(18.dp))
-        }
-        item {
-            SettingsEntry("聊天偏好", "每位角色主动找你的频率") { onOpen(SettingsPage.ChatPrefs) }
-        }
-        item {
-            SettingsEntry("扩展包", "角色 / 剧情 / 生活 / 功能扩展") { onOpen(SettingsPage.Plugins) }
-        }
-        item {
-            SettingsEntry("模型与密钥", "角色说话用的模型，密钥只存本机") { onOpen(SettingsPage.Model) }
-        }
-        item {
-            SettingsEntry("数据与备份", "全部数据都在这台手机里") { onOpen(SettingsPage.Data) }
-        }
-        item {
-            SettingsEntry("应用锁", "指纹与密码，打开应用先确认是你") { onOpen(SettingsPage.AppLock) }
-        }
-        item {
-            SettingsEntry("运行日志", "看看运行记录，出问题时导出排查") { onOpen(SettingsPage.Logs) }
-        }
-        item {
-            val context = LocalContext.current
-            SettingsEntry(
-                "检查更新",
-                "当前版本 ${AppUpdate.currentVersionName(context)}，有新版一键升级",
-            ) { onOpen(SettingsPage.Update) }
-        }
-        item { Spacer(Modifier.height(28.dp)) }
-    }
-}
-
-@Composable
-private fun SettingsEntry(title: String, hint: String, onClick: () -> Unit) {
-    PaperCard(onClick = onClick) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(3.dp))
-                Text(hint, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-            }
-            Text("›", color = Palette.Muted, style = MaterialTheme.typography.titleLarge)
-        }
-    }
-}
-
 /** 每位角色的主动频率。 */
 @Composable
 fun ChatPrefsScreen(

@@ -7,6 +7,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -18,16 +21,30 @@ import java.util.Calendar
 
 /** 暖纸手账语言：暖纸底、墨字、暖陶点缀；微信绿只给发送与自己的气泡。 */
 object Palette {
-    val Paper = Color(0xFFF7F1E6)
-    val Card = Color(0xFFFFFDF8)
-    val Ink = Color(0xFF2B2620)
-    val Muted = Color(0xFF8A7D6B)
-    val Accent = Color(0xFFC47A4A)
-    val AccentSoft = Color(0xFFF3E2D3)
-    val Line = Color(0xFFE8DCC8)
-    // 输入框（界面优化批）：纯白底与暖纸背景拉开，茶色边框看得清哪里能填。
-    val FieldBg = Color.White
-    val FieldBorder = Color(0xFFC9AE8C)
+    // 0.1.13 界面批：全局外观（暖纸/深茶墨）可切换，状态驱动全页重组；
+    // 剧场内暖纸按钮仍是本场临时切换，不受此影响。
+    var isDark by mutableStateOf(false)
+    var Paper by mutableStateOf(Color(0xFFF7F1E6))
+    var Card by mutableStateOf(Color(0xFFFFFDF8))
+    var Ink by mutableStateOf(Color(0xFF2B2620))
+    var Muted by mutableStateOf(Color(0xFF8A7D6B))
+    var Accent by mutableStateOf(Color(0xFFC47A4A))
+    var AccentSoft by mutableStateOf(Color(0xFFF3E2D3))
+    var Line by mutableStateOf(Color(0xFFE8DCC8))
+    var FieldBg by mutableStateOf(Color.White)
+    var FieldBorder by mutableStateOf(Color(0xFFC9AE8C))
+    fun applyAppearance(dark: Boolean) {
+        isDark = dark
+        if (dark) {
+            Paper = Color(0xFF211A13); Card = Color(0xFF2B2219); Ink = Color(0xFFEFE4D2)
+            Muted = Color(0xFFB8A68E); Accent = Color(0xFFD08A56); AccentSoft = Color(0xFF3D2E20)
+            Line = Color(0xFF4A3A2A); FieldBg = Color(0xFF33291E); FieldBorder = Color(0xFF6B543C)
+        } else {
+            Paper = Color(0xFFF7F1E6); Card = Color(0xFFFFFDF8); Ink = Color(0xFF2B2620)
+            Muted = Color(0xFF8A7D6B); Accent = Color(0xFFC47A4A); AccentSoft = Color(0xFFF3E2D3)
+            Line = Color(0xFFE8DCC8); FieldBg = Color.White; FieldBorder = Color(0xFFC9AE8C)
+        }
+    }
     val WeChatGreen = Color(0xFF07C160)
     val OwnBubble = Color(0xFFD9EAD3)
     val TheaterBg = Color(0xFF241D16)
@@ -38,7 +55,7 @@ object Palette {
 
 // 0.0.20 弹窗主题统一：色板补全所有 surface 层级，
 // 不让 Material 默认淡紫色从弹窗/菜单里漏出来。
-private val scheme = lightColorScheme(
+private fun scheme() = lightColorScheme(
     primary = Palette.Accent,
     onPrimary = Color.White,
     primaryContainer = Palette.AccentSoft,
@@ -93,14 +110,16 @@ private val typography = Typography(
 
 @Composable
 fun TazaiTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, typography = typography, content = content)
+    MaterialTheme(colorScheme = scheme(), typography = typography, content = content)
 }
 
 /** 时段色调：清晨/白天/黄昏/夜晚四档背景渐变。 */
 @Composable
 fun TimeBackdrop(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    val colors = when (hour) {
+    val colors = if (Palette.isDark) {
+        listOf(Color(0xFF241C14), Color(0xFF211A13))
+    } else when (hour) {
         in 5..8 -> listOf(Color(0xFFFBEEDD), Color(0xFFF7F1E6))
         in 9..16 -> listOf(Color(0xFFF9F3E8), Color(0xFFF7F1E6))
         in 17..19 -> listOf(Color(0xFFF6E3CE), Color(0xFFF3E7D8))

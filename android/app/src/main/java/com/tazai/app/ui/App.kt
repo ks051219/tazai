@@ -93,6 +93,14 @@ fun TazaiApp() {
     var backStack by remember { mutableStateOf<List<Route>>(emptyList()) }
     // 应用锁：设过 PIN 就先锁屏，解锁后才进主界面（本地服务可先在后台起来）。
     var locked by remember { mutableStateOf(AppLock.hasPin(context)) }
+    // 0.1.13 全局外观：启动读本机选择（暖纸默认）。
+    remember {
+        Palette.applyAppearance(
+            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+                .getBoolean("appearance_dark", false)
+        )
+        true
+    }
     var proactiveChecked by remember { mutableStateOf(false) }
 
     fun showMessage(text: String) {
@@ -363,9 +371,10 @@ fun TazaiApp() {
                                     onCreate = { navigate(Route.Create) },
                                     onImport = { navigate(Route.Import) },
                                 )
-                                Tab.Me -> SettingsHubScreen { page ->
-                                    navigate(Route.Settings(page))
-                                }
+                                Tab.Me -> SettingsHubScreen(
+                                    characters = characters,
+                                    showMessage = ::showMessage,
+                                ) { page -> navigate(Route.Settings(page)) }
                             }
 
                             is Route.Chat -> ChatScreen(
@@ -493,9 +502,10 @@ fun TazaiApp() {
                             )
 
                             is Route.Settings -> when (r.page) {
-                                SettingsPage.Hub -> SettingsHubScreen { page ->
-                                    navigate(Route.Settings(page))
-                                }
+                                SettingsPage.Hub -> SettingsHubScreen(
+                                    characters = characters,
+                                    showMessage = ::showMessage,
+                                ) { page -> navigate(Route.Settings(page)) }
                                 SettingsPage.ChatPrefs -> ChatPrefsScreen(
                                     characters = characters,
                                     onBack = { goBack() },
