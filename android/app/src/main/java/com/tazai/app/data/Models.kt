@@ -431,6 +431,7 @@ data class ModelProfile(
     val isPrimary: Boolean,
     val isFallback: Boolean,
     val isBackground: Boolean = false,
+    val thinkingMode: String = "off",
 )
 
 /** 测试连接结果，message 已经是可直接显示的中文。 */
@@ -1159,6 +1160,7 @@ fun parseModelProfile(o: JSONObject): ModelProfile {
         isPrimary = o.optFlexibleBoolean("is_primary", false),
         isFallback = o.optFlexibleBoolean("is_fallback", false),
         isBackground = o.optFlexibleBoolean("is_background", false),
+        thinkingMode = o.optSafeText("thinking_mode").trim().ifBlank { "off" },
     )
 }
 
@@ -1883,4 +1885,72 @@ fun pluginCountsText(
     if (personality > 0) parts += "性格模板 $personality"
     if (statusTemplates > 0) parts += "状态字段模板 $statusTemplates"
     return if (parts.isEmpty()) "没有内容" else parts.joinToString(" · ")
+}
+
+/** 角色扩展导入预览（0.1.10）：转换工具原生角色包 v1。 */
+data class CharacterExtensionPreview(
+    val name: String,
+    val gender: String,
+    val age: Int?,
+    val summary: String,
+    val hasAvatar: Boolean,
+    val multiCharacter: Boolean,
+    val otherCharacters: List<String>,
+    val personaChars: Int,
+    val lifeChars: Int,
+    val worldBookCount: Int,
+    val openingCount: Int,
+    val statusLabels: List<String>,
+    val regexCount: Int,
+    val theaterRulesChars: Int,
+    val relationshipSuggestion: String,
+    val addressTermSuggestion: String,
+    val metDaysSuggestion: Int?,
+    val coreAnchorCount: Int,
+    val coveragePercent: Double?,
+    val unplacedSegments: Int?,
+    val dropped: List<String>,
+    val unsupported: List<String>,
+    val warnings: List<String>,
+    val duplicateName: String?,
+)
+
+fun parseCharacterExtensionPreview(o: JSONObject): CharacterExtensionPreview {
+    fun strings(key: String): List<String> =
+        o.optJSONArray(key)?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { v -> v.isNotEmpty() } }
+        } ?: emptyList()
+    val coverage = o.optJSONObject("coverage")
+    return CharacterExtensionPreview(
+        name = o.optSafeText("name").trim(),
+        gender = o.optSafeText("gender").trim(),
+        age = if (o.isNull("age")) null else o.optInt("age").takeIf { it > 0 },
+        summary = o.optSafeText("summary").trim(),
+        hasAvatar = o.optFlexibleBoolean("has_avatar", false),
+        multiCharacter = o.optFlexibleBoolean("multi_character", false),
+        otherCharacters = strings("other_characters"),
+        personaChars = o.optInt("persona_chars", 0),
+        lifeChars = o.optInt("life_chars", 0),
+        worldBookCount = o.optInt("world_book_count", 0),
+        openingCount = o.optInt("opening_count", 0),
+        statusLabels = o.optJSONArray("status_fields")?.let { arr ->
+            (0 until arr.length()).mapNotNull {
+                arr.optJSONObject(it)?.optSafeText("label")?.trim()?.takeIf { v -> v.isNotEmpty() }
+            }
+        } ?: emptyList(),
+        regexCount = o.optInt("regex_count", 0),
+        theaterRulesChars = o.optInt("theater_rules_chars", 0),
+        relationshipSuggestion = o.optSafeText("relationship_suggestion").trim(),
+        addressTermSuggestion = o.optSafeText("address_term_suggestion").trim(),
+        metDaysSuggestion = if (o.isNull("met_days_suggestion")) null
+            else o.optInt("met_days_suggestion").takeIf { it >= 1 },
+        coreAnchorCount = o.optInt("core_anchor_count", 0),
+        coveragePercent = coverage?.optDouble("percent")?.takeIf { !it.isNaN() },
+        unplacedSegments = coverage?.optInt("unplaced_segments"),
+        dropped = strings("dropped"),
+        unsupported = strings("unsupported"),
+        warnings = strings("warnings"),
+        duplicateName = o.optJSONObject("duplicate")?.optSafeText("name")?.trim()
+            ?.takeIf { it.isNotEmpty() },
+    )
 }

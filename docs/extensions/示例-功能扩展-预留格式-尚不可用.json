@@ -1,0 +1,17 @@
+{
+  "format": "tazai-extension",
+  "format_version": 1,
+  "package_type": "function",
+  "package_id": "example-function-tts",
+  "name": "语音朗读（功能扩展示例）",
+  "version": "0.1.0",
+  "status": "本体尚不支持功能扩展：此文件只是预留格式说明，导入会被拒绝，不要当作可用包分发。",
+  "capability": "tts",
+  "settings_schema": {
+    "voice": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "note": "功能扩展需要本体提供接口（如 TTS、生图、搜索）并逐个审核，排期在扩展包线之后。"
+}

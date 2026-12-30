@@ -99,4 +99,33 @@ class PluginZipTest {
             assertTrue(e.message!!.contains("太大了"))
         }
     }
+
+    @Test
+    fun readsCharacterExtensionZip() {
+        val bytes = zipOf(
+            listOf(
+                "manifest.json" to """{"format":"tazai-extension"}""".toByteArray(),
+                "checksums.json" to """{"algorithm":"SHA-256","files":{}}""".toByteArray(),
+                "avatar.png" to png,
+            )
+        )
+        assertTrue(PluginZip.hasManifest(bytes))
+        val result = PluginZip.readCharacter(ByteArrayInputStream(bytes))
+        assertTrue(result.manifestRaw.contains("tazai-extension"))
+        assertTrue(result.avatarBase64 != null)
+        // 路径穿越整包拒绝。
+        val evil = zipOf(
+            listOf(
+                "manifest.json" to "{}".toByteArray(),
+                "checksums.json" to "{}".toByteArray(),
+                "../evil.png" to png,
+            )
+        )
+        try {
+            PluginZip.readCharacter(ByteArrayInputStream(evil))
+            fail("穿越路径应被拒绝")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("不安全"))
+        }
+    }
 }

@@ -1000,6 +1000,16 @@ object Api {
         return android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
     }
 
+    /** 角色扩展预览（0.1.10）：只校验不落库。 */
+    suspend fun characterExtensionPreview(body: JSONObject): com.tazai.app.data.CharacterExtensionPreview =
+        com.tazai.app.data.parseCharacterExtensionPreview(
+            JSONObject(request("POST", "/extensions/character/preview", body, timeoutMs = 60_000))
+        )
+
+    /** 角色扩展确认入住：创建新 TA，返回新角色详情。 */
+    suspend fun characterExtensionInstall(body: JSONObject): JSONObject =
+        JSONObject(request("POST", "/extensions/character/install", body, timeoutMs = 120_000))
+
     suspend fun pluginUninstall(id: String) {
         request("DELETE", "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}")
         invalidateTheaterCache()

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.tazai.app.data.Api
 import com.tazai.app.data.InstalledPluginInfo
 import com.tazai.app.data.PluginInstruction
+import com.tazai.app.data.CharacterExtensionPreview
 import com.tazai.app.data.PluginPreview
 import com.tazai.app.data.friendlyError
 import com.tazai.app.data.PluginZip
@@ -65,6 +66,9 @@ fun PluginsScreen(
     var pendingAttachments by remember { mutableStateOf<org.json.JSONArray?>(null) }
     var pendingIgnored by remember { mutableStateOf(0) }
     var preview by remember { mutableStateOf<PluginPreview?>(null) }
+    var charPreview by remember { mutableStateOf<CharacterExtensionPreview?>(null) }
+    var charBody by remember { mutableStateOf<JSONObject?>(null) }
+    var typeFilter by remember { mutableStateOf("全部") }
     var uninstallTarget by remember { mutableStateOf<InstalledPluginInfo?>(null) }
     var expandedId by remember { mutableStateOf<String?>(null) }
 
@@ -76,7 +80,7 @@ fun PluginsScreen(
                     loadError = null
                 }
                 .onFailure {
-                    val message = friendlyError(it, "插件列表加载失败。")
+                    val message = friendlyError(it, "扩展包列表加载失败。")
                     if (plugins.isEmpty()) loadError = message else showMessage(message)
                 }
             loading = false
@@ -112,7 +116,17 @@ fun PluginsScreen(
                         out.toByteArray()
                     }
                 }
-                if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size)))) {
+                if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size))) &&
+                    withContext(Dispatchers.IO) { PluginZip.hasManifest(bytes) }
+                ) {
+                    // 角色扩展：解包后后端校验指纹/格式，预览确认再入住。
+                    val char = withContext(Dispatchers.IO) {
+                        PluginZip.readCharacter(java.io.ByteArrayInputStream(bytes))
+                    }
+                    val body = char.bodyJson()
+                    Triple(null as JSONObject?, null as org.json.JSONArray?, 0) to
+                        ((body to Api.characterExtensionPreview(body)) to null as PluginPreview?)
+                } else if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size)))) {
                     val zip = withContext(Dispatchers.IO) {
                         PluginZip.read(java.io.ByteArrayInputStream(bytes))
                     }
@@ -125,7 +139,7 @@ fun PluginsScreen(
                             }
                     }
                     Triple(parsed, zip.attachmentsJson(), zip.ignoredCount) to
-                        Api.pluginPreview(parsed, zip.attachmentsJson())
+                        (null as Pair<JSONObject, CharacterExtensionPreview>? to Api.pluginPreview(parsed, zip.attachmentsJson()))
                 } else {
                     if (bytes.size > MAX_PLUGIN_BYTES) {
                         throw IllegalArgumentException(
@@ -141,15 +155,22 @@ fun PluginsScreen(
                                 )
                             }
                     }
-                    Triple(parsed, null as org.json.JSONArray?, 0) to Api.pluginPreview(parsed)
+                    Triple(parsed, null as org.json.JSONArray?, 0) to
+                        (null as Pair<JSONObject, CharacterExtensionPreview>? to Api.pluginPreview(parsed))
                 }
-            }.onSuccess { (triple, pv) ->
-                pendingPackage = triple.first
-                pendingAttachments = triple.second
-                pendingIgnored = triple.third
-                preview = pv
+            }.onSuccess { (triple, pair) ->
+                val (charPair, pv) = pair
+                if (charPair != null) {
+                    charBody = charPair.first
+                    charPreview = charPair.second
+                } else {
+                    pendingPackage = triple.first
+                    pendingAttachments = triple.second
+                    pendingIgnored = triple.third
+                    preview = pv
+                }
             }.onFailure {
-                showMessage(friendlyError(it, "插件包读不出来。"))
+                showMessage(friendlyError(it, "扩展包读不出来。"))
             }
             busy = false
         }
@@ -177,14 +198,15 @@ fun PluginsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("插件", "数据包插件：幕、世界书、词包、模板", onBack)
+            ScreenHeader("扩展包", "角色 / 剧情 / 生活 / 功能，像游戏 DLC 一样装", onBack)
             PaperCard {
-                Text("插件是什么", style = MaterialTheme.typography.titleMedium)
+                Text("扩展包是什么", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "插件是一个数据包文件（JSON，或带场景图的 zip），里面可以装剧场幕、世界书、词包、性格模板和状态字段模板，" +
-                        "不带任何可执行代码。导入前会先给你看包里有什么；词包这类指令内容默认不生效，" +
-                        "你勾选了才开。卸载会删掉这个包带进来的全部内容（含场景图和连载进度），你自己建的和角色卡的内容不受影响。",
+                    "扩展包分四类：角色扩展（导入后一位新 TA 入住，不覆盖已养成的 TA）、剧情扩展（剧场幕与连载）、" +
+                        "生活扩展（世界书、生活事件与模板）、功能扩展。都不带可执行代码。导入前先给你看包里有什么；" +
+                        "指令类内容默认不生效，你勾选了才开。角色扩展入住后不在下面列表里，删 TA 走角色自己的删除；" +
+                        "其他扩展卸载会删掉包带进来的全部内容，你自己建的和角色卡的内容不受影响。",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(14.dp))
@@ -192,21 +214,51 @@ fun PluginsScreen(
                     onClick = { if (!busy) importPicker() },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text(if (busy) "正在读取…" else "导入插件包") }
+                ) { Text(if (busy) "正在读取…" else "导入扩展包") }
             }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("全部", "剧情", "生活", "功能").forEach { t ->
+                    val selected = typeFilter == t
+                    if (selected) {
+                        Button(
+                            onClick = { typeFilter = t },
+                            colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                        ) { Text(t) }
+                    } else {
+                        OutlinedButton(onClick = { typeFilter = t }) { Text(t) }
+                    }
+                }
+            }
+            Text(
+                "角色扩展入住后就是一位 TA，在手账里管理，不出现在这里。",
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            )
         }
         item { PluginPackEditor(showMessage) }
         when {
-            loading -> item { LoadingRow("正在打开插件…") }
+            loading -> item { LoadingRow("正在打开扩展包…") }
             loadError != null -> item {
-                EmptyState("插件没加载出来", loadError ?: "")
+                EmptyState("扩展包没加载出来", loadError ?: "")
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = { loading = true; reload() }) { Text("再试一次") }
             }
             plugins.isEmpty() -> item {
-                EmptyState("还没装插件", "导入一个插件包后，它的幕会出现在小剧场选幕页，世界书会参与对话。")
+                EmptyState("还没装扩展包", "导入剧情或生活扩展后，它的幕会出现在小剧场选幕页，世界书会参与对话；角色扩展导入后直接入住成新 TA。")
             }
-            else -> items(plugins, key = { it.id }) { plugin ->
+            else -> items(
+                plugins.filter { plugin ->
+                    when (typeFilter) {
+                        "剧情" -> plugin.sceneCount > 0
+                        "生活" -> plugin.worldCount > 0 || plugin.personalityCount > 0 ||
+                            plugin.statusTemplateCount > 0
+                        "功能" -> plugin.packCount > 0
+                        else -> true
+                    }
+                },
+                key = { it.id },
+            ) { plugin ->
                 PluginCard(
                     plugin = plugin,
                     expanded = expandedId == plugin.id,
@@ -293,6 +345,38 @@ fun PluginsScreen(
                             reload()
                         }
                         .onFailure { showMessage(friendlyError(it, "安装失败，原有数据没动。")) }
+                    busy = false
+                }
+            },
+        )
+    }
+
+    val cp = charPreview
+    val cb = charBody
+    if (cp != null && cb != null) {
+        CharacterExtensionConfirmDialog(
+            preview = cp,
+            busy = busy,
+            onDismiss = { charPreview = null; charBody = null },
+            onConfirm = { relationship, enableRules, enableStatus, enableRegex ->
+                busy = true
+                scope.launch {
+                    val body = JSONObject(cb.toString())
+                        .put("relationship", relationship)
+                        .put("enable_theater_rules", enableRules)
+                        .put("enable_status_fields", enableStatus)
+                        .put("enable_regex_rules", enableRegex)
+                    if (cp.addressTermSuggestion.isNotBlank()) {
+                        body.put("address_term", cp.addressTermSuggestion)
+                    }
+                    cp.metDaysSuggestion?.let { body.put("met_days", it) }
+                    runCatching { Api.characterExtensionInstall(body) }
+                        .onSuccess {
+                            showMessage("「${cp.name}」入住好了，去手账里看看 TA。")
+                            charPreview = null
+                            charBody = null
+                        }
+                        .onFailure { showMessage(friendlyError(it, "入住失败，原有数据没动。")) }
                     busy = false
                 }
             },
@@ -642,4 +726,121 @@ private fun PluginPackEditor(showMessage: (String) -> Unit) {
             colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
         ) { Text("保存词包") }
     }
+}
+
+/** 角色扩展入住确认（0.1.10）：预览全量明示，指令类默认关、勾选才生效。 */
+@Composable
+private fun CharacterExtensionConfirmDialog(
+    preview: CharacterExtensionPreview,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String, Boolean, Boolean, Boolean) -> Unit,
+) {
+    var relationship by remember(preview.name) {
+        mutableStateOf(preview.relationshipSuggestion.ifBlank { "陌生人" })
+    }
+    var enableRules by remember { mutableStateOf(false) }
+    var enableStatus by remember { mutableStateOf(false) }
+    var enableRegex by remember { mutableStateOf(false) }
+    ThemedDialog(
+        title = "让「${preview.name}」入住？",
+        onDismiss = onDismiss,
+        content = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                val meta = listOf(
+                    preview.gender.takeIf { it.isNotBlank() } ?: "",
+                    preview.age?.let { "$it 岁" } ?: "",
+                    if (preview.hasAvatar) "带头像" else "无头像",
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+                Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                if (preview.summary.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(preview.summary, style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "包里有：日常人设 ${preview.personaChars} 字、TA 日常 ${preview.lifeChars} 字、" +
+                        "世界书 ${preview.worldBookCount} 条、开场白 ${preview.openingCount} 条、" +
+                        "状态字段 ${preview.statusLabels.size} 个、简单正则 ${preview.regexCount} 条、" +
+                        "核心原文锚点 ${preview.coreAnchorCount} 段。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (preview.statusLabels.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "状态字段：" + preview.statusLabels.joinToString("、"),
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
+                preview.coveragePercent?.let { pct ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "原卡覆盖率 ${"%.0f".format(pct)}%" +
+                            (preview.unplacedSegments?.let { "，未归位 $it 段" } ?: "") + "。",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
+                if (preview.multiCharacter) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "这是多角色卡：以「${preview.name}」为 TA 入住" +
+                            if (preview.otherCharacters.isNotEmpty()) {
+                                "，其他人物（${preview.otherCharacters.joinToString("、")}）进 TA 的日常与世界书。"
+                            } else "。",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    )
+                }
+                preview.duplicateName?.let { dup ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "⚠ 你已经有一位 TA 来自同一个包（「$dup」）。继续会再新建一位，绝不覆盖已养成的 TA。",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
+                    )
+                }
+                (preview.warnings + preview.dropped.map { "丢弃：$it" } +
+                    preview.unsupported.map { "不支持：$it" }).forEach { line ->
+                    Spacer(Modifier.height(6.dp))
+                    Text("⚠ $line", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
+                }
+                Spacer(Modifier.height(12.dp))
+                LabeledField(
+                    "你们的关系起点", relationship, { relationship = it },
+                    "比如 陌生人、朋友、恋人、青梅竹马",
+                )
+                Text(
+                    "下面三项默认关，勾选才生效：",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                if (preview.theaterRulesChars > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(enableRules, { enableRules = it })
+                        Text("剧场规则（${preview.theaterRulesChars} 字，只在小剧场生效）")
+                    }
+                }
+                if (preview.statusLabels.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(enableStatus, { enableStatus = it })
+                        Text("状态字段（演出时显示状态栏）")
+                    }
+                }
+                if (preview.regexCount > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(enableRegex, { enableRegex = it })
+                        Text("简单正则（${preview.regexCount} 条，改写回复文本）")
+                    }
+                }
+            }
+        },
+        buttons = {
+            DialogButtons(
+                confirmLabel = if (busy) "正在入住…" else "确认入住",
+                onDismiss = onDismiss,
+                onConfirm = {
+                    onConfirm(relationship.trim(), enableRules, enableStatus, enableRegex)
+                },
+                confirmEnabled = !busy && relationship.isNotBlank(),
+                dismissEnabled = !busy,
+            )
+        },
+    )
 }

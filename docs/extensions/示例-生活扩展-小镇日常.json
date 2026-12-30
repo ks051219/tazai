@@ -1,0 +1,63 @@
+{
+  "format": "tazai-plugin",
+  "format_version": 1,
+  "id": "com.example.life.small-town",
+  "name": "小镇日常（生活扩展示例）",
+  "version": "1.0.0",
+  "author": "TA在开发",
+  "description": "生活扩展示例：世界书生活设定+性格模板+状态字段模板。导入后世界书参与对话，模板可在扩展包管理里应用/选用。",
+  "contents": {
+    "scenes": [],
+    "world_entries": [
+      {
+        "id": "market",
+        "title": "清晨集市",
+        "keywords": [
+          "集市",
+          "菜市场",
+          "早市"
+        ],
+        "content": "镇上的集市清晨五点开，卖菜的阿婆会把最新鲜的一把留给熟客；豆腐摊的豆浆要趁热喝。",
+        "level": "L0"
+      },
+      {
+        "id": "river",
+        "title": "河边步道",
+        "keywords": [
+          "河边",
+          "散步",
+          "步道"
+        ],
+        "content": "河边步道傍晚最热闹，有人遛狗、有人下棋；桥洞下常有人练二胡，调子总是同一首。",
+        "level": "L0"
+      }
+    ],
+    "prompt_packs": [],
+    "personality_templates": [
+      {
+        "id": "slow_life",
+        "name": "慢热小镇型",
+        "summary": "日子过得慢，心里有数",
+        "description": "说话不急不缓，记得每个人的小习惯；大事面前反而最稳。喜欢把日子过出烟火气。"
+      }
+    ],
+    "status_field_templates": [
+      {
+        "id": "town_status",
+        "name": "小镇状态",
+        "fields": [
+          {
+            "label": "今日心情",
+            "value": "平静",
+            "level": "L0"
+          },
+          {
+            "label": "所在地点",
+            "value": "家里",
+            "level": "L0"
+          }
+        ]
+      }
+    ]
+  }
+}

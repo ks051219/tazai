@@ -151,6 +151,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/backup/import", post(backup_import))
         .route("/plugins/preview", post(plugin_preview))
+        .route("/extensions/character/preview", post(character_extension_preview))
+        .route("/extensions/character/install", post(character_extension_install))
         .route("/plugins/install", post(plugin_install))
         .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT));
     Router::new()
@@ -2262,6 +2264,7 @@ struct ModelProfile {
     is_primary: bool,
     is_fallback: bool,
     is_background: bool,
+    thinking_mode: String,
     created_at: String,
     updated_at: String,
 }
@@ -2276,8 +2279,9 @@ fn profile_from_row(r: &rusqlite::Row) -> rusqlite::Result<ModelProfile> {
         is_primary: r.get::<_, i64>(5)? != 0,
         is_fallback: r.get::<_, i64>(6)? != 0,
         is_background: r.get::<_, i64>(7)? != 0,
-        created_at: r.get(8)?,
-        updated_at: r.get(9)?,
+        thinking_mode: normalize_thinking_mode(&r.get::<_, String>(8)?),
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
     })
 }
 
@@ -2286,6 +2290,7 @@ const PROFILE_COLS: &str = "CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),
     COALESCE(CAST(base_url AS TEXT),''),COALESCE(CAST(api_key AS TEXT),''),\
     COALESCE(CAST(model AS TEXT),''),COALESCE(CAST(is_primary AS INTEGER),0),\
     COALESCE(CAST(is_fallback AS INTEGER),0),COALESCE(CAST(is_background AS INTEGER),0),\
+    COALESCE(CAST(thinking_mode AS TEXT),'off'),\
     COALESCE(CAST(created_at AS TEXT),''),\
     COALESCE(CAST(updated_at AS TEXT),'')";
 
@@ -2418,6 +2423,7 @@ fn profile_json(p: &ModelProfile) -> Value {
         "is_primary": p.is_primary,
         "is_fallback": p.is_fallback,
         "is_background": p.is_background,
+        "thinking_mode": p.thinking_mode,
         "created_at": p.created_at,
         "updated_at": p.updated_at,
     })
@@ -2507,6 +2513,33 @@ async fn call_model(
     result
 }
 
+/// 深度思考档位（0.1.10）：off 默认关 / low / high。
+fn normalize_thinking_mode(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "low" => "low".into(),
+        "high" => "high".into(),
+        _ => "off".into(),
+    }
+}
+
+/// 组装模型请求体。thinking 字段只发给 DeepSeek（域名或模型名含
+/// deepseek）：其他服务商可能拒收未知字段，不冒这个险。
+/// DeepSeek flash 默认深度思考开且强度 high、入戏慢，默认关。
+fn model_request_body(profile: &ModelProfile, messages: Vec<Value>) -> Value {
+    let mut body = json!({"model": profile.model, "messages": messages, "stream": false});
+    let is_deepseek = profile.base_url.to_lowercase().contains("deepseek")
+        || profile.model.to_lowercase().contains("deepseek");
+    if is_deepseek {
+        if profile.thinking_mode == "off" {
+            body["thinking"] = json!({"type": "disabled"});
+        } else {
+            body["thinking"] = json!({"type": "enabled"});
+            body["reasoning_effort"] = json!(profile.thinking_mode);
+        }
+    }
+    body
+}
+
 async fn call_model_inner(
     state: &AppState,
     profile: &ModelProfile,
@@ -2517,7 +2550,7 @@ async fn call_model_inner(
         .http
         .post(&url)
         .bearer_auth(profile.api_key.trim())
-        .json(&json!({"model": profile.model, "messages": messages, "stream": false}))
+        .json(&model_request_body(profile, messages))
         .send()
         .await
         .map_err(|e| {
@@ -3506,10 +3539,11 @@ async fn create_model_profile(
     let is_primary = opt_bool(&body, "is_primary").unwrap_or(false) || existing.is_empty();
     let is_fallback = !is_primary && opt_bool(&body, "is_fallback").unwrap_or(false);
     let is_background = opt_bool(&body, "is_background").unwrap_or(false);
+    let thinking_mode = normalize_thinking_mode(&opt_str(&body, "thinking_mode").unwrap_or_default());
     let now = now_iso();
     conn.execute(
-        "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+        "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,thinking_mode,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
         params![
             name,
             base_url,
@@ -3518,6 +3552,7 @@ async fn create_model_profile(
             is_primary as i64,
             is_fallback as i64,
             is_background as i64,
+            thinking_mode,
             now
         ],
     )
@@ -3593,6 +3628,13 @@ async fn update_model_profile(
         params![name, base_url, api_key, model, now_iso(), id],
     )
     .map_err(db_err)?;
+    if let Some(mode) = opt_str(&body, "thinking_mode") {
+        conn.execute(
+            "UPDATE model_profiles SET thinking_mode=?1 WHERE id=?2",
+            params![normalize_thinking_mode(&mode), id],
+        )
+        .map_err(db_err)?;
+    }
     if want_primary == Some(true) {
         conn.execute(
             "UPDATE model_profiles SET is_primary=CASE WHEN id=?1 THEN 1 ELSE 0 END",
@@ -5341,6 +5383,395 @@ fn plugin_attachments_of(
             .map(Some)
             .map_err(|m| bad_request(&m)),
     }
+}
+
+// ---------- 角色扩展（0.1.10 扩展包线第一批） ----------
+// 原生角色包 v1（转换工具输出）：zip 内 manifest.json + checksums.json
+// + 可选 avatar。前端解包后把 manifest 原文与校验表送来，后端复算
+// SHA-256 指纹、校验格式/版本/上限，预览不落库；确认后创建新 TA，
+// 绝不覆盖已养成 TA，角色扩展不进普通已装扩展列表。
+
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|v| format!("{v:08x}")).collect()
+}
+
+fn ext_str<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("")
+}
+fn ext_arr<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v.get(key).and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[])
+}
+fn ext_level(v: &Value) -> &'static str {
+    match ext_str(v, "level") {
+        "L1" => "L1",
+        "L2" => "L2",
+        _ => "L0",
+    }
+}
+
+/// 角色扩展整包校验：任一不过整包拒绝（中文原因），不静默截断、不导一半。
+/// 返回 (manifest, 头像字节)。
+fn validate_character_extension(body: &Value) -> Result<(Value, Option<Vec<u8>>), String> {
+    let raw = body.get("manifest_raw").and_then(|v| v.as_str())
+        .ok_or("缺少角色包内容，请重新选择角色包文件。")?;
+    if raw.len() > 20 * 1024 * 1024 {
+        return Err("这个角色包太大了（超过 25MB 上限），已拒绝导入。".into());
+    }
+    let m: Value = serde_json::from_str(raw)
+        .map_err(|_| "这个角色包已损坏（manifest 读不出来），已拒绝导入。".to_string())?;
+    if ext_str(&m, "format") != "tazai-extension" {
+        return Err("这不是《TA在》扩展包，已拒绝导入。".into());
+    }
+    let version = m.get("format_version").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if version > 1 {
+        return Err("这个角色包版本太新，请先升级《TA在》再导入。".into());
+    }
+    if version != 1 {
+        return Err("这个角色包格式版本不对，已拒绝导入。".into());
+    }
+    if ext_str(&m, "package_type") != "character" {
+        return Err("这不是角色扩展包，已拒绝导入。".into());
+    }
+    if ext_str(&m, "package_id").trim().is_empty() {
+        return Err("这个角色包缺少包编号，已拒绝导入。".into());
+    }
+    let character = m.get("character").cloned().unwrap_or(Value::Null);
+    if ext_str(&character, "name").trim().is_empty() {
+        return Err("这个角色包没有角色名，已拒绝导入。".into());
+    }
+    if let Some(age) = character.get("age").and_then(|v| v.as_i64()) {
+        if !(0..=150).contains(&age) {
+            return Err("这个角色包的年龄不合理，已拒绝导入。".into());
+        }
+    }
+    let persona = m.get("daily_persona").map(|v| ext_str(v, "text")).unwrap_or("");
+    if persona.trim().is_empty() {
+        return Err("这个角色包的日常人设是空的，核心缺失，已拒绝导入。".into());
+    }
+    let original_creation = m.get("source")
+        .and_then(|s| s.get("original_creation")).and_then(|v| v.as_bool()).unwrap_or(false);
+    match m.get("core_anchors") {
+        Some(Value::Array(a)) => {
+            if a.is_empty() && !original_creation {
+                return Err("这个角色包缺少核心原文锚点，核心可能已丢失，已拒绝导入。".into());
+            }
+        }
+        _ => return Err("这个角色包缺少核心原文锚点，已拒绝导入。".into()),
+    }
+    let world = ext_arr(&m, "world_book");
+    if world.len() > 500 {
+        return Err("这个角色包世界书超过 500 条上限，已拒绝导入。".into());
+    }
+    for e in world {
+        if ext_str(e, "content").chars().count() > 20_000 {
+            return Err("这个角色包有世界书条目超过 20000 字上限，已拒绝导入。".into());
+        }
+    }
+    let theater = m.get("theater").cloned().unwrap_or(Value::Null);
+    if ext_arr(&theater, "openings").len() > 20 {
+        return Err("这个角色包开场白超过 20 条上限，已拒绝导入。".into());
+    }
+    if ext_arr(&theater, "status_fields").len() > 100
+        || ext_arr(&theater, "regex_rules").len() > 200 {
+        return Err("这个角色包状态字段或正则条数超限，已拒绝导入。".into());
+    }
+    // 指纹校验：checksums 必需，manifest 与头像逐一对。
+    let checksums = body.get("checksums")
+        .ok_or("这个角色包缺少校验文件 checksums.json，已拒绝导入。")?;
+    if ext_str(checksums, "algorithm") != "SHA-256" {
+        return Err("这个角色包校验方式不对，已拒绝导入。".into());
+    }
+    let files = checksums.get("files")
+        .ok_or("这个角色包校验文件不完整，已拒绝导入。")?;
+    let manifest_hash = files.get("manifest.json").and_then(|v| v.as_str()).unwrap_or("");
+    if manifest_hash.to_lowercase() != sha256_hex(raw.as_bytes()) {
+        return Err("这个角色包指纹对不上，文件可能已损坏，已拒绝导入。".into());
+    }
+    let avatar_name = character.get("avatar").and_then(|v| v.as_str()).unwrap_or("");
+    let avatar_b64 = body.get("avatar_base64").and_then(|v| v.as_str()).unwrap_or("");
+    let avatar = if avatar_b64.is_empty() {
+        if !avatar_name.is_empty() {
+            return Err("这个角色包声明有头像但包里缺头像文件，已拒绝导入。".into());
+        }
+        None
+    } else {
+        let bytes = base64_decode(avatar_b64)
+            .ok_or("这个角色包的头像读不出来，已拒绝导入。")?;
+        if bytes.len() > 2 * 1024 * 1024 {
+            return Err("这个角色包头像超过 2MB 上限，已拒绝导入。".into());
+        }
+        if avatar_image_mime(&bytes).is_none() {
+            return Err("这个角色包的头像不是图片，已拒绝导入。".into());
+        }
+        let name = if avatar_name.is_empty() { "avatar.png" } else { avatar_name };
+        let want = files.get(name).and_then(|v| v.as_str()).unwrap_or("");
+        if want.to_lowercase() != sha256_hex(&bytes) {
+            return Err("这个角色包头像指纹对不上，文件可能已损坏，已拒绝导入。".into());
+        }
+        Some(bytes)
+    };
+    Ok((m, avatar))
+}
+
+fn character_extension_preview_json(conn: &Connection, m: &Value) -> Value {
+    let character = m.get("character").cloned().unwrap_or(Value::Null);
+    let theater = m.get("theater").cloned().unwrap_or(Value::Null);
+    let report = m.get("conversion_report").cloned().unwrap_or(Value::Null);
+    let package_id = ext_str(m, "package_id");
+    let source_sha = m.get("source").map(|s| ext_str(s, "sha256")).unwrap_or("");
+    let duplicate: Option<(i64, String)> = conn.query_row(
+        "SELECT ce.character_id, c.name FROM character_extensions ce \
+         JOIN characters c ON c.id = ce.character_id \
+         WHERE ce.package_id = ?1 OR (?2 <> '' AND ce.source_sha256 = ?2) LIMIT 1",
+        params![package_id, source_sha],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().ok().flatten();
+    json!({
+        "package_type": "character",
+        "package_id": package_id,
+        "name": ext_str(&character, "name"),
+        "gender": ext_str(&character, "gender"),
+        "age": character.get("age").cloned().unwrap_or(Value::Null),
+        "summary": ext_str(&character, "summary"),
+        "has_avatar": character.get("avatar").map(|v| !v.is_null()).unwrap_or(false),
+        "multi_character": character.get("source_is_multi_character")
+            .and_then(|v| v.as_bool()).unwrap_or(false),
+        "other_characters": character.get("other_characters").cloned().unwrap_or(json!([])),
+        "persona_chars": m.get("daily_persona").map(|v| ext_str(v, "text").chars().count()).unwrap_or(0),
+        "life_chars": m.get("daily_life").map(|v| ext_str(v, "text").chars().count()).unwrap_or(0),
+        "world_book_count": ext_arr(m, "world_book").len(),
+        "opening_count": ext_arr(&theater, "openings").len(),
+        "status_fields": ext_arr(&theater, "status_fields").iter()
+            .map(|f| json!({"label": ext_str(f, "label"), "level": ext_level(f)})).collect::<Vec<_>>(),
+        "regex_count": ext_arr(&theater, "regex_rules").len(),
+        "theater_rules_chars": theater.get("rules")
+            .map(|v| ext_str(v, "text").chars().count()).unwrap_or(0),
+        "theater_level": ext_str(&theater, "level"),
+        "relationship_suggestion": m.get("relationship_start")
+            .map(|r| ext_str(r, "type_suggestion")).unwrap_or(""),
+        "address_term_suggestion": m.get("relationship_start")
+            .map(|r| ext_str(r, "address_term_suggestion")).unwrap_or(""),
+        "met_days_suggestion": m.get("relationship_start")
+            .and_then(|r| r.get("met_days_suggestion")).cloned().unwrap_or(Value::Null),
+        "core_anchor_count": ext_arr(m, "core_anchors").len(),
+        "coverage": report.get("coverage").cloned().unwrap_or(Value::Null),
+        "dropped": report.get("dropped").cloned().unwrap_or(json!([])),
+        "unsupported": report.get("unsupported").cloned().unwrap_or(json!([])),
+        "warnings": report.get("warnings").cloned().unwrap_or(json!([])),
+        "duplicate": duplicate.map(|(id, name)| json!({"character_id": id, "name": name})),
+    })
+}
+
+async fn character_extension_preview(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let (m, _avatar) = validate_character_extension(&body).map_err(|e| {
+        app_log(&state.db_path, "WARN", "extensions.character.preview", &e);
+        bad_request(&e)
+    })?;
+    let conn = state.conn()?;
+    Ok(ok_json(character_extension_preview_json(&conn, &m)))
+}
+
+/// 确认入住：单事务创建新 TA + 世界书/状态/正则/来源记录。
+/// 剧场规则/状态规则/简单正则默认关，勾选才生效；重复导入也只新建。
+async fn character_extension_install(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let (m, avatar) = validate_character_extension(&body).map_err(|e| bad_request(&e))?;
+    let character = m.get("character").cloned().unwrap_or(Value::Null);
+    let theater = m.get("theater").cloned().unwrap_or(Value::Null);
+    let persona = m.get("daily_persona").map(|v| ext_str(v, "text")).unwrap_or("").trim().to_string();
+    let life = m.get("daily_life").map(|v| ext_str(v, "text")).unwrap_or("").trim().to_string();
+    let description = if life.is_empty() {
+        persona.clone()
+    } else {
+        format!("{persona}\n\n【TA的日常】\n{life}")
+    };
+    let openings: Vec<String> = ext_arr(&theater, "openings").iter()
+        .map(|o| ext_str(o, "content").trim().to_string())
+        .filter(|s| !s.is_empty()).collect();
+    let relationship = opt_str(&body, "relationship")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| m.get("relationship_start")
+            .map(|r| ext_str(r, "type_suggestion").to_string())
+            .filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "陌生人".into());
+    let enable_rules = opt_bool(&body, "enable_theater_rules").unwrap_or(false);
+    let enable_status = opt_bool(&body, "enable_status_fields").unwrap_or(false);
+    let enable_regex = opt_bool(&body, "enable_regex_rules").unwrap_or(false);
+
+    let mut conn = state.conn()?;
+    let tx = conn.transaction()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
+    let summary_raw = ext_str(&character, "summary").trim().to_string();
+    let summary = if summary_raw.is_empty() {
+        first_sentence_summary(&description)
+    } else { summary_raw };
+    let id = insert_character(
+        &tx,
+        ext_str(&character, "name").trim(),
+        character.get("age").and_then(|v| v.as_i64()),
+        &summary,
+        &description,
+        &relationship,
+        ext_str(&character, "gender"),
+        "extension",
+        openings.first().map(|s| s.as_str()).unwrap_or(""),
+    )?;
+    let alternates: Vec<String> = openings.iter().skip(1).cloned().collect();
+    tx.execute(
+        "UPDATE characters SET alternate_greetings=?1 WHERE id=?2",
+        params![serde_json::to_string(&alternates).unwrap_or_else(|_| "[]".into()), id],
+    ).map_err(db_err)?;
+    if enable_rules {
+        let rules = theater.get("rules").map(|v| ext_str(v, "text")).unwrap_or("").trim();
+        if !rules.is_empty() {
+            tx.execute("UPDATE characters SET theater_prompt=?1 WHERE id=?2",
+                params![rules, id]).map_err(db_err)?;
+        }
+    }
+    // 称呼建议：用户确认页带回才用；相识天数换算相识日。
+    if let Some(term) = opt_str(&body, "address_term").filter(|s| !s.trim().is_empty()) {
+        tx.execute("UPDATE relationships SET address_term=?1 WHERE character_id=?2",
+            params![term.trim(), id]).map_err(db_err)?;
+    }
+    if let Some(days) = body.get("met_days").and_then(|v| v.as_i64()).filter(|d| *d >= 1) {
+        let date = chrono::Utc::now().date_naive() - chrono::Duration::days(days - 1);
+        tx.execute("UPDATE characters SET met_date=?1 WHERE id=?2",
+            params![date.format("%Y-%m-%d").to_string(), id]).map_err(db_err)?;
+    }
+    for e in ext_arr(&m, "world_book") {
+        let content = ext_str(e, "content").trim();
+        if content.is_empty() { continue; }
+        let keywords = ext_arr(e, "keywords").iter()
+            .filter_map(|k| k.as_str()).collect::<Vec<_>>().join(",");
+        let secondary = ext_arr(e, "secondary_keywords").iter()
+            .filter_map(|k| k.as_str()).collect::<Vec<_>>().join(",");
+        tx.execute(
+            "INSERT INTO world_entries(character_id,keywords,content,level,enabled,secondary_keywords,is_constant,probability,depth) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,4)",
+            params![
+                id, keywords, content, ext_level(e),
+                e.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true) as i64,
+                secondary,
+                e.get("constant").and_then(|v| v.as_bool()).unwrap_or(false) as i64,
+                e.get("probability").and_then(|v| v.as_f64()).unwrap_or(100.0),
+            ],
+        ).map_err(db_err)?;
+    }
+    let now = now_iso();
+    for (i, f) in ext_arr(&theater, "status_fields").iter().enumerate() {
+        let label = ext_str(f, "label").trim();
+        if label.is_empty() { continue; }
+        let on = enable_status
+            && f.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+        tx.execute(
+            "INSERT INTO status_fields(character_id,label,value,enabled,level,sort_order,created_at,updated_at) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+            params![id, label, ext_str(f, "initial_value"), on as i64,
+                ext_level(f), i as i64, now],
+        ).map_err(db_err)?;
+    }
+    for r in ext_arr(&theater, "regex_rules") {
+        let find = ext_str(r, "find_regex");
+        if find.is_empty() { continue; }
+        tx.execute(
+            "INSERT INTO regex_rules(character_id,name,find_regex,replace_string,placement,enabled,level) \
+             VALUES(?1,?2,?3,?4,'2',?5,?6)",
+            params![id, ext_str(r, "name"), find, ext_str(r, "replace_string"),
+                enable_regex as i64, ext_level(r)],
+        ).map_err(db_err)?;
+    }
+    tx.execute(
+        "INSERT INTO character_extensions(character_id,package_id,source_sha256,manifest_json,created_at) \
+         VALUES(?1,?2,?3,?4,?5)",
+        params![
+            id,
+            ext_str(&m, "package_id"),
+            m.get("source").map(|s| ext_str(s, "sha256")).unwrap_or(""),
+            body.get("manifest_raw").and_then(|v| v.as_str()).unwrap_or(""),
+            now,
+        ],
+    ).map_err(db_err)?;
+    // 头像先落盘再提交；失败整包回滚不留半个 TA。
+    let mut written: Option<WrittenAvatar> = None;
+    if let Some(bytes) = avatar {
+        let target = avatar_dir_for_db(&state.db_path).join(format!("{id}.png"));
+        let pending = PendingAvatar { character_id: id, target: target.clone(), bytes };
+        match write_avatar_file(&pending) {
+            Ok(w) => {
+                written = Some(w);
+                tx.execute("UPDATE characters SET avatar_path=?1 WHERE id=?2",
+                    params![target.to_string_lossy().to_string(), id]).map_err(db_err)?;
+            }
+            Err(e) => {
+                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "db_error",
+                    &format!("头像保存失败，已取消导入：{e}")));
+            }
+        }
+    }
+    if let Err(e) = tx.commit() {
+        if let Some(w) = written { rollback_written_avatars(vec![w]); }
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()));
+    }
+    if let Some(w) = written {
+        if let Some(backup) = w.preserved { let _ = std::fs::remove_file(backup); }
+    }
+    app_log(&state.db_path, "INFO", "extensions.character.install",
+        &format!("角色扩展已入住：新 TA id={id}"));
+    let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
+    Ok((StatusCode::CREATED, Json(character_detail(&c))).into_response())
 }
 
 /// 导入预览：只校验不写库。指令类（词包）逐条列出，默认不生效。
@@ -8096,8 +8527,18 @@ async fn generate_diary_inner(
         let (life_text, life_ids) = life_context(&conn, &c, local_time.as_deref(), "diary");
         system.push_str(&life_text);
         system.push_str(&weather_context(&conn, &c, &get_setting(&conn, "user_city")));
+        // 0.1.10 日记改版：以 TA 自己的生活为主，用户只是生活一部分。
+        // 阶段越深用户占比自然升高，但自己的生活永不归零。
+        let stage = effective_stage(&c);
+        let user_share = match stage {
+            0 => "对方在你生活里还只是刚认识的人，日记里最多顺带提一句，主体是你自己的日子",
+            1 => "对方是熟悉的人了，可以自然提到，但主体仍是你自己的生活，大约七成写自己、三成写和对方有关的事",
+            2 => "对方已经走进你的日常，可以多写一点，但仍要留一半以上给你自己的工作、作息、身边人和小心事",
+            3 => "对方是你交心的人，日记里可以常有对方，但不要整篇围着对方转，你自己的生活和情绪同样要写",
+            _ => "对方已经是你生活的一部分，可以自然地多写，但你依然有自己的日子、朋友和心事，不要每篇只写对方",
+        };
         system.push_str(&format!(
-            "现在你要以第一人称写今天（{}年{}月{}日）的日记，记下今天和对方之间值得记住的事、你的心情和没说出口的话。\n",
+            "现在你要以第一人称写今天（{}年{}月{}日）的日记。日记写的是你自己的生活：你的工作或学业、作息、身边的人、今天发生的小事、你的心情和没说出口的话。{user_share}。不要把日记写成和对方的聊天记录复述，也不要每段都提到对方。\n",
             today.0, today.1, today.2
         ));
         if cap == Level::L1 {
@@ -8111,7 +8552,8 @@ async fn generate_diary_inner(
         );
         let mut messages = assemble_prompt(
             &system,
-            &[("user".to_string(), format!("今天你们聊了这些：\n{transcript}"))],
+            &[("user".to_string(), format!(
+                "今天你和对方聊了这些（这只是你今天生活的一部分，写日记时挑真正触动你的带一两处即可，不要逐条复述）：\n{transcript}"))],
         );
         push_post_history(&mut messages, &c, &user_name, false);
         (messages, profiles, c, user_name, cap, life_ids)
@@ -9006,6 +9448,7 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
                 "is_primary": p.is_primary,
                 "is_fallback": p.is_fallback,
                 "is_background": p.is_background,
+                "thinking_mode": p.thinking_mode,
                 "created_at": p.created_at,
                 "updated_at": p.updated_at,
             })
@@ -10819,8 +11262,8 @@ fn import_backup_value_inner(
                     .map(|idx| local_keys.remove(idx).3)
                     .unwrap_or_default();
                 tx.execute(
-                    "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,created_at,updated_at) \
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,thinking_mode,created_at,updated_at) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                     params![
                         name,
                         base_url,
@@ -10829,6 +11272,7 @@ fn import_backup_value_inner(
                         opt_bool(item, "is_primary").unwrap_or(false) as i64,
                         opt_bool(item, "is_fallback").unwrap_or(false) as i64,
                         opt_bool(item, "is_background").unwrap_or(false) as i64,
+                        normalize_thinking_mode(&v_str(item, "thinking_mode")),
                         created,
                         updated
                     ],
@@ -11735,4 +12179,114 @@ mod tests {
         assert!(text.contains("iVBORw0KGgoBAgME"));
     }
 
+    #[test]
+    fn sha256_and_thinking_body_0110() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let mut profile = ModelProfile {
+            id: 1, name: "ds".into(),
+            base_url: "https://api.deepseek.com".into(),
+            api_key: "k".into(), model: "deepseek-flash".into(),
+            is_primary: true, is_fallback: false, is_background: false,
+            thinking_mode: "off".into(), created_at: String::new(), updated_at: String::new(),
+        };
+        let body = model_request_body(&profile, vec![]);
+        assert_eq!(body["thinking"]["type"], "disabled");
+        profile.thinking_mode = "low".into();
+        let body = model_request_body(&profile, vec![]);
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert_eq!(body["reasoning_effort"], "low");
+        // 非 DeepSeek 不发 thinking，未知字段不冒拒收风险。
+        profile.base_url = "https://example.com".into();
+        profile.model = "other-model".into();
+        let body = model_request_body(&profile, vec![]);
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn character_extension_validate_0110() {
+        let manifest = json!({
+            "format": "tazai-extension", "format_version": 1,
+            "package_type": "character", "package_id": "pkg-1",
+            "character": {"name": "测试TA", "gender": "女", "age": 24,
+                "summary": "简介", "avatar": null},
+            "daily_persona": {"text": "性格温和", "provenance": "ai"},
+            "daily_life": {"text": "在书店工作", "provenance": "ai"},
+            "relationship_start": {"type_suggestion": "朋友"},
+            "theater": {"rules": {"text": "规则", "provenance": "ai"},
+                "openings": [{"title": "初见", "content": "你好", "level": "L0"}],
+                "status_fields": [{"label": "心情", "initial_value": "平静",
+                    "enabled": true, "level": "L0"}],
+                "regex_rules": []},
+            "world_book": [{"title": "书店", "keywords": ["书店"],
+                "content": "她在书店工作", "enabled": true, "constant": false,
+                "level": "L0", "probability": 100}],
+            "core_anchors": [{"category": "性格", "source_field": "description",
+                "text": "性格温和"}],
+            "source": {"sha256": "abc123", "original_creation": false},
+            "conversion_report": {"coverage": {"percent": 100.0,
+                "unplaced_segments": 0}}
+        });
+        let raw = manifest.to_string();
+        let body = json!({
+            "manifest_raw": raw,
+            "checksums": {"algorithm": "SHA-256",
+                "files": {"manifest.json": sha256_hex(raw.as_bytes())}}
+        });
+        let (m, avatar) = validate_character_extension(&body).unwrap();
+        assert_eq!(m["character"]["name"], "测试TA");
+        assert!(avatar.is_none());
+        // 指纹对不上整包拒绝。
+        let bad = json!({
+            "manifest_raw": raw,
+            "checksums": {"algorithm": "SHA-256",
+                "files": {"manifest.json": "00"}}
+        });
+        assert!(validate_character_extension(&bad).is_err());
+        // 版本太新拒绝并提示升级。
+        let mut newer = manifest.clone();
+        newer["format_version"] = json!(2);
+        let raw2 = newer.to_string();
+        let body2 = json!({
+            "manifest_raw": raw2,
+            "checksums": {"algorithm": "SHA-256",
+                "files": {"manifest.json": sha256_hex(raw2.as_bytes())}}
+        });
+        let err = validate_character_extension(&body2).unwrap_err();
+        assert!(err.contains("升级"), "{err}");
+        // 核心层为空拒绝。
+        let mut empty = manifest.clone();
+        empty["daily_persona"]["text"] = json!("");
+        let raw3 = empty.to_string();
+        let body3 = json!({
+            "manifest_raw": raw3,
+            "checksums": {"algorithm": "SHA-256",
+                "files": {"manifest.json": sha256_hex(raw3.as_bytes())}}
+        });
+        assert!(validate_character_extension(&body3).is_err());
+    }
+
+    #[test]
+    fn extension_examples_validate_0110() {
+        // docs/extensions 示例必须与现行校验对得上（功能扩展除外：
+        // 本体尚不支持，示例只是预留格式，必须被拒绝）。
+        for raw in [
+            include_str!("../../docs/extensions/示例-剧情扩展-山间小站.json"),
+            include_str!("../../docs/extensions/示例-生活扩展-小镇日常.json"),
+        ] {
+            let package: Value = serde_json::from_str(raw).unwrap();
+            crate::plugins::validate_package(&package).unwrap();
+        }
+        let manifest_raw = include_str!("../../docs/extensions/示例角色包/manifest.json");
+        let checksums: Value = serde_json::from_str(
+            include_str!("../../docs/extensions/示例角色包/checksums.json")).unwrap();
+        let body = json!({"manifest_raw": manifest_raw, "checksums": checksums});
+        let (m, _) = validate_character_extension(&body).unwrap();
+        assert_eq!(m["character"]["name"], "小满");
+        let func: Value = serde_json::from_str(
+            include_str!("../../docs/extensions/示例-功能扩展-预留格式-尚不可用.json")).unwrap();
+        assert!(crate::plugins::validate_package(&func).is_err());
+    }
 }

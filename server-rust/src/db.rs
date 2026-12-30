@@ -708,6 +708,7 @@ CREATE TABLE IF NOT EXISTS model_profiles (
     is_primary INTEGER NOT NULL DEFAULT 0,
     is_fallback INTEGER NOT NULL DEFAULT 0,
     is_background INTEGER NOT NULL DEFAULT 0,
+    thinking_mode TEXT NOT NULL DEFAULT 'off',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -1090,6 +1091,19 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
     )?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS theater_user_scenes (id INTEGER PRIMARY KEY AUTOINCREMENT, override_key TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', subtitle TEXT NOT NULL DEFAULT '', scene_prompt TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'L0', min_stage INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');",
+    ).map_err(|e| e.to_string())?;
+    // 0.1.10：角色扩展来源记录（包编号/原卡指纹/manifest 原文），
+    // 重复导入识别与核心锚点回查用；删 TA 随角色级联删除。
+    // 0.1.10：深度思考档位只加法补列，默认关。
+    ensure_column(
+        &conn,
+        "model_profiles",
+        "thinking_mode",
+        "ALTER TABLE model_profiles ADD COLUMN thinking_mode TEXT NOT NULL DEFAULT 'off'",
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS character_extensions (character_id INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE, package_id TEXT NOT NULL DEFAULT '', source_sha256 TEXT NOT NULL DEFAULT '', manifest_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
+         CREATE INDEX IF NOT EXISTS idx_character_extensions_pkg ON character_extensions(package_id);",
     ).map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS theater_personas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '');",

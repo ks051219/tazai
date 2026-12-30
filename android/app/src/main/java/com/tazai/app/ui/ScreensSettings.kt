@@ -85,7 +85,7 @@ fun SettingsHubScreen(onOpen: (SettingsPage) -> Unit) {
             SettingsEntry("聊天偏好", "每位角色主动找你的频率") { onOpen(SettingsPage.ChatPrefs) }
         }
         item {
-            SettingsEntry("插件", "导入数据包：剧场幕、世界书、词包、模板") { onOpen(SettingsPage.Plugins) }
+            SettingsEntry("扩展包", "角色 / 剧情 / 生活 / 功能扩展") { onOpen(SettingsPage.Plugins) }
         }
         item {
             SettingsEntry("模型与密钥", "角色说话用的模型，密钥只存本机") { onOpen(SettingsPage.Model) }
@@ -675,6 +675,7 @@ private fun ModelProfileForm(
         mutableStateOf(initial?.model?.ifBlank { DEFAULT_MODEL_NAME } ?: DEFAULT_MODEL_NAME)
     }
     var apiKey by remember { mutableStateOf("") }
+    var thinkingMode by remember { mutableStateOf(initial?.thinkingMode ?: "off") }
     var saving by remember { mutableStateOf(false) }
     var fetching by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
@@ -705,6 +706,7 @@ private fun ModelProfileForm(
             .put("name", name.trim())
             .put("base_url", baseUrl.trim())
             .put("model", model.trim())
+            .put("thinking_mode", thinkingMode)
         // 编辑时带上当前主用/备用标记，免得全量替换把角色清掉；
         // 新增不传，交给后端定（第一套通常自动成主用）。
         if (initial != null) {
@@ -786,6 +788,26 @@ private fun ModelProfileForm(
                     password = true,
                     keyboardType = KeyboardType.Password,
                 )
+                Spacer(Modifier.height(10.dp))
+                Text("深度思考", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "默认关，入戏更快。DeepSeek 默认开着且强度高，聊天剧场容易等很久；" +
+                        "关掉只影响思考过程，不影响人设。仅 DeepSeek 接口生效。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("off" to "关", "low" to "低", "high" to "高").forEach { (mode, label) ->
+                        if (thinkingMode == mode) {
+                            Button(
+                                onClick = { thinkingMode = mode },
+                                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                            ) { Text(label) }
+                        } else {
+                            OutlinedButton(onClick = { thinkingMode = mode }) { Text(label) }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "密钥只存本机，不随备份导出；列表里只显示已填和掩码。",

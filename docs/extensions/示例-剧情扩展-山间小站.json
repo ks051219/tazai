@@ -1,0 +1,40 @@
+{
+  "format": "tazai-plugin",
+  "format_version": 1,
+  "id": "com.example.story.mountain-station",
+  "name": "山间小站（剧情扩展示例）",
+  "version": "1.0.0",
+  "author": "TA在开发",
+  "description": "剧情扩展示例：两幕连载，演完第一幕解锁第二幕。导入后在小剧场选幕页出现。",
+  "contents": {
+    "scenes": [
+      {
+        "id": "station_arrival",
+        "title": "山间小站 · 抵达",
+        "subtitle": "末班车开走了",
+        "level": "L0",
+        "min_stage": 0,
+        "chapter": 1,
+        "goal": "在小站过夜前找到落脚处",
+        "end_condition": "决定今晚住处并安顿下来",
+        "scene_prompt": "傍晚的山间小站，末班车刚开走，下一班是明早。站外下起小雨，镇上只有一家小旅馆和一间亮着灯的面馆。目标是今晚有地方落脚；阻碍是旅馆只剩一间房、面馆快打烊。转折：站员老伯认出了你们其中一人。"
+      },
+      {
+        "id": "station_morning",
+        "title": "山间小站 · 清晨",
+        "subtitle": "第一班车进站前",
+        "level": "L0",
+        "min_stage": 0,
+        "chapter": 2,
+        "goal": "赶上清晨第一班车，或决定多留一天",
+        "end_condition": "做出去留决定并付诸行动",
+        "ending_name": "山里的清晨",
+        "scene_prompt": "天刚亮，山雾还没散，第一班车半小时后进站。昨晚的落脚处、老伯的话、没说完的事都在心里。目标是决定走还是留；阻碍是车不等人、镇上清晨集市刚开。转折：广播里念到了一个熟悉的名字。"
+      }
+    ],
+    "world_entries": [],
+    "prompt_packs": [],
+    "personality_templates": [],
+    "status_field_templates": []
+  }
+}

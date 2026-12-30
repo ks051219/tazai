@@ -144,4 +144,91 @@ object PluginZip {
         }
         return out.toByteArray()
     }
+
+    /** 角色扩展包（0.1.10）：manifest.json + checksums.json + 可选头像。 */
+    data class CharacterResult(
+        val manifestRaw: String,
+        val checksumsJson: String,
+        val avatarBase64: String?,
+    ) {
+        fun bodyJson(): JSONObject {
+            val body = JSONObject()
+                .put("manifest_raw", manifestRaw)
+                .put("checksums", JSONObject(checksumsJson))
+            if (avatarBase64 != null) body.put("avatar_base64", avatarBase64)
+            return body
+        }
+    }
+
+    /** zip 里是否有 manifest.json（角色扩展标志）。 */
+    fun hasManifest(bytes: ByteArray): Boolean {
+        ZipInputStream(java.io.ByteArrayInputStream(bytes).buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: return false
+                val name = entry.name.replace('\\', '/').trim()
+                    .split('/').filter { it.isNotEmpty() && it != "." }.joinToString("/")
+                if (name == "manifest.json") return true
+            }
+        }
+    }
+
+    /**
+     * 读角色扩展 zip：文件 ≤10 个、解压总 ≤25MB、头像 ≤2MB，
+     * 路径穿越整包拒绝；指纹由后端复算，这里只负责安全解包。
+     */
+    fun readCharacter(input: InputStream): CharacterResult {
+        var manifest: String? = null
+        var checksums: String? = null
+        var avatar: ByteArray? = null
+        var fileCount = 0
+        var totalBytes = 0L
+        ZipInputStream(input.buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.isDirectory) continue
+                fileCount++
+                if (fileCount > 10) {
+                    throw IllegalArgumentException("这个角色包里文件太多（超过 10 个），已拒绝导入。")
+                }
+                val rawName = entry.name
+                if (rawName.contains('\\') || rawName.startsWith("/") ||
+                    rawName.split('/').any { it == ".." }
+                ) {
+                    throw IllegalArgumentException("这个角色包路径不安全，已拒绝导入。")
+                }
+                val name = rawName.trim().split('/')
+                    .filter { it.isNotEmpty() && it != "." }.joinToString("/")
+                val cap = when {
+                    name == "avatar.png" || name == "avatar.jpg" || name == "avatar.jpeg" ->
+                        2L * 1024 * 1024
+                    else -> 20L * 1024 * 1024
+                }
+                val bytes = readEntry(zip, cap) { chunk ->
+                    totalBytes += chunk
+                    if (totalBytes > 25L * 1024 * 1024) {
+                        throw IllegalArgumentException("这个角色包太大了（超过 25MB），已拒绝导入。")
+                    }
+                }
+                when (name) {
+                    "manifest.json" -> manifest = bytes.toString(Charsets.UTF_8)
+                    "checksums.json" -> checksums = bytes.toString(Charsets.UTF_8)
+                    "avatar.png", "avatar.jpg", "avatar.jpeg" -> avatar = bytes
+                    "original_card.json" -> Unit // 原卡只作留存，不送后端生效
+                    else -> throw IllegalArgumentException(
+                        "这个角色包里有不认识的文件「$name」，已拒绝导入。"
+                    )
+                }
+                zip.closeEntry()
+            }
+        }
+        val m = manifest
+            ?: throw IllegalArgumentException("这个 zip 根目录没有 manifest.json，不是角色扩展包。")
+        val c = checksums
+            ?: throw IllegalArgumentException("这个角色包缺少校验文件 checksums.json，已拒绝导入。")
+        return CharacterResult(
+            manifestRaw = m,
+            checksumsJson = c,
+            avatarBase64 = avatar?.let { Base64.encodeToString(it, Base64.NO_WRAP) },
+        )
+    }
 }
