@@ -161,17 +161,7 @@ fun AppearancePanel(characters: List<CharacterItem>, showMessage: (String) -> Un
     val globalKey = remember(ThemeStore.themes, Palette.activeThemeKey) {
         ThemeStore.globalKey(context)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        AppearanceBaseOption(
-            "暖纸", "浅色 · 白天", globalKey.isEmpty() && !Palette.isDark,
-            Color(0xFFF7F1E6), Modifier.weight(1f),
-        ) { ThemeStore.selectBaseAppearance(context, dark = false) }
-        AppearanceBaseOption(
-            "深茶墨", "深色 · 夜里", globalKey.isEmpty() && Palette.isDark &&
-                Palette.activeThemeKey.isEmpty(),
-            Color(0xFF241D16), Modifier.weight(1f),
-        ) { ThemeStore.selectBaseAppearance(context, dark = true) }
-    }
+    AppearanceBaseRow(globalKey, context)
     Spacer(Modifier.height(10.dp))
     ThemePackList(globalKey) { spec ->
         ThemeStore.selectGlobalTheme(context, spec)
@@ -189,6 +179,22 @@ fun AppearancePanel(characters: List<CharacterItem>, showMessage: (String) -> Un
             "节日主题到了日子会自动换上，过完自动换回。",
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
+}
+
+/** 暖纸/深茶墨二选一行（从 AppearancePanel 拆出，纯 UI）。 */
+@Composable
+private fun AppearanceBaseRow(globalKey: String, context: Context) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        AppearanceBaseOption(
+            "暖纸", "浅色 · 白天", globalKey.isEmpty() && !Palette.isDark,
+            Color(0xFFF7F1E6), Modifier.weight(1f),
+        ) { ThemeStore.selectBaseAppearance(context, dark = false) }
+        AppearanceBaseOption(
+            "深茶墨", "深色 · 夜里", globalKey.isEmpty() && Palette.isDark &&
+                Palette.activeThemeKey.isEmpty(),
+            Color(0xFF241D16), Modifier.weight(1f),
+        ) { ThemeStore.selectBaseAppearance(context, dark = true) }
+    }
 }
 
 @Composable
@@ -261,11 +267,7 @@ private fun ThemePackRow(spec: ThemeSpec, selected: Boolean, onClick: () -> Unit
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                listOf(
-                    spec.pluginName.takeIf { it.isNotBlank() },
-                    spec.festivalDate.takeIf { it.isNotBlank() }
-                        ?.let { "节日 $it" + if (spec.festivalAdvanceDays > 0) "，提前 ${spec.festivalAdvanceDays} 天" else "" },
-                ).filterNotNull().joinToString(" · ").ifBlank { "扩展包主题" },
+                themePackSubtitle(spec),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
@@ -273,6 +275,13 @@ private fun ThemePackRow(spec: ThemeSpec, selected: Boolean, onClick: () -> Unit
         if (selected) Text("✓", color = Palette.Accent, fontWeight = FontWeight.Bold)
     }
 }
+
+/** 主题行副标题：来源包名 + 节日窗（从 ThemePackRow 拆出，纯文本拼装）。 */
+private fun themePackSubtitle(spec: ThemeSpec): String = listOf(
+    spec.pluginName.takeIf { it.isNotBlank() },
+    spec.festivalDate.takeIf { it.isNotBlank() }
+        ?.let { "节日 $it" + if (spec.festivalAdvanceDays > 0) "，提前 ${spec.festivalAdvanceDays} 天" else "" },
+).filterNotNull().joinToString(" · ").ifBlank { "扩展包主题" }
 
 @Composable
 private fun ThemeSwatches(spec: ThemeSpec) {
@@ -343,16 +352,24 @@ private fun CharacterBindingRow(
         ThemedMenu(
             expanded = open,
             onDismiss = { open = false },
-            items = listOf(
-                ThemedMenuItem(if (boundKey.isEmpty()) "✓" else "　", "跟随全局") {
-                    open = false; onBind(null)
-                },
-            ) + ThemeStore.themes.map { spec ->
-                ThemedMenuItem(if (spec.key == boundKey) "✓" else "　", spec.name) {
-                    open = false; onBind(spec)
-                }
+            items = bindingMenuItems(boundKey) { spec ->
+                open = false; onBind(spec)
             },
         )
+    }
+}
+
+/** 角色绑定菜单项：跟随全局 + 全部主题（从 CharacterBindingRow 拆出）。 */
+private fun bindingMenuItems(
+    boundKey: String,
+    onPick: (ThemeSpec?) -> Unit,
+): List<ThemedMenuItem> = listOf(
+    ThemedMenuItem(if (boundKey.isEmpty()) "✓" else "　", "跟随全局") {
+        onPick(null)
+    },
+) + ThemeStore.themes.map { spec ->
+    ThemedMenuItem(if (spec.key == boundKey) "✓" else "　", spec.name) {
+        onPick(spec)
     }
 }
 
@@ -361,6 +378,26 @@ private fun CharacterBindingRow(
 private fun FontScaleSlider() {
     val context = LocalContext.current
     val level = Palette.fontScaleLevel
+    FontScaleHeader(level)
+    Slider(
+        value = level.toFloat(),
+        onValueChange = { ThemeStore.setFontLevel(context, it.toInt().coerceIn(0, 3)) },
+        valueRange = 0f..3f,
+        steps = 2,
+        colors = SliderDefaults.colors(
+            thumbColor = Palette.Accent,
+            activeTrackColor = Palette.Accent,
+            inactiveTrackColor = Palette.Line,
+        ),
+    )
+    FontScaleLabels(level)
+    Spacer(Modifier.height(10.dp))
+    FontScalePreview()
+}
+
+/** 字号标题行（从 FontScaleSlider 拆出，纯 UI）。 */
+@Composable
+private fun FontScaleHeader(level: Int) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
@@ -377,17 +414,11 @@ private fun FontScaleSlider() {
             fontWeight = FontWeight.Bold,
         )
     }
-    Slider(
-        value = level.toFloat(),
-        onValueChange = { ThemeStore.setFontLevel(context, it.toInt().coerceIn(0, 3)) },
-        valueRange = 0f..3f,
-        steps = 2,
-        colors = SliderDefaults.colors(
-            thumbColor = Palette.Accent,
-            activeTrackColor = Palette.Accent,
-            inactiveTrackColor = Palette.Line,
-        ),
-    )
+}
+
+/** 字号四档刻度标签（从 FontScaleSlider 拆出，纯 UI，防大方法寄存器溢出）。 */
+@Composable
+private fun FontScaleLabels(level: Int) {
     Row(Modifier.fillMaxWidth()) {
         FONT_LEVEL_LABELS.forEachIndexed { i, label ->
             Text(
@@ -405,8 +436,11 @@ private fun FontScaleSlider() {
             )
         }
     }
-    Spacer(Modifier.height(10.dp))
-    // 预览气泡：字号与当前主题气泡样子一起看。
+}
+
+/** 字号预览气泡：字号与当前主题气泡样子一起看（从 FontScaleSlider 拆出）。 */
+@Composable
+private fun FontScalePreview() {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
         Box(
             Modifier.clip(bubbleShape(mine = false))

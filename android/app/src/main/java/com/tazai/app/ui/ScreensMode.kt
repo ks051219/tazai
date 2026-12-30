@@ -54,27 +54,37 @@ fun ModePicker(
             ) { onChange(value, defaultModeSwitches(value)) }
         }
         if (showSwitches) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "单项开关（改了不影响上面的预设名）",
-                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-            )
-            ModeSwitchRow("主动找我", "TA 会按主动频率先开口", switches.proactive) {
-                onChange(current, switches.copy(proactive = it))
-            }
-            ModeSwitchRow("长期记忆", "记住重要的事，小事慢慢淡去", switches.memory) {
-                onChange(current, switches.copy(memory = it))
-            }
-            ModeSwitchRow("写日记", "TA 把日子写进手账", switches.diary) {
-                onChange(current, switches.copy(diary = it))
-            }
-            ModeSwitchRow("关系成长", "亲近程度与阶段随相处变化", switches.growth) {
-                onChange(current, switches.copy(growth = it))
-            }
-            ModeSwitchRow("随机事件", "扩展包的随机事件会找上 TA", switches.randomEvents) {
-                onChange(current, switches.copy(randomEvents = it))
-            }
+            ModeSwitchList(current, switches, onChange)
         }
+    }
+}
+
+/** 模式单项开关组（从 ModePicker 拆出，纯 UI，防大方法寄存器溢出）。 */
+@Composable
+private fun ModeSwitchList(
+    current: String,
+    switches: ModeSwitches,
+    onChange: (String, ModeSwitches) -> Unit,
+) {
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "单项开关（改了不影响上面的预设名）",
+        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+    )
+    ModeSwitchRow("主动找我", "TA 会按主动频率先开口", switches.proactive) {
+        onChange(current, switches.copy(proactive = it))
+    }
+    ModeSwitchRow("长期记忆", "记住重要的事，小事慢慢淡去", switches.memory) {
+        onChange(current, switches.copy(memory = it))
+    }
+    ModeSwitchRow("写日记", "TA 把日子写进手账", switches.diary) {
+        onChange(current, switches.copy(diary = it))
+    }
+    ModeSwitchRow("关系成长", "亲近程度与阶段随相处变化", switches.growth) {
+        onChange(current, switches.copy(growth = it))
+    }
+    ModeSwitchRow("随机事件", "扩展包的随机事件会找上 TA", switches.randomEvents) {
+        onChange(current, switches.copy(randomEvents = it))
     }
 }
 

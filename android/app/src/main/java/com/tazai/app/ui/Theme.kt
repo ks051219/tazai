@@ -215,25 +215,31 @@ private fun themeFontFamily(name: String, serifDefault: Boolean): FontFamily = w
     else -> if (serifDefault) FontFamily.Serif else FontFamily.Default
 }
 
+/** 单个文本样式（从 typography 拆出，防大方法寄存器溢出；参数与原构造一致）。 */
+private fun textStyleOf(
+    family: FontFamily,
+    size: androidx.compose.ui.unit.TextUnit,
+    weight: FontWeight? = null,
+    lineHeight: androidx.compose.ui.unit.TextUnit =
+        androidx.compose.ui.unit.TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    fontFamily = family,
+    fontWeight = weight,
+    fontSize = size,
+    lineHeight = lineHeight,
+)
+
 private fun typography(fontName: String): Typography {
     val head = themeFontFamily(fontName, serifDefault = true)
     val body = themeFontFamily(fontName, serifDefault = false)
     return Typography(
-        headlineMedium = TextStyle(
-            fontFamily = head, fontWeight = FontWeight.SemiBold, fontSize = 26.sp,
-        ),
-        titleLarge = TextStyle(
-            fontFamily = head, fontWeight = FontWeight.SemiBold, fontSize = 21.sp,
-        ),
-        titleMedium = TextStyle(
-            fontFamily = body, fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
-        ),
-        bodyLarge = TextStyle(fontFamily = body, fontSize = 16.sp, lineHeight = 24.sp),
-        bodyMedium = TextStyle(fontFamily = body, fontSize = 15.sp, lineHeight = 22.sp),
-        bodySmall = TextStyle(fontFamily = body, fontSize = 13.sp, lineHeight = 19.sp),
-        labelMedium = TextStyle(
-            fontFamily = body, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-        ),
+        headlineMedium = textStyleOf(head, 26.sp, FontWeight.SemiBold),
+        titleLarge = textStyleOf(head, 21.sp, FontWeight.SemiBold),
+        titleMedium = textStyleOf(body, 17.sp, FontWeight.SemiBold),
+        bodyLarge = textStyleOf(body, 16.sp, lineHeight = 24.sp),
+        bodyMedium = textStyleOf(body, 15.sp, lineHeight = 22.sp),
+        bodySmall = textStyleOf(body, 13.sp, lineHeight = 19.sp),
+        labelMedium = textStyleOf(body, 13.sp, FontWeight.Medium),
     )
 }
 

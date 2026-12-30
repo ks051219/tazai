@@ -651,84 +651,8 @@ private fun PluginImportConfirmDialog(
         onDismiss = onDismiss,
         content = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                val meta = listOf(
-                    "版本 ${preview.version}",
-                    preview.author.takeIf { it.isNotBlank() }?.let { "作者 $it" } ?: "",
-                    if (preview.alreadyInstalled) "已装 ${preview.installedVersion}，安装将覆盖更新" else "",
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-                Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-                if (preview.description.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(preview.description, style = MaterialTheme.typography.bodyMedium)
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "包里有：" + pluginCountsText(
-                        preview.sceneCount, preview.worldCount, preview.packCount,
-                        preview.personalityCount, preview.statusTemplateCount,
-                        preview.lifeEventCount, preview.routineCount,
-                        preview.festivalCount, preview.growthRouteCount,
-                        preview.tonePackCount, preview.memoryTraitCount,
-                        preview.randomEventCount, preview.themeCount,
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (preview.attachmentCount > 0) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "附件场景图 ${preview.attachmentCount} 张" +
-                            "（共 ${preview.attachmentTotalBytes / 1024} KB），会存到本机。",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                if (ignoredCount > 0) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "zip 里有 $ignoredCount 个不是图片的文件，已忽略不导入。",
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                    )
-                }
-                preview.warnings.forEach { warning ->
-                    Spacer(Modifier.height(6.dp))
-                    Text("⚠ $warning", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
-                }
-                if (preview.instructions.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
-                    Text("指令内容（词包）", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "词包会直接影响角色说话方式，默认不生效。你确认内容没问题再勾选开启，装好后也能在管理里改。",
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                    )
-                    preview.instructions.forEach { instruction ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = instruction.id in checked,
-                                onCheckedChange = { on ->
-                                    if (on) checked.add(instruction.id)
-                                    else checked.remove(instruction.id)
-                                },
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(instruction.name, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    instructionHint(instruction),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Palette.Muted,
-                                )
-                                if (instruction.preview.isNotBlank()) {
-                                    Text(
-                                        instruction.preview,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Palette.Muted,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                PluginImportMeta(preview, ignoredCount)
+                PluginInstructionList(preview.instructions, checked)
             }
         },
         buttons = {
@@ -808,61 +732,7 @@ private fun CharacterExtensionConfirmDialog(
         onDismiss = onDismiss,
         content = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                val meta = listOf(
-                    preview.gender.takeIf { it.isNotBlank() } ?: "",
-                    preview.age?.let { "$it 岁" } ?: "",
-                    if (preview.hasAvatar) "带头像" else "无头像",
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-                Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-                if (preview.summary.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(preview.summary, style = MaterialTheme.typography.bodyMedium)
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "包里有：日常人设 ${preview.personaChars} 字、TA 日常 ${preview.lifeChars} 字、" +
-                        "世界书 ${preview.worldBookCount} 条、开场白 ${preview.openingCount} 条、" +
-                        "状态字段 ${preview.statusLabels.size} 个、简单正则 ${preview.regexCount} 条、" +
-                        "核心原文锚点 ${preview.coreAnchorCount} 段。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (preview.statusLabels.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "状态字段：" + preview.statusLabels.joinToString("、"),
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                    )
-                }
-                preview.coveragePercent?.let { pct ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "原卡覆盖率 ${"%.0f".format(pct)}%" +
-                            (preview.unplacedSegments?.let { "，未归位 $it 段" } ?: "") + "。",
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                    )
-                }
-                if (preview.multiCharacter) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "这是多角色卡：以「${preview.name}」为 TA 入住" +
-                            if (preview.otherCharacters.isNotEmpty()) {
-                                "，其他人物（${preview.otherCharacters.joinToString("、")}）进 TA 的日常与世界书。"
-                            } else "。",
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                    )
-                }
-                preview.duplicateName?.let { dup ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "⚠ 你已经有一位 TA 来自同一个包（「$dup」）。继续会再新建一位，绝不覆盖已养成的 TA。",
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
-                    )
-                }
-                (preview.warnings + preview.dropped.map { "丢弃：$it" } +
-                    preview.unsupported.map { "不支持：$it" }).forEach { line ->
-                    Spacer(Modifier.height(6.dp))
-                    Text("⚠ $line", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
-                }
+                CharacterExtensionMeta(preview)
                 Spacer(Modifier.height(12.dp))
                 LabeledField(
                     "你们的关系起点", relationship, { relationship = it },
@@ -910,4 +780,155 @@ private fun CharacterExtensionConfirmDialog(
             )
         },
     )
+}
+
+/** 角色扩展入住预览明示（从 CharacterExtensionConfirmDialog 拆出，纯 UI）。 */
+@Composable
+private fun CharacterExtensionMeta(preview: CharacterExtensionPreview) {
+    val meta = listOf(
+        preview.gender.takeIf { it.isNotBlank() } ?: "",
+        preview.age?.let { "$it 岁" } ?: "",
+        if (preview.hasAvatar) "带头像" else "无头像",
+    ).filter { it.isNotBlank() }.joinToString(" · ")
+    Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+    if (preview.summary.isNotBlank()) {
+        Spacer(Modifier.height(6.dp))
+        Text(preview.summary, style = MaterialTheme.typography.bodyMedium)
+}
+Spacer(Modifier.height(10.dp))
+Text(
+    "包里有：日常人设 ${preview.personaChars} 字、TA 日常 ${preview.lifeChars} 字、" +
+        "世界书 ${preview.worldBookCount} 条、开场白 ${preview.openingCount} 条、" +
+        "状态字段 ${preview.statusLabels.size} 个、简单正则 ${preview.regexCount} 条、" +
+        "核心原文锚点 ${preview.coreAnchorCount} 段。",
+    style = MaterialTheme.typography.bodyMedium,
+)
+if (preview.statusLabels.isNotEmpty()) {
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "状态字段：" + preview.statusLabels.joinToString("、"),
+        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+    )
+}
+preview.coveragePercent?.let { pct ->
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "原卡覆盖率 ${"%.0f".format(pct)}%" +
+            (preview.unplacedSegments?.let { "，未归位 $it 段" } ?: "") + "。",
+        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+    )
+}
+if (preview.multiCharacter) {
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "这是多角色卡：以「${preview.name}」为 TA 入住" +
+            if (preview.otherCharacters.isNotEmpty()) {
+                "，其他人物（${preview.otherCharacters.joinToString("、")}）进 TA 的日常与世界书。"
+            } else "。",
+        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+    )
+}
+preview.duplicateName?.let { dup ->
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "⚠ 你已经有一位 TA 来自同一个包（「$dup」）。继续会再新建一位，绝不覆盖已养成的 TA。",
+        style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
+    )
+}
+(preview.warnings + preview.dropped.map { "丢弃：$it" } +
+    preview.unsupported.map { "不支持：$it" }).forEach { line ->
+    Spacer(Modifier.height(6.dp))
+    Text("⚠ $line", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
+}
+}
+
+/** 插件导入预览明示（从 PluginImportConfirmDialog 拆出，纯 UI）。 */
+@Composable
+private fun PluginImportMeta(preview: PluginPreview, ignoredCount: Int) {
+    val meta = listOf(
+        "版本 ${preview.version}",
+        preview.author.takeIf { it.isNotBlank() }?.let { "作者 $it" } ?: "",
+        if (preview.alreadyInstalled) "已装 ${preview.installedVersion}，安装将覆盖更新" else "",
+    ).filter { it.isNotBlank() }.joinToString(" · ")
+    Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+    if (preview.description.isNotBlank()) {
+        Spacer(Modifier.height(6.dp))
+        Text(preview.description, style = MaterialTheme.typography.bodyMedium)
+}
+Spacer(Modifier.height(10.dp))
+Text(
+    "包里有：" + pluginCountsText(
+        preview.sceneCount, preview.worldCount, preview.packCount,
+        preview.personalityCount, preview.statusTemplateCount,
+        preview.lifeEventCount, preview.routineCount,
+        preview.festivalCount, preview.growthRouteCount,
+        preview.tonePackCount, preview.memoryTraitCount,
+        preview.randomEventCount, preview.themeCount,
+    ),
+    style = MaterialTheme.typography.bodyMedium,
+)
+if (preview.attachmentCount > 0) {
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "附件场景图 ${preview.attachmentCount} 张" +
+            "（共 ${preview.attachmentTotalBytes / 1024} KB），会存到本机。",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+}
+if (ignoredCount > 0) {
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "zip 里有 $ignoredCount 个不是图片的文件，已忽略不导入。",
+        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+    )
+}
+preview.warnings.forEach { warning ->
+    Spacer(Modifier.height(6.dp))
+    Text("⚠ $warning", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
+}
+}
+
+/** 插件指令勾选区（从 PluginImportConfirmDialog 拆出，纯 UI）。 */
+@Composable
+private fun PluginInstructionList(
+    instructions: List<PluginInstruction>,
+    checked: androidx.compose.runtime.snapshots.SnapshotStateList<String>,
+) {
+    if (instructions.isNotEmpty()) {
+        Spacer(Modifier.height(14.dp))
+        Text("指令内容（词包）", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "词包会直接影响角色说话方式，默认不生效。你确认内容没问题再勾选开启，装好后也能在管理里改。",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        )
+        instructions.forEach { instruction ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    checked = instruction.id in checked,
+                    onCheckedChange = { on ->
+                        if (on) checked.add(instruction.id)
+                        else checked.remove(instruction.id)
+                    },
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(instruction.name, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        instructionHint(instruction),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Palette.Muted,
+                    )
+                    if (instruction.preview.isNotBlank()) {
+                        Text(
+                            instruction.preview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Palette.Muted,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
