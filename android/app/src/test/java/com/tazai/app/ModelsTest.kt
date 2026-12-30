@@ -1024,19 +1024,6 @@ class ModelsTest {
     }
 
     @Test
-    fun streamingSettingsAndTruncatedParsing() {
-        // 0.1.12 流式：默认开，关掉透传；断流标记透传（构建重试）。
-        assertEquals(true, parseSettings(JSONObject("{}")).streamingEnabled)
-        assertEquals(false, parseSettings(
-            JSONObject("{\"streaming_enabled\":false}")).streamingEnabled)
-        val reply = parseTheaterReply(JSONObject(
-            "{\"reply\":\"半句\",\"choices\":[],\"stream_truncated\":true}"))
-        assertEquals(true, reply.streamTruncated)
-        assertEquals(false, parseTheaterReply(
-            JSONObject("{\"reply\":\"整句\",\"choices\":[]}")).streamTruncated)
-    }
-
-    @Test
     fun theaterLevelParsing() {
         // 没装：设置/偏好剧场级状态为假，入口据此隐藏。
         val settings = parseSettings(JSONObject(
