@@ -1025,7 +1025,7 @@ class ModelsTest {
 
     @Test
     fun streamingSettingsAndTruncatedParsing() {
-        // 0.1.12 流式：默认开，关掉透传；断流标记透传。
+        // 0.1.12 流式：默认开，关掉透传；断流标记透传（构建重试）。
         assertEquals(true, parseSettings(JSONObject("{}")).streamingEnabled)
         assertEquals(false, parseSettings(
             JSONObject("{\"streaming_enabled\":false}")).streamingEnabled)
