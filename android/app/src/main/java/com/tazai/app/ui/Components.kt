@@ -74,13 +74,6 @@ private val avatarBitmapCache =
         }
     )
 
-/** 只查缓存不解码：组合期先拿现成的，没有就首字占位等异步解码（B批）。 */
-private fun peekAvatarBitmap(path: String): android.graphics.Bitmap? {
-    val file = File(path)
-    val key = path + "@" + file.lastModified() + ":" + file.length()
-    return avatarBitmapCache[key]
-}
-
 private fun cachedAvatarBitmap(path: String): android.graphics.Bitmap? {
     val file = File(path)
     val key = path + "@" + file.lastModified() + ":" + file.length()
@@ -103,17 +96,80 @@ private fun cachedAvatarBitmap(path: String): android.graphics.Bitmap? {
     return bitmap
 }
 
+/**
+ * 降采样倍数（0.1.17）：按长边算，解码后长边不小于 maxDim 的
+ * 最大 2 的幂倍数；宽幅图也不会因短边小而全尺寸解码。
+ * 尺寸认不出（<=0）或本就不大时返回 1。
+ */
+fun imageSampleSize(width: Int, height: Int, maxDim: Int): Int {
+    if (width <= 0 || height <= 0 || maxDim <= 0) return 1
+    val longest = maxOf(width, height)
+    var sample = 1
+    while (longest / (sample * 2) >= maxDim) sample *= 2
+    return sample
+}
+
+/** 字节图解码并降采样到长边约 maxDim；认不出返回 null，不抛。 */
+internal fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int): android.graphics.Bitmap? =
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size,
+            BitmapFactory.Options().apply {
+                inSampleSize = imageSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            },
+        )
+    }.getOrNull()
+
+/** 文件图解码并降采样到长边约 maxDim；文件不在/认不出返回 null，不抛。 */
+internal fun decodeSampledBitmapFile(path: String, maxDim: Int): android.graphics.Bitmap? =
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        BitmapFactory.decodeFile(
+            path,
+            BitmapFactory.Options().apply {
+                inSampleSize = imageSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            },
+        )
+    }.getOrNull()
+
+/**
+ * 小型位图 LRU（0.1.17 主题背景/场景图共用）：进程内缓存，
+ * 切页回来先拿现成的，不重复取图/解码；超上限淘汰最久未用。
+ */
+internal class BitmapLruCache(private val maxEntries: Int) {
+    private val map = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, android.graphics.Bitmap>(8, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, android.graphics.Bitmap>?,
+            ): Boolean = size > maxEntries
+        }
+    )
+
+    operator fun get(key: String): android.graphics.Bitmap? = map[key]
+
+    fun put(key: String, bitmap: android.graphics.Bitmap) {
+        map[key] = bitmap
+    }
+}
+
 /** 头像：有图用图，没有用名字首字。名字永远读角色数据，不写死。 */
 @Composable
 fun Avatar(name: String, avatarPath: String, size: Int = 52) {
     // 首解移后台 IO（B批）：组合期只查缓存，未解码先首字占位。
     // key 带 mtime+大小：同路径换图也重新解码，不显示旧图。
-    val avatarKey = if (avatarPath.isBlank()) "" else {
-        val f = File(avatarPath)
-        avatarPath + "@" + f.lastModified() + ":" + f.length()
+    // 0.1.17：文件 stat 只在路径变化时做一次，不再每次重组都摸磁盘
+    // （聊天列表每条气泡一个头像，重组时成串 stat 是滚动卡顿来源之一）。
+    val avatarKey = remember(avatarPath) {
+        if (avatarPath.isBlank()) "" else {
+            val f = File(avatarPath)
+            avatarPath + "@" + f.lastModified() + ":" + f.length()
+        }
     }
     val bitmapState = produceState<android.graphics.Bitmap?>(
-        initialValue = if (avatarPath.isNotBlank()) peekAvatarBitmap(avatarPath) else null,
+        initialValue = if (avatarKey.isNotBlank()) avatarBitmapCache[avatarKey] else null,
         avatarKey,
     ) {
         value = if (avatarPath.isNotBlank()) {

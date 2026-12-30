@@ -1,13 +1,14 @@
 package com.tazai.app.ui
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -79,7 +79,15 @@ fun GreetingEditDeleteDialogs(
     }
 }
 
-/** 场景图（0.1.9 zip 附件）：异步取图解码，失败就不显示，不挡演出。 */
+/** 场景图进程内缓存（0.1.17）：同图只取一次、只解码一次。 */
+private val sceneImageCache = BitmapLruCache(12)
+
+/**
+ * 场景图（0.1.9 zip 附件）：异步取图解码，失败就不显示，不挡演出。
+ * 0.1.17：降采样到长边约 1080（原图可能是几千像素，整图解码
+ * 又慢又占内存）+ 进程内缓存（选幕↔演出往返不重复取图）+
+ * 加载中先占住调用方给的固定高度，图到不跳高；真失败才收起。
+ */
 @Composable
 fun PluginSceneImage(
     pluginId: String,
@@ -87,25 +95,35 @@ fun PluginSceneImage(
     modifier: Modifier = Modifier,
 ) {
     if (pluginId.isBlank() || imagePath.isBlank()) return
-    var bitmap by remember(pluginId, imagePath) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(pluginId, imagePath) {
-        bitmap = withContext(Dispatchers.IO) {
+    val cacheKey = "$pluginId|$imagePath"
+    var bitmap by remember(cacheKey) { mutableStateOf(sceneImageCache[cacheKey]) }
+    var failed by remember(cacheKey) { mutableStateOf(false) }
+    LaunchedEffect(cacheKey) {
+        if (bitmap != null) return@LaunchedEffect
+        val decoded = withContext(Dispatchers.IO) {
             runCatching {
                 val bytes = Api.pluginAttachment(pluginId, imagePath)
                     ?: return@runCatching null
-                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    ?: return@runCatching null
-                decoded.asImageBitmap()
+                decodeSampledBitmap(bytes, 1080)
             }.getOrNull()
         }
+        if (decoded != null) {
+            sceneImageCache.put(cacheKey, decoded)
+            bitmap = decoded
+        } else {
+            failed = true
+        }
     }
-    bitmap?.let { bmp ->
-        Image(
-            bitmap = bmp,
-            contentDescription = "场景图",
-            modifier = modifier,
-            contentScale = ContentScale.Crop,
-        )
+    if (failed && bitmap == null) return
+    Box(modifier.background(Palette.AccentSoft.copy(alpha = 0.35f))) {
+        bitmap?.let { bmp ->
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "场景图",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        }
     }
 }
 
@@ -149,8 +167,17 @@ fun TheaterSettlementCard(
             .background(cardColor, RoundedCornerShape(18.dp))
             .padding(16.dp),
     ) {
+        if (settlement.failedMessage.isNotBlank()) {
+            Text(
+                settlement.failedMessage,
+                color = textColor,
+                fontSize = 14.sp,
+            )
+        }
         Text(
-            if (settlement.chapter > 0) {
+            if (settlement.failedMessage.isNotBlank()) {
+                "本幕结算没保存上"
+            } else if (settlement.chapter > 0) {
                 "第${settlement.chapter}章完成 · ${settlement.title}"
             } else {
                 "本幕完成 · ${settlement.title}"

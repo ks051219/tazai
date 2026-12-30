@@ -141,9 +141,20 @@ pub fn theater_level_prompt_pack(conn: &Connection) -> Option<String> {
 }
 
 /// 写回剧场级词包编辑并确保它已勾选生效。没装 L2 词包返回 false。
+/// 这是用户在设置页主动编辑的路径，勾选生效是用户本意。
 pub fn set_theater_level_prompt_pack(
     conn: &Connection,
     content: &str,
+) -> Result<bool, String> {
+    write_theater_level_prompt_pack(conn, content, true)
+}
+
+/// 写剧场级词包内容；enable=false 时只写内容、不勾选启用
+/// （旧词包迁移用：不擅自启用）。没装 L2 词包返回 false。
+fn write_theater_level_prompt_pack(
+    conn: &Connection,
+    content: &str,
+    enable: bool,
 ) -> Result<bool, String> {
     let Some((plugin_id, pack_id, _)) = theater_level_pack_target(conn) else {
         return Ok(false);
@@ -158,7 +169,7 @@ pub fn set_theater_level_prompt_pack(
             }
         }
     }
-    if !plugin.enabled_instructions.iter().any(|id| id == &pack_id) {
+    if enable && !plugin.enabled_instructions.iter().any(|id| id == &pack_id) {
         plugin.enabled_instructions.push(pack_id);
     }
     conn.execute(
@@ -1018,9 +1029,17 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
             ));
         }
         // 背景：对象 {type:color,value:#hex} / {type:image,path:assets/x.png}，
-        // 也收简写字符串（#hex=纯色、其余=附件图路径）与 {color}/{image} 别名。
-        // 没写背景时用 colors.background 兜底（也没有则空值，前端用默认）。
-        let background = match item.get("background") {
+        // 也收简写字符串（#hex=纯色、其余=附件图路径）与 {color}/{image} 别名，
+        // 以及顶层 background_image 相对路径（0.1.17 与前端约定字段，
+        // 写了就以它为准）。没写背景时用 colors.background 兜底。
+        let background_image_raw = opt_strict_str(
+            item, "background_image", &format!("主题「{tname}」background_image"),
+        )?.unwrap_or_default();
+        let background = if !background_image_raw.trim().is_empty() {
+            let path = validate_attachment_path(&background_image_raw).map_err(|_| format!(
+                "主题「{tname}」background_image 背景图路径不合法（只收 zip 包内图片相对路径，如 assets/bg.png），收到「{background_image_raw}」。"))?;
+            json!({"type": "image", "path": path})
+        } else { match item.get("background") {
             None | Some(Value::Null) => json!({
                 "type": "color",
                 "value": colors.get("background").cloned().unwrap_or_else(|| json!("")),
@@ -1060,7 +1079,7 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
                 }
             }
             Some(_) => return Err(format!("主题「{tname}」background 必须是对象或字符串。")),
-        };
+        } };
         // 节日自动换：auto_switch{dates:[MM-DD],advance_days}，
         // 也收 festival_dates / auto_dates 数组简写。日期严格 MM-DD。
         let (auto_dates_raw, advance_days) = match item.get("auto_switch") {
@@ -1107,6 +1126,11 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
             "font": font,
             "corner_radius": corner_radius,
             "bubble_style": bubble_style,
+            // background_image 与 background.path 同值下发（相对路径原样），
+            // 前端按插件附件目录/附件接口解析；纯色背景为空串。
+            "background_image": if background["type"] == "image" {
+                background["path"].clone()
+            } else { json!("") },
             "background": background,
             "auto_switch": {"dates": auto_dates, "advance_days": advance_days},
         }));
@@ -1366,13 +1390,19 @@ pub fn install_plugin(
 
 /// 手动导入安装：同 id 升级覆盖时保留用户已编辑的词包内容，
 /// 不被新版包的默认词包冲掉（备份恢复走 install_plugin 以备份为准）。
-/// 首次安装含 L2 词包的包时，若 settings 里留有旧版词包文本
-/// （旧备份/老库残留），迁入编辑目标词包并勾选，用户编辑不丢。
+/// 旧版词包文本（settings.prompt_pack 残留）迁移口径（0.1.17）：
+/// 仅当装包前本机没有同类 L2 词包时才迁移，且不自动勾选启用；
+/// 新包自带内容绝不覆盖——新包词包为空时填入，非空时把旧文本
+/// 追加为一条独立的未启用词包（用户在词包列表里看得见、可勾选），
+/// 已有同类词包时不动，旧文本留在 settings 里不丢。
 pub fn install_plugin_preserving_edits(
     conn: &Connection,
     manifest: &Value,
     enabled_instructions: &[String],
 ) -> Result<(), String> {
+    // 装包前先记下本机是否已有同类 L2 词包（装完再查永远为真，
+    // 旧实现因此把旧文本覆盖进新包并擅自勾选启用）。
+    let had_l2_pack_before = theater_level_pack_target(conn).is_some();
     let mut manifest = manifest.clone();
     let enabled: Vec<String> = enabled_instructions.to_vec();
     if let Some(existing) = get_plugin(conn, &s(&manifest, "id")) {
@@ -1393,8 +1423,8 @@ pub fn install_plugin_preserving_edits(
         }
     }
     install_plugin(conn, &manifest, &enabled)?;
-    // 旧词包文本迁入：仅当本机此前没有 L2 词包可编辑时才迁，
-    // 避免覆盖已装包里用户正在用的内容。
+    // 旧词包文本迁入：装包前无同类词包才迁，不覆盖新包内容、
+    // 不自动勾选启用；迁走才删 settings 残留。
     let legacy: String = conn
         .query_row(
             "SELECT value FROM settings WHERE key='prompt_pack'",
@@ -1402,11 +1432,46 @@ pub fn install_plugin_preserving_edits(
             |r| r.get(0),
         )
         .unwrap_or_default();
-    if !legacy.trim().is_empty() && manifest_has_theater_level(&manifest) {
-        if let Some((_, _, current)) = theater_level_pack_target(conn) {
-            if current.trim() != legacy.trim() {
-                set_theater_level_prompt_pack(conn, legacy.trim())?;
+    if !had_l2_pack_before
+        && !legacy.trim().is_empty()
+        && manifest_has_theater_level(&manifest)
+    {
+        if let Some((plugin_id, _, current)) = theater_level_pack_target(conn) {
+            if current.trim().is_empty() {
+                write_theater_level_prompt_pack(conn, legacy.trim(), false)?;
                 let _ = conn.execute("DELETE FROM settings WHERE key='prompt_pack'", []);
+            } else if current.trim() == legacy.trim() {
+                let _ = conn.execute("DELETE FROM settings WHERE key='prompt_pack'", []);
+            } else if let Some(mut plugin) = get_plugin(conn, &plugin_id) {
+                // 新包自带内容：旧文本追加为独立未启用词包，不覆盖、不启用。
+                let packs = plugin.manifest["contents"]["prompt_packs"]
+                    .as_array_mut();
+                if let Some(packs) = packs {
+                    if !packs.iter().any(|p| {
+                        p["content"].as_str().map(|c| c.trim()) == Some(legacy.trim())
+                    }) {
+                        let mut legacy_id = "legacy-prompt-pack".to_string();
+                        let mut n = 2;
+                        while packs.iter().any(|p| p["id"].as_str() == Some(&legacy_id)) {
+                            legacy_id = format!("legacy-prompt-pack-{n}");
+                            n += 1;
+                        }
+                        packs.push(json!({
+                            "id": legacy_id,
+                            "name": "旧词包（迁移）",
+                            "kind": "instruction",
+                            "level": "L2",
+                            "content": legacy.trim(),
+                        }));
+                        conn.execute(
+                            "UPDATE plugins SET manifest_json=?1, updated_at=?2 WHERE id=?3",
+                            params![plugin.manifest.to_string(), now_iso(), plugin_id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                    let _ = conn.execute(
+                        "DELETE FROM settings WHERE key='prompt_pack'", []);
+                }
             }
         }
     }
@@ -1798,6 +1863,8 @@ pub struct PluginTheme {
     /// 背景：{"type":"color","value":"#hex"} 或
     /// {"type":"image","path":"assets/bg.png"}（zip 附件图）。
     pub background: Value,
+    /// 背景图附件相对路径（纯色背景为空串），与 background.path 同值。
+    pub background_image: String,
     /// 节日自动换：{"dates":["MM-DD"],"advance_days":n}。
     pub auto_switch: Value,
 }
@@ -1822,6 +1889,16 @@ fn theme_of(plugin_id: &str, item: &Value) -> Option<PluginTheme> {
         },
         background: item.get("background").cloned()
             .unwrap_or_else(|| json!({"type": "color", "value": ""})),
+        background_image: {
+            let direct = s(item, "background_image");
+            if !direct.trim().is_empty() {
+                direct.trim().to_string()
+            } else if item["background"]["type"] == "image" {
+                s(&item["background"], "path")
+            } else {
+                String::new()
+            }
+        },
         auto_switch: item.get("auto_switch").cloned()
             .unwrap_or_else(|| json!({"dates": [], "advance_days": 0})),
     })
@@ -2305,6 +2382,25 @@ pub fn attachment_count(conn: &Connection, plugin_id: &str) -> usize {
         "SELECT COUNT(*) FROM plugin_attachments WHERE plugin_id=?1",
         [plugin_id], |r| r.get::<_, i64>(0),
     ).map(|n| n.max(0) as usize).unwrap_or(0)
+}
+
+/// 已存附件清单（相对路径原样 + mime + 大小，不带字节）：
+/// /plugins 下发给前端，前端按相对路径经
+/// GET /plugins/:id/attachment?path=<相对路径> 取图（主题背景图等）。
+pub fn attachment_paths(conn: &Connection, plugin_id: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT path,mime,size FROM plugin_attachments WHERE plugin_id=?1 ORDER BY path ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map([plugin_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        }) {
+            for row in rows.flatten() {
+                out.push(json!({"path": row.0, "mime": row.1, "size": row.2}));
+            }
+        }
+    }
+    out
 }
 
 pub fn get_attachment(
@@ -2963,6 +3059,115 @@ mod tests {
         // 未完成第一章时第二章锁定
         let reason = serial_lock_reason(&scenes, &[], &scenes[1]);
         assert!(reason.is_some());
+    }
+
+
+    #[test]
+    fn v0117_legacy_prompt_pack_migration_safe() {
+        let l2_pkg = |id: &str, content: &str| {
+            let pkg = json!({"format":"tazai-plugin","format_version":1,
+                "id":id,"name":"词包","version":"1",
+                "contents":{"prompt_packs":[
+                    {"id":"jb","name":"指令","kind":"instruction",
+                     "level":"L2","content":content}]}});
+            validate_package(&pkg).unwrap().0
+        };
+        let setup = |legacy: &str| {
+            let conn = test_conn();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '');",
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES('prompt_pack',?1)",
+                [legacy]).unwrap();
+            conn
+        };
+        let legacy_left = |conn: &Connection| -> String {
+            conn.query_row(
+                "SELECT value FROM settings WHERE key='prompt_pack'", [],
+                |r| r.get::<_, String>(0)).unwrap_or_default()
+        };
+        // 1) 无同类词包 + 新包内容非空：不覆盖新包、不自动启用；
+        //    旧文本追加为独立未启用词包，用户看得见可勾选
+        let conn = setup("旧词包文本");
+        install_plugin_preserving_edits(
+            &conn, &l2_pkg("com.example.new", "新包自带内容"), &[]).unwrap();
+        let p = get_plugin(&conn, "com.example.new").unwrap();
+        let packs = p.manifest["contents"]["prompt_packs"].as_array().unwrap();
+        assert_eq!(packs[0]["content"], "新包自带内容");
+        assert_eq!(packs.len(), 2);
+        assert_eq!(packs[1]["id"], "legacy-prompt-pack");
+        assert_eq!(packs[1]["content"], "旧词包文本");
+        assert!(p.enabled_instructions.is_empty(), "不擅自启用词包");
+        assert_eq!(legacy_left(&conn), "");
+        // 2) 无同类词包 + 新包内容为空：填入旧文本，但仍不自动启用
+        // （空 content 过不了包校验，这里直接构造 manifest 模拟
+        // 备份/旧形状进来的包，迁移守卫仍要成立）
+        let conn = setup("旧词包文本");
+        let empty_manifest = json!({"format":"tazai-plugin","format_version":1,
+            "id":"com.example.empty","name":"词包","version":"1",
+            "contents":{"prompt_packs":[
+                {"id":"jb","name":"指令","kind":"instruction",
+                 "level":"L2","content":""}]}});
+        install_plugin_preserving_edits(
+            &conn, &empty_manifest, &[]).unwrap();
+        let p = get_plugin(&conn, "com.example.empty").unwrap();
+        assert_eq!(p.manifest["contents"]["prompt_packs"][0]["content"], "旧词包文本");
+        assert!(p.enabled_instructions.is_empty(), "迁移不自动勾选启用");
+        assert_eq!(legacy_left(&conn), "");
+        // 3) 已有同类词包：再装新包不动旧文本、不覆盖任何包
+        let conn = setup("旧词包文本");
+        install_plugin(&conn, &l2_pkg("com.example.old", "已装内容"), &[]).unwrap();
+        let another_manifest = json!({"format":"tazai-plugin","format_version":1,
+            "id":"com.example.another","name":"词包","version":"1",
+            "contents":{"prompt_packs":[
+                {"id":"jb","name":"指令","kind":"instruction",
+                 "level":"L2","content":""}]}});
+        install_plugin_preserving_edits(
+            &conn, &another_manifest, &[]).unwrap();
+        let p = get_plugin(&conn, "com.example.another").unwrap();
+        assert_eq!(p.manifest["contents"]["prompt_packs"][0]["content"], "");
+        assert_eq!(legacy_left(&conn), "旧词包文本");
+    }
+
+    #[test]
+    fn v0117_theme_background_image_and_attachment_paths() {
+        // background_image 顶层相对路径输入 -> background 对象 + 同值下发
+        let pkg = json!({"format":"tazai-plugin","format_version":1,
+            "id":"com.example.theme0117","name":"主题","version":"1",
+            "contents":{"themes":[
+                {"id":"sea","name":"海盐","colors":{"primary":"#2E7FA8"},
+                 "background_image":"assets/sea.png"},
+                {"id":"warm","name":"暖纸","colors":{"primary":"#C96F4A"},
+                 "background":{"type":"image","path":"assets/warm.jpg"}}
+            ]}});
+        let (manifest, _) = validate_package(&pkg).unwrap();
+        let themes = &manifest["contents"]["themes"];
+        assert_eq!(themes[0]["background"]["type"], "image");
+        assert_eq!(themes[0]["background"]["path"], "assets/sea.png");
+        assert_eq!(themes[0]["background_image"], "assets/sea.png");
+        assert_eq!(themes[1]["background_image"], "assets/warm.jpg");
+        // 路径穿越拒绝
+        let mut bad = pkg.clone();
+        bad["contents"]["themes"][0]["background_image"] = json!("../evil.png");
+        assert!(validate_package(&bad).is_err());
+        // 附件路径清单原样下发（不带字节）；按角色 enabled 过滤主题
+        let conn = test_conn();
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        let png: Vec<u8> = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1].to_vec();
+        let atts = validate_attachments(&json!([
+            {"path":"assets/sea.png","data_base64":crate::api::base64_encode(&png)}
+        ])).unwrap();
+        store_attachments(&conn, "com.example.theme0117", &atts).unwrap();
+        let paths = attachment_paths(&conn, "com.example.theme0117");
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0]["path"], "assets/sea.png");
+        assert!(paths[0].get("data_base64").is_none());
+        let themes = themes_for_character(&conn, 1);
+        assert_eq!(themes[0].background_image, "assets/sea.png");
+        set_plugin_enabled_for(&conn, "com.example.theme0117", 1, false).unwrap();
+        assert!(themes_for_character(&conn, 1).is_empty());
+        assert_eq!(themes_for_character(&conn, 2).len(), 2);
     }
 
     #[test]

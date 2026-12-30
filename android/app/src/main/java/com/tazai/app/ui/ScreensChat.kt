@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -44,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.AnnotatedString
@@ -61,6 +66,7 @@ import com.tazai.app.data.friendlyError
 import com.tazai.app.data.parseMessageTimeMillis
 import com.tazai.app.data.stripAsteriskMarkers
 import com.tazai.app.data.timeSeparatorLabel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val PAGE_SIZE = 60
@@ -68,8 +74,28 @@ private const val PAGE_SIZE = 60
 /** 聊天行：时间分隔或一条消息（倒序布局渲染，key 稳定防整表重组）。 */
 private data class ChatRow(val key: String, val timeLabel: String?, val msg: ChatMessage?)
 
+/**
+ * 流式缓冲（0.1.17）：delta 到达只写这里（IO 线程），界面按
+ * 固定节拍把最新累计文本刷上屏。以前每个 delta 直接写状态，
+ * 一秒几十次重组+滚动动画，是流式卡顿主因。
+ */
+private class StreamBuffer {
+    @Volatile
+    var latest: String = ""
+}
 
-@OptIn(ExperimentalFoundationApi::class)
+/** 流式上屏节拍：约 20 帧/秒，逐字感还在，重组次数封顶。 */
+private const val STREAM_FLUSH_INTERVAL_MS = 50L
+
+/**
+ * 是否贴着底部（倒序布局 index 0 是最底）：只有贴底时新消息/
+ * 流式增长才跟随滚动；用户上滑看历史时绝不把人拽回去。
+ */
+fun isChatNearBottom(firstVisibleIndex: Int, firstVisibleOffsetPx: Int): Boolean =
+    firstVisibleIndex <= 1 && firstVisibleOffsetPx <= 48
+
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     character: CharacterItem,
@@ -88,6 +114,16 @@ fun ChatScreen(
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
+    val streamBuffer = remember { StreamBuffer() }
+    // 键盘高度记一份：emoji 面板占键盘位时按这个高度占位，
+    // 键盘↔面板切换输入框不上下跳（0.1.17）。
+    var keyboardHeightPx by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+    LaunchedEffect(Unit) {
+        snapshotFlow { WindowInsets.ime.getBottom(density) }.collect { bottom ->
+            if (bottom > 0) keyboardHeightPx = bottom
+        }
+    }
     var menuOpen by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
     var emojiOpen by remember { mutableStateOf(false) }
@@ -159,16 +195,47 @@ fun ChatScreen(
             if (nearTop) loadOlder()
         }
     }
+    // 滚动与流式解耦（0.1.17）：贴底才跟随，上滑看历史不拽回。
+    // 以前每个 delta 都 animateScrollToItem(0)，动画互相打架，
+    // 用户上滑也会被一帧帧拽回底部。
+    var stickToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            isChatNearBottom(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+        }.collect { near -> stickToBottom = near }
+    }
+    // 流式上屏节拍：缓冲里的最新累计文本每 50ms 刷一次上屏，
+    // delta 多密都只重组这么多次；贴底时顺手钉住底部（瞬时滚动，
+    // 不用动画，免得和气泡长高打架）。
+    LaunchedEffect(sending) {
+        if (!sending) return@LaunchedEffect
+        while (true) {
+            delay(STREAM_FLUSH_INTERVAL_MS)
+            val latest = streamBuffer.latest
+            if (latest != streamingText) {
+                streamingText = latest
+                if (stickToBottom) {
+                    runCatching { listState.scrollToItem(0) }
+                }
+            }
+        }
+    }
     // 只有底部来了新消息（自己发的/她回的）才滚到底；
     // 进屏靠倒序布局直接停在最新消息，绝不动画滚过整段历史。
+    // 自己发送（sending 变 true）永远滚到底；回复到达只在贴底时跟。
     val lastMessageId = messages.lastOrNull()?.id
     var firstBottom by remember { mutableStateOf(true) }
-    LaunchedEffect(lastMessageId, sending, streamingText.length) {
+    LaunchedEffect(lastMessageId, sending) {
         if (firstBottom) {
             firstBottom = false
             return@LaunchedEffect
         }
-        runCatching { listState.animateScrollToItem(0) }
+        if (sending || stickToBottom) {
+            runCatching { listState.animateScrollToItem(0) }
+        }
     }
 
     fun send(retry: Boolean = false) {
@@ -208,10 +275,12 @@ fun ChatScreen(
         }
         sending = true
         streamingText = ""
+        streamBuffer.latest = ""
         scope.launch {
             runCatching {
                 Api.chat(character.id, text, quote?.id?.takeIf { it > 0 }, clientMsgId) {
-                    streamingText = it
+                    // delta 只进缓冲，上屏由节拍协程合并刷（0.1.17）。
+                    streamBuffer.latest = it
                 }
             }
                 .onSuccess { result ->
@@ -267,10 +336,18 @@ fun ChatScreen(
                 }
             sending = false
             streamingText = ""
+            streamBuffer.latest = ""
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    // emoji 面板与键盘二选一（0.1.17）：面板开着时不吃 imePadding，
+    // 面板自己占键盘位（在输入框下方）；面板关着才 imePadding
+    // 让输入框骑在键盘上方。以前面板在输入框上方+imePadding，
+    // 面板和键盘同时显示、输入框被夹在中间（验收问题）。
+    Column(
+        if (emojiOpen) Modifier.fillMaxSize()
+        else Modifier.fillMaxSize().imePadding()
+    ) {
         // 0.0.22：顶栏/气泡行/底部输入区拆为独立 Composable，
         // ChatScreen 原 177 寄存器，防同类 VerifyError 风险。
         ChatHeader(
@@ -395,6 +472,7 @@ fun ChatScreen(
         ChatBottomBar(
             character = character,
             emojiOpen = emojiOpen,
+            keyboardHeightPx = keyboardHeightPx,
             input = input,
             onInputChange = { input = it },
             onToggleEmoji = { emojiOpen = !emojiOpen },
@@ -682,11 +760,19 @@ private fun ChatRowItem(
     }
 }
 
-/** 聊天底部：表情/重试/引用条/输入框（0.0.22 从 ChatScreen 拆出）。 */
+/**
+ * 聊天底部：重试/引用条/输入框/emoji 面板（0.0.22 从 ChatScreen 拆出）。
+ * 0.1.17：emoji 面板在输入框下方占键盘位，与键盘二选一——
+ * 开面板收键盘并清焦点（清焦点后点输入框才会重新聚焦，
+ * 触发切回键盘收面板；不清焦点时输入框一直是聚焦态，
+ * 点它不触发 focus 变化，面板和键盘会同时在，验收问题根因）；
+ * 发送不收面板，可连发。
+ */
 @Composable
 private fun ChatBottomBar(
     character: CharacterItem,
     emojiOpen: Boolean,
+    keyboardHeightPx: Int,
     input: String,
     onInputChange: (String) -> Unit,
     onToggleEmoji: () -> Unit,
@@ -700,10 +786,6 @@ private fun ChatBottomBar(
     onClearQuote: () -> Unit,
     onSend: () -> Unit,
 ) {
-    if (emojiOpen) {
-        EmojiPanel(onPick = onAppendEmoji, onBackspace = onBackspace)
-    }
-
     if (failedText != null && !sending) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -743,15 +825,22 @@ private fun ChatBottomBar(
     }
 
     Row(
-        Modifier.fillMaxWidth().navigationBarsPadding()
+        Modifier.fillMaxWidth()
+            // 面板开着时导航栏垫高归面板（在它下面），输入行不再垫，
+            // 免得输入框和面板之间多一条空隙。
+            .then(if (emojiOpen) Modifier else Modifier.navigationBarsPadding())
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val keyboard = LocalSoftwareKeyboardController.current
+        val focusManager = LocalFocusManager.current
         Text(
             "☺", style = MaterialTheme.typography.titleLarge, color = Palette.Muted,
             modifier = Modifier.clickable {
-                if (!emojiOpen) keyboard?.hide()
+                if (!emojiOpen) {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                }
                 onToggleEmoji()
             }.padding(6.dp),
         )
@@ -761,7 +850,10 @@ private fun ChatBottomBar(
             onValueChange = { onInputChange(it) },
             modifier = Modifier.weight(1f).onFocusChanged {
                 // 微信式：点输入框切回输入法，收起 emoji 面板。
-                if (it.isFocused) onInputFocused()
+                if (it.isFocused) {
+                    onInputFocused()
+                    keyboard?.show()
+                }
             },
             placeholder = { Text("和${character.name}说点什么…", color = Palette.Muted) },
             shape = RoundedCornerShape(22.dp),
@@ -778,6 +870,21 @@ private fun ChatBottomBar(
             ),
             shape = RoundedCornerShape(22.dp),
         ) { Text("发送") }
+    }
+
+    if (emojiOpen) {
+        // 面板占键盘位：高度至少与刚收起的键盘一样高（没开过键盘
+        // 就用面板自然高度），切换时输入框位置不跳。
+        val density = LocalDensity.current
+        val minHeight = with(density) { keyboardHeightPx.toDp() }
+        Box(
+            Modifier.fillMaxWidth()
+                .heightIn(min = minHeight)
+                .background(Palette.Card)
+                .navigationBarsPadding()
+        ) {
+            EmojiPanel(onPick = onAppendEmoji, onBackspace = onBackspace)
+        }
     }
 }
 

@@ -23,6 +23,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -88,15 +89,18 @@ fun ChatPrefsScreen(
     var quietOn by remember { mutableStateOf(false) }
     var quietStart by remember { mutableStateOf(23) }
     var quietEnd by remember { mutableStateOf(8) }
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    // 分区落点：identity/weather 在第 4 区，其余按序。
+    // 分区落点（0.1.17 首帧直达，不动画滚）：0 头 / 1 剧场 / 2 流式 /
+    // 3 主动联系 / 之后每位角色一张频率卡（没角色时一张空状态卡）/
+    // 最后天气感知（含名字城市）。weather/identity 索引旧版多算了一位。
     val targetIndex = when (section) {
         "theater" -> 1; "streaming" -> 2; "proactive" -> 3
-        "weather", "identity" -> 4 + characters.size + 1
+        "weather", "identity" -> 4 + maxOf(1, characters.size)
         else -> 0
     }
-    LaunchedEffect(section) {
-        if (targetIndex > 0) listState.animateScrollToItem(targetIndex)
+    val listState = key(section) {
+        androidx.compose.foundation.lazy.rememberLazyListState(
+            initialFirstVisibleItemIndex = targetIndex,
+        )
     }
 
     LaunchedEffect(characters) {
@@ -401,6 +405,11 @@ fun ModelSettingsScreen(
     if (creating || editing != null) {
         ModelProfileForm(
             initial = editing,
+            // 新增时若当前没有带密钥的主用，新这套自动设主用（0.1.17）：
+            // 跳过引导后补配、或主用是没密钥的空配置时，填好就能聊，
+            // 不用再手动点一次「设为主用」。已有带密钥主用则不抢。
+            makePrimaryOnCreate = profiles != null &&
+                profiles?.none { it.isPrimary && it.apiKeySet } == true,
             onCancel = { creating = false; editing = null },
             onSaved = { wasNew ->
                 creating = false
@@ -540,13 +549,15 @@ fun ModelSettingsScreen(
         }
     }
 
-    val modelListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(section) {
-        val idx = when (section) {
-            "chat" -> 1; "background" -> 2; "thinking" -> 3; "key" -> 4
-            else -> 0
-        }
-        if (idx > 0) modelListState.animateScrollToItem(idx)
+    // 分区落点首帧直达（0.1.17），不动画滚。
+    val modelTargetIndex = when (section) {
+        "chat" -> 1; "background" -> 2; "thinking" -> 3; "key" -> 4
+        else -> 0
+    }
+    val modelListState = key(section) {
+        androidx.compose.foundation.lazy.rememberLazyListState(
+            initialFirstVisibleItemIndex = modelTargetIndex,
+        )
     }
     val primaryProfile = profiles?.firstOrNull { it.isPrimary } ?: profiles?.firstOrNull()
     val backgroundProfile = profiles?.firstOrNull { it.isBackground }
@@ -931,6 +942,7 @@ fun ModelSettingsScreen(
 @Composable
 private fun ModelProfileForm(
     initial: ModelProfile?,
+    makePrimaryOnCreate: Boolean = false,
     onCancel: () -> Unit,
     onSaved: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
@@ -979,11 +991,15 @@ private fun ModelProfileForm(
             .put("thinking_mode", thinkingMode)
             .put("temperature", if (tempOn) temp.toDouble() else JSONObject.NULL)
         // 编辑时带上当前主用/备用标记，免得全量替换把角色清掉；
-        // 新增不传，交给后端定（第一套通常自动成主用）。
+        // 新增时若当前主用没密钥（或压根没有主用），显式传 is_primary
+        // 把新这套扶正（后端也兜底）；已有带密钥主用则不传、不抢。
         if (initial != null) {
             fields.put("is_primary", initial.isPrimary)
             fields.put("is_fallback", initial.isFallback)
             fields.put("is_background", initial.isBackground)
+        } else if (makePrimaryOnCreate) {
+            fields.put("is_primary", true)
+            fields.put("is_fallback", false)
         }
         // 密钥留空不传：编辑时表示不改已保存的，新增时表示先不填。
         if (apiKey.isNotBlank()) fields.put("api_key", apiKey.trim())
@@ -1474,6 +1490,16 @@ private fun backupUnlockErrorText(e: Throwable): String =
 
 /** 验全量备份形状，返回角色数；形状不对抛中文报错（明文/解密后共用）。 */
 private fun validateFullBackup(parsed: JSONObject): Int {
+    // 单角色文件误入全量入口（0.1.17）：它形状和全量备份几乎一样，
+    // 不拦的话覆盖恢复会把其他 TA 全清掉。指到对的入口去。
+    if (parsed.optString("export_scope").trim()
+            .equals("character", ignoreCase = true)
+    ) {
+        throw IllegalArgumentException(
+            "这是单角色导出文件，不能从这里恢复。请用下面「分角色导出 / 导入」" +
+                "里的「导入一位角色」，TA 会作为新角色加入，不会动现有的角色。"
+        )
+    }
     if (parsed.optString("app") != "tazai") {
         throw IllegalArgumentException("这不是《朝守暮候》的备份文件，没法导入。")
     }
@@ -1665,13 +1691,15 @@ fun DataScreen(
         }
     }
 
-    val dataListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(section) {
-        val idx = when (section) {
-            "full" -> 1; "character" -> 2; "encryption" -> 3; "usage" -> 4
-            else -> 0
-        }
-        if (idx > 0) dataListState.animateScrollToItem(idx)
+    // 分区落点首帧直达（0.1.17），不动画滚。
+    val dataTargetIndex = when (section) {
+        "full" -> 1; "character" -> 2; "encryption" -> 3; "usage" -> 4
+        else -> 0
+    }
+    val dataListState = key(section) {
+        androidx.compose.foundation.lazy.rememberLazyListState(
+            initialFirstVisibleItemIndex = dataTargetIndex,
+        )
     }
     var lastBackupAt by remember {
         mutableStateOf(
@@ -1950,9 +1978,11 @@ fun LogsScreen(
             else -> text
         }
     }
-    val logListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(section) {
-        if (section == "export") logListState.animateScrollToItem(2)
+    // 分区落点首帧直达（0.1.17），不动画滚。
+    val logListState = key(section) {
+        androidx.compose.foundation.lazy.rememberLazyListState(
+            initialFirstVisibleItemIndex = if (section == "export") 2 else 0,
+        )
     }
     LazyColumn(
         state = logListState,

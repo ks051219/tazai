@@ -21,8 +21,8 @@ android {
         targetSdk = 35
         // 版本号规则：从 0.0.1 开始；小版本末位 +1（0.0.1→0.0.2），
         // 大版本中间位 +1、末位归零（→0.1.0）。versionCode 每次构建递增。
-        versionCode = 53
-        versionName = "0.1.16"
+        versionCode = 54
+        versionName = "0.1.17"
         ndk {
             abiFilters.add("arm64-v8a")
         }
@@ -53,6 +53,14 @@ android {
     }
 
     buildTypes {
+        // 出货包走 assembleDebug + 固定 debug 签名（覆盖安装靠它，签名不变）；
+        // 0.1.17 起关掉 debuggable，出货包不再可被调试器附加。
+        // R8/资源收缩不启用，避免混淆改名影响 JNI 与反射形状。
+        debug {
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
         release {
             isMinifyEnabled = false
             isShrinkResources = false

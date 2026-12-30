@@ -1,6 +1,5 @@
 package com.tazai.app.ui
 
-import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,6 +20,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tazai.app.data.Api
 import com.tazai.app.data.ThemeSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,8 +60,10 @@ object Palette {
     var bubbleStyle by mutableStateOf("tail")
     /** 主题字体名（serif/sans/mono/cursive），空 = 默认。 */
     var fontName by mutableStateOf("")
-    /** 主题背景图（本机路径或 data: URI），空 = 时段渐变。 */
+    /** 主题背景图（本机路径 / data: URI / 插件附件相对路径），空 = 时段渐变。 */
     var backgroundImage by mutableStateOf("")
+    /** 背景图所属插件 id：相对路径按这个插件的附件解析，空 = 无插件来源。 */
+    var backgroundPluginId by mutableStateOf("")
     /** 当前生效主题键（插件id/主题id），空 = 暖纸/深茶墨。 */
     var activeThemeKey by mutableStateOf("")
     var activeThemeName by mutableStateOf("")
@@ -84,6 +87,7 @@ object Palette {
         bubbleStyle = "tail"
         fontName = ""
         backgroundImage = ""
+        backgroundPluginId = ""
         if (dark) {
             Paper = Color(0xFF211A13); Card = Color(0xFF2B2219); Ink = Color(0xFFEFE4D2)
             Muted = Color(0xFFB8A68E); Accent = Color(0xFFD08A56); AccentSoft = Color(0xFF3D2E20)
@@ -129,6 +133,7 @@ object Palette {
         bubbleRadius = spec.bubbleRadius ?: spec.cornerRadius ?: 18
         fontName = spec.font.trim().lowercase()
         backgroundImage = spec.backgroundImage.trim()
+        backgroundPluginId = spec.pluginId.trim()
         activeThemeKey = spec.key
         activeThemeName = spec.name
     }
@@ -292,39 +297,100 @@ fun TimeBackdrop(modifier: Modifier = Modifier, content: @Composable () -> Unit)
 }
 
 /**
- * 主题背景图：认本机绝对路径与 data: URI；附件名/网址认不出就不显示，
- * 退回底色渐变，绝不白屏。图上压一层底色保证文字可读。
+ * 背景图相对路径的候选落盘位置（0.1.17）：后端数据根在
+ * filesDir/tazai-data（LocalServer 传的 rootDir），插件附件若落盘
+ * 按插件 id 分目录；几个常见布局都试，找不到再走附件接口取字节
+ * （现有附件存后端库里，接口是既有通路）。路径含 .. 一律拒绝，
+ * 不让主题包读到附件目录外面的文件。
+ */
+fun backgroundImageCandidatePaths(
+    filesDirPath: String,
+    pluginId: String,
+    relativePath: String,
+): List<String> {
+    val rel = relativePath.trim().removePrefix("./").trimStart('/')
+    if (rel.isBlank() || rel.split('/').any { it == ".." }) return emptyList()
+    val pid = pluginId.trim().trim('/')
+    if (pid.split('/').any { it == ".." }) return emptyList()
+    val base = filesDirPath.trimEnd('/')
+    val out = mutableListOf<String>()
+    if (pid.isNotBlank()) {
+        out += "$base/tazai-data/plugins/$pid/attachments/$rel"
+        out += "$base/tazai-data/plugin_attachments/$pid/$rel"
+        out += "$base/tazai-data/attachments/$pid/$rel"
+        out += "$base/tazai-data/plugins/$pid/$rel"
+        out += "$base/plugins/$pid/attachments/$rel"
+    }
+    out += "$base/tazai-data/$rel"
+    out += "$base/$rel"
+    return out.distinct()
+}
+
+/** 主题背景图进程内缓存：切页/切主题回来不重复取图与解码。 */
+private val themeBackgroundCache = BitmapLruCache(4)
+
+/**
+ * 主题背景图：认本机绝对路径、data: URI 与插件附件相对路径；
+ * 相对路径先找落盘文件、再走附件接口，认不出/找不到就不显示，
+ * 退回底色渐变，绝不白屏。解码降采样到长边约 1440 并缓存。
+ * 图上压一层底色保证文字可读；遮罩在图到之前就先在，
+ * 加载前后底色不跳。
  */
 @Composable
 private fun ThemeBackgroundImage() {
     val source = Palette.backgroundImage
     if (source.isBlank()) return
-    val bitmapState = produceState<android.graphics.Bitmap?>(null, source) {
+    val pluginId = Palette.backgroundPluginId
+    val filesDirPath = LocalContext.current.filesDir.absolutePath
+    // data: URI 可能很长，缓存键只用长度+哈希，不把整串当键存。
+    val cacheKey = pluginId + "|" + source.length + "|" + source.hashCode()
+    val bitmapState = produceState<android.graphics.Bitmap?>(
+        initialValue = themeBackgroundCache[cacheKey],
+        cacheKey,
+    ) {
+        // 键变了（换主题）先对齐到新键的缓存，绝不留上一张背景图。
+        value = themeBackgroundCache[cacheKey]
+        if (value != null) return@produceState
         value = withContext(Dispatchers.IO) {
             runCatching {
-                when {
+                val bitmap = when {
                     source.startsWith("data:") -> {
                         val b64 = source.substringAfter("base64,", "")
                         if (b64.isBlank()) null else {
                             val bytes = Base64.decode(b64, Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            decodeSampledBitmap(bytes, 1440)
                         }
                     }
-                    source.startsWith("/") -> {
-                        val f = File(source)
-                        if (f.isFile) BitmapFactory.decodeFile(source) else null
+                    source.startsWith("/") -> decodeSampledBitmapFile(source, 1440)
+                    source.startsWith("http://") || source.startsWith("https://") -> null
+                    else -> {
+                        // 相对路径：先按插件附件目录找落盘文件，
+                        // 没有再走既有附件接口（附件存后端库时走这条）。
+                        val onDisk = backgroundImageCandidatePaths(
+                            filesDirPath, pluginId, source,
+                        ).firstOrNull { File(it).isFile }
+                        if (onDisk != null) {
+                            decodeSampledBitmapFile(onDisk, 1440)
+                        } else if (pluginId.isNotBlank()) {
+                            Api.pluginAttachment(pluginId, source)
+                                ?.let { decodeSampledBitmap(it, 1440) }
+                        } else {
+                            null
+                        }
                     }
-                    else -> null
                 }
+                bitmap?.also { themeBackgroundCache.put(cacheKey, it) }
             }.getOrNull()
         }
     }
-    val bitmap = bitmapState.value ?: return
-    Image(
-        bitmap = bitmap.asImageBitmap(),
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize(),
-    )
+    val bitmap = bitmapState.value
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
     Box(Modifier.fillMaxSize().background(Palette.Paper.copy(alpha = 0.55f)))
 }

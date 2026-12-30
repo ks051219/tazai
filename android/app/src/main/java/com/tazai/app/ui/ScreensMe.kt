@@ -1,5 +1,8 @@
 package com.tazai.app.ui
 
+import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -22,19 +27,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +55,11 @@ import com.tazai.app.data.CharacterItem
 import com.tazai.app.data.InstalledPluginInfo
 import com.tazai.app.data.ModelProfile
 import com.tazai.app.data.friendlyError
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -55,6 +69,12 @@ import org.json.JSONObject
  * 偏好（聊天偏好、外观）→ 数据 → 安全 → 关于，低频沉底；
  * 每行右侧先显示当前状态（接真实数据）。子行复用既有页面。
  * 本件独立文件+独立提交，可单独回滚（恢复旧 SettingsHubScreen）。
+ *
+ * 0.1.17 流畅度：整页单 Lazy item 拆成多 item 带 key；展开走
+ * AnimatedVisibility；展开/滚动/数据状态上提到进程级持有者
+ * （见 MeUiState，根因说明在那里）；进入刷新三路并行+去重+
+ * 新鲜度门。布局分组与视觉不变（item 间距全靠原有 Spacer/
+ * 分区内边距，LazyColumn 本身 spacedBy 0，避免拆分后多出间距）。
  */
 @Composable
 fun SettingsHubScreen(
@@ -63,246 +83,495 @@ fun SettingsHubScreen(
     onOpen: (SettingsPage, String) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    // 0.1.14：展开状态 rememberSaveable，进二级页返回不丢失；
-    // 数据用进程内缓存打底，返回时先显示旧值再后台刷新，不闪不卡。
-    var settings by remember { mutableStateOf(meCacheSettings) }
-    var profiles by remember { mutableStateOf(meCacheProfiles) }
-    var plugins by remember { mutableStateOf(meCachePlugins) }
-    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    val listState = rememberLazyListState()
-    fun toggle(key: String) { expanded = if (expanded == key) null else key }
-
-    LaunchedEffect(Unit) {
-        runCatching { Api.settings() }.onSuccess { settings = it; meCacheSettings = it }
-        runCatching { Api.modelProfiles() }.onSuccess { profiles = it; meCacheProfiles = it }
-        runCatching { Api.plugins() }.onSuccess { plugins = it; meCachePlugins = it }
+    val listState = remember { MeUiState.ensureInitialized(context) }
+    // 进二级页前标记数据可能被改：返回时绕过新鲜度门刷新一轮，
+    // 同时把滚动位置落盘（进程被杀也能回到原处）。
+    val open: (SettingsPage, String) -> Unit = { page, section ->
+        MeUiState.dirty = true
+        MeUiState.saveScroll()
+        onOpen(page, section)
     }
-    val primary = profiles.firstOrNull { it.isPrimary } ?: profiles.firstOrNull()
-    val background = profiles.firstOrNull { it.isBackground }
+    LaunchedEffect(Unit) { refreshMeData() }
+    DisposableEffect(Unit) {
+        onDispose { MeUiState.saveScroll() }
+    }
 
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        item {
-            Spacer(Modifier.height(20.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                Text("我", style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.weight(1f))
-                Text("设置与资料", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        item(key = "me-header") { MeHeader() }
+        item(key = "me-identity") {
+            MeIdentityCard(characters = characters, showMessage = showMessage, onOpen = open)
+        }
+        item(key = "me-common-title") { MeSection("常用", "天天会碰的，放最前面") }
+        item(key = "me-common-cards") { MeCommonCards() }
+        item(key = "me-model-panel") {
+            AnimatedVisibility(visible = MeUiState.expanded == "model") {
+                MeModelPanel(onOpen = open)
             }
-            Spacer(Modifier.height(14.dp))
-            // 用户信息卡（无「几位 TA」一行，用户已删）
-            PaperCard(onClick = { toggle("identity") }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box {
-                        Avatar(settings?.userName?.ifBlank { "我" } ?: "我", "", size = 56)
-                        Box(
-                            Modifier.size(11.dp).clip(CircleShape)
-                                .background(Color(0xFF07C160))
-                                .border(2.dp, Palette.Card, CircleShape)
-                                .align(Alignment.BottomEnd)
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            settings?.userName?.ifBlank { "你的名字" } ?: "你的名字",
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Text(
-                            listOf(
-                                settings?.userCity?.ifBlank { "所在城市" } ?: "所在城市",
-                                if (settings?.weatherStatus?.any { it.ok } == true) "天气已开启"
-                                else "天气未查询",
-                            ).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                        )
-                    }
-                    Text(if (expanded == "identity") "⌄" else "›",
-                        color = Palette.Muted, style = MaterialTheme.typography.titleLarge)
-                }
+        }
+        item(key = "me-plugins-panel") {
+            AnimatedVisibility(visible = MeUiState.expanded == "plugins") {
+                MePluginsPanel(onOpen = open)
             }
-            if (expanded == "identity") {
-                MeExpandPanel {
-                    IdentityManager(characters = characters, showMessage = showMessage)
-                    Spacer(Modifier.height(6.dp))
-                    MeSubRow("编辑名字与城市", "TA 这样称呼你，天气按城市查", "去编辑") {
-                        onOpen(SettingsPage.ChatPrefs, "identity")
-                    }
-                }
-            }
-            MeSection("常用", "天天会碰的，放最前面")
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MeCommonCard(
-                    icon = "▦", title = "模型与密钥", subtitle = "聊天、后台与深度思考",
-                    status = primary?.model?.ifBlank { "未设置" } ?: "未设置",
-                    note = if (primary?.thinkingMode == "off" || primary == null)
-                        "深度思考已关 · 入戏更快" else "深度思考已开 · 回复更慢",
-                    expanded = expanded == "model",
-                    modifier = Modifier.weight(1f),
-                ) { toggle("model") }
-                MeCommonCard(
-                    icon = "▣", title = "扩展包", subtitle = "角色 / 剧情 / 生活 / 功能",
-                    status = "已装 ${plugins.size} 个",
-                    note = "同一入口导入",
-                    expanded = expanded == "plugins",
-                    modifier = Modifier.weight(1f),
-                ) { toggle("plugins") }
-            }
-            if (expanded == "model") {
-                MeExpandPanel {
-                    MeSubRow("聊天模型", "日常聊天与小剧场共用这一套",
-                        primary?.model ?: "未设置") { onOpen(SettingsPage.Model, "chat") }
-                    MeSubRow("后台模型", "摘要、选项补生成、记忆提取走它",
-                        background?.model ?: "跟随聊天模型") { onOpen(SettingsPage.Model, "background") }
-                    MeSubRow("深度思考", "默认关；开着每轮先想很久，入戏明显变慢",
-                        when (primary?.thinkingMode) { "low" -> "低"; "high" -> "高"; else -> "关" }
-                    ) { onOpen(SettingsPage.Model, "thinking") }
-                    MeSubRow("密钥", "只保存在本机，不随备份导出",
-                        if (primary?.apiKeySet == true) "已保存 ····" else "未填写",
-                    ) { onOpen(SettingsPage.Model, "key") }
-                }
-            }
-            if (expanded == "plugins") {
-                MeExpandPanel {
-                    MeSubRow("剧情扩展", "连载剧情、场景、世界书",
-                        "${plugins.count { it.sceneCount > 0 || it.worldCount > 0 }} 个",
-                    ) { onOpen(SettingsPage.Plugins, "story") }
-                    MeSubRow("生活扩展", "生活事件、随机事件、作息、节日仪式",
-                        "${plugins.count { it.lifeEventCount + it.routineCount + it.festivalCount + it.randomEventCount > 0 }} 个",
-                    ) { onOpen(SettingsPage.Plugins, "life") }
-                    MeSubRow("角色扩展", "新 TA 入住，整包人设与日常", "导入入住") {
-                        onOpen(SettingsPage.Plugins, "character")
-                    }
-                    MeSubRow("功能扩展", "主题包、语音、语言包等，装后才出现设置",
-                        "${plugins.count { it.themeCount > 0 }} 个主题包") {
-                        onOpen(SettingsPage.Plugins, "function")
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, Palette.Accent, RoundedCornerShape(12.dp))
-                            .clickable { onOpen(SettingsPage.Plugins, "import") }
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { Text("导入扩展包", color = Palette.Accent, fontWeight = FontWeight.SemiBold) }
-                }
-            }
-
-            MeSection("偏好", "聊天与外观")
-            PaperCard {
-                MeRow("💬", "聊天偏好", "名字、天气、剧场与主动频率",
-                    if (settings?.weatherStatus?.any { it.ok } == true) "天气开" else "天气未查",
-                    expanded == "chat") { toggle("chat") }
-                if (expanded == "chat") {
-                    MeSubRow("你的名字", "TA 日常这样称呼你",
-                        settings?.userName?.ifBlank { "未填" } ?: "未填") {
-                        onOpen(SettingsPage.ChatPrefs, "identity")
-                    }
-                    MeSubRow("天气查询", "按所在城市，TA 会自然带进对话",
-                        settings?.userCity?.ifBlank { "未填城市" } ?: "未填城市") {
-                        onOpen(SettingsPage.ChatPrefs, "weather")
-                    }
-                    MeSwitchRow("小剧场选项", "每轮给出可点的剧情选项",
-                        settings?.theaterChoicesEnabled ?: true) { on ->
-                        scope.launch {
-                            runCatching {
-                                Api.putSettings(JSONObject().put("theater_choices_enabled", on))
-                            }.onSuccess { settings = it; meCacheSettings = it }
-                                .onFailure { showMessage(friendlyError(it, "保存失败。")) }
-                        }
-                    }
-                    MeSwitchRow("流式输出", "回复逐字出现；关掉等整段",
-                        settings?.streamingEnabled ?: true) { on ->
-                        scope.launch {
-                            runCatching {
-                                Api.putSettings(JSONObject().put("streaming_enabled", on))
-                            }.onSuccess { settings = it; meCacheSettings = it }
-                                .onFailure { showMessage(friendlyError(it, "保存失败。")) }
-                        }
-                    }
-                    MeSubRow("主动频率", "TA 主动找你的节奏", "按角色单独设置") {
-                        onOpen(SettingsPage.ChatPrefs, "proactive")
-                    }
-                }
-                HorizontalDivider(color = Palette.Line)
-                MeRow("◐", "外观", "配色、主题包与字号，剧场里也可临时切换",
-                    when {
-                        Palette.activeThemeName.isNotBlank() -> Palette.activeThemeName
-                        Palette.isDark -> "深茶墨"
-                        else -> "暖纸"
-                    } + " · 字号" + FONT_LEVEL_LABELS[Palette.fontScaleLevel],
-                    expanded == "appearance") { toggle("appearance") }
-                if (expanded == "appearance") {
-                    AppearancePanel(characters = characters, showMessage = showMessage)
-                }
-            }
-
-            MeSection("数据", "备份与迁移")
-            PaperCard {
-                MeRow("⛁", "数据与备份", "全量备份、分角色与加密",
-                    "${characters.size} 位 TA", expanded == "data") { toggle("data") }
-                if (expanded == "data") {
-                    MeSubRow("全量备份", "全部 TA、记忆与设置打包导出", "导出 / 导入") {
-                        onOpen(SettingsPage.Data, "full")
-                    }
-                    MeSubRow("分角色导出/导入", "只搬一位 TA 的全部资料",
-                        "${characters.size} 位 TA") { onOpen(SettingsPage.Data, "character") }
-                    MeSubRow("加密备份", "导出时可选设口令，导入时需输口令", "导出时选择") {
-                        onOpen(SettingsPage.Data, "encryption")
-                    }
-                }
-            }
-
-            MeSection("安全", "打开应用时验证")
-            PaperCard {
-                val lockOn = AppLock.hasPin(context)
-                MeRow("🔒", "应用锁", "指纹与密码",
-                    if (lockOn) "已开启" else "未开启",
-                    expanded == "lock") { toggle("lock") }
-                if (expanded == "lock") {
-                    MeSubRow("指纹与密码", "打开应用先确认是你",
-                        if (lockOn) "已设置" else "未设置") { onOpen(SettingsPage.AppLock, "") }
-                }
-            }
-
-            MeSection("关于", "低频项沉底")
-            PaperCard {
-                val version = AppUpdate.currentVersionName(context)
-                MeRow("↻", "检查更新", "当前版本 v$version", "查看",
-                    expanded == "update") { toggle("update") }
-                if (expanded == "update") {
-                    MeSubRow("v$version", "覆盖安装不丢数据", "检查更新") {
-                        onOpen(SettingsPage.Update, "")
-                    }
-                    Text(
-                        "有新版时这里会显示版本号与更新内容，点开即可下载安装包。",
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                    )
-                }
-                HorizontalDivider(color = Palette.Line)
-                MeRow("▤", "运行日志", "排查回复失败等问题", "查看",
-                    expanded == "logs") { toggle("logs") }
-                if (expanded == "logs") {
-                    MeSubRow("最近记录", "回复失败会自动重试并记在这里", "今天") {
-                        onOpen(SettingsPage.Logs, "view")
-                    }
-                    MeSubRow("导出日志", "出问题时发一份即可定位", "导出") {
-                        onOpen(SettingsPage.Logs, "export")
-                    }
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            Text(
-                "朝守暮候 v${AppUpdate.currentVersionName(context)} · 数据保存在本机",
-                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        }
+        item(key = "me-preference-title") { MeSection("偏好", "聊天与外观") }
+        item(key = "me-preference-card") {
+            MePreferenceCard(
+                characters = characters, showMessage = showMessage, onOpen = open,
             )
-            Spacer(Modifier.height(28.dp))
+        }
+        item(key = "me-data-title") { MeSection("数据", "备份与迁移") }
+        item(key = "me-data-card") { MeDataCard(characters = characters, onOpen = open) }
+        item(key = "me-safety-title") { MeSection("安全", "打开应用时验证") }
+        item(key = "me-safety-card") { MeSafetyCard(onOpen = open) }
+        item(key = "me-about-title") { MeSection("关于", "低频项沉底") }
+        item(key = "me-about-card") { MeAboutCard(onOpen = open) }
+        item(key = "me-footer") { MeFooter() }
+    }
+}
+
+@Composable
+private fun MeHeader() {
+    Spacer(Modifier.height(20.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+        Text("我", style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.weight(1f))
+        Text("设置与资料", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+    }
+    Spacer(Modifier.height(14.dp))
+}
+
+@Composable
+private fun MeFooter() {
+    val context = LocalContext.current
+    Spacer(Modifier.height(18.dp))
+    Text(
+        "朝守暮候 v${AppUpdate.currentVersionName(context)} · 数据保存在本机",
+        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        modifier = Modifier.fillMaxWidth(),
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    )
+    Spacer(Modifier.height(28.dp))
+}
+
+/** 用户信息卡 + 身份展开区（无「几位 TA」一行，用户已删）。 */
+@Composable
+private fun MeIdentityCard(
+    characters: List<CharacterItem>,
+    showMessage: (String) -> Unit,
+    onOpen: (SettingsPage, String) -> Unit,
+) {
+    val settings = MeUiState.settings
+    val expanded = MeUiState.expanded == "identity"
+    PaperCard(onClick = { MeUiState.toggle("identity") }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                Avatar(settings?.userName?.ifBlank { "我" } ?: "我", "", size = 56)
+                Box(
+                    Modifier.size(11.dp).clip(CircleShape)
+                        .background(Color(0xFF07C160))
+                        .border(2.dp, Palette.Card, CircleShape)
+                        .align(Alignment.BottomEnd)
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    settings?.userName?.ifBlank { "你的名字" } ?: "你的名字",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Text(
+                    listOf(
+                        settings?.userCity?.ifBlank { "所在城市" } ?: "所在城市",
+                        if (settings?.weatherStatus?.any { it.ok } == true) "天气已开启"
+                        else "天气未查询",
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+            }
+            Text(if (expanded) "⌄" else "›",
+                color = Palette.Muted, style = MaterialTheme.typography.titleLarge)
+        }
+    }
+    // 身份面板保活展开：收起不销毁，数据与高度都留着，再展开不跳高。
+    MeKeepAliveExpand(panelKey = "identity", visible = expanded) {
+        MeExpandPanel {
+            IdentityManager(characters = characters, showMessage = showMessage)
+            Spacer(Modifier.height(6.dp))
+            MeSubRow("编辑名字与城市", "TA 这样称呼你，天气按城市查", "去编辑") {
+                onOpen(SettingsPage.ChatPrefs, "identity")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeCommonCards() {
+    val profiles = MeUiState.profiles
+    val plugins = MeUiState.plugins
+    val primary = profiles.firstOrNull { it.isPrimary } ?: profiles.firstOrNull()
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        MeCommonCard(
+            icon = "▦", title = "模型与密钥", subtitle = "聊天、后台与深度思考",
+            status = primary?.model?.ifBlank { "未设置" } ?: "未设置",
+            note = if (primary?.thinkingMode == "off" || primary == null)
+                "深度思考已关 · 入戏更快" else "深度思考已开 · 回复更慢",
+            expanded = MeUiState.expanded == "model",
+            modifier = Modifier.weight(1f),
+        ) { MeUiState.toggle("model") }
+        MeCommonCard(
+            icon = "▣", title = "扩展包", subtitle = "角色 / 剧情 / 生活 / 功能",
+            status = "已装 ${plugins.size} 个",
+            note = "同一入口导入",
+            expanded = MeUiState.expanded == "plugins",
+            modifier = Modifier.weight(1f),
+        ) { MeUiState.toggle("plugins") }
+    }
+}
+
+@Composable
+private fun MeModelPanel(onOpen: (SettingsPage, String) -> Unit) {
+    val profiles = MeUiState.profiles
+    val primary = profiles.firstOrNull { it.isPrimary } ?: profiles.firstOrNull()
+    val background = profiles.firstOrNull { it.isBackground }
+    MeExpandPanel {
+        MeSubRow("聊天模型", "日常聊天与小剧场共用这一套",
+            primary?.model ?: "未设置") { onOpen(SettingsPage.Model, "chat") }
+        MeSubRow("后台模型", "摘要、选项补生成、记忆提取走它",
+            background?.model ?: "跟随聊天模型") { onOpen(SettingsPage.Model, "background") }
+        MeSubRow("深度思考", "默认关；开着每轮先想很久，入戏明显变慢",
+            when (primary?.thinkingMode) { "low" -> "低"; "high" -> "高"; else -> "关" }
+        ) { onOpen(SettingsPage.Model, "thinking") }
+        MeSubRow("密钥", "只保存在本机，不随备份导出",
+            if (primary?.apiKeySet == true) "已保存 ····" else "未填写",
+        ) { onOpen(SettingsPage.Model, "key") }
+    }
+}
+
+@Composable
+private fun MePluginsPanel(onOpen: (SettingsPage, String) -> Unit) {
+    val plugins = MeUiState.plugins
+    MeExpandPanel {
+        MeSubRow("剧情扩展", "连载剧情、场景、世界书",
+            "${plugins.count { it.sceneCount > 0 || it.worldCount > 0 }} 个",
+        ) { onOpen(SettingsPage.Plugins, "story") }
+        MeSubRow("生活扩展", "生活事件、随机事件、作息、节日仪式",
+            "${plugins.count { it.lifeEventCount + it.routineCount + it.festivalCount + it.randomEventCount > 0 }} 个",
+        ) { onOpen(SettingsPage.Plugins, "life") }
+        MeSubRow("角色扩展", "新 TA 入住，整包人设与日常", "导入入住") {
+            onOpen(SettingsPage.Plugins, "character")
+        }
+        MeSubRow("功能扩展", "主题包、语音、语言包等，装后才出现设置",
+            "${plugins.count { it.themeCount > 0 }} 个主题包") {
+            onOpen(SettingsPage.Plugins, "function")
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .border(1.dp, Palette.Accent, RoundedCornerShape(12.dp))
+                .clickable { onOpen(SettingsPage.Plugins, "import") }
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text("导入扩展包", color = Palette.Accent, fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+@Composable
+private fun MePreferenceCard(
+    characters: List<CharacterItem>,
+    showMessage: (String) -> Unit,
+    onOpen: (SettingsPage, String) -> Unit,
+) {
+    val settings = MeUiState.settings
+    val scope = rememberCoroutineScope()
+    PaperCard {
+        MeRow("💬", "聊天偏好", "名字、天气、剧场与主动频率",
+            if (settings?.weatherStatus?.any { it.ok } == true) "天气开" else "天气未查",
+            MeUiState.expanded == "chat") { MeUiState.toggle("chat") }
+        AnimatedVisibility(visible = MeUiState.expanded == "chat") {
+            Column {
+                MeSubRow("你的名字", "TA 日常这样称呼你",
+                    settings?.userName?.ifBlank { "未填" } ?: "未填") {
+                    onOpen(SettingsPage.ChatPrefs, "identity")
+                }
+                MeSubRow("天气查询", "按所在城市，TA 会自然带进对话",
+                    settings?.userCity?.ifBlank { "未填城市" } ?: "未填城市") {
+                    onOpen(SettingsPage.ChatPrefs, "weather")
+                }
+                MeSwitchRow("小剧场选项", "每轮给出可点的剧情选项",
+                    settings?.theaterChoicesEnabled ?: true) { on ->
+                    scope.launch {
+                        runCatching {
+                            Api.putSettings(JSONObject().put("theater_choices_enabled", on))
+                        }.onSuccess { MeUiState.settings = it }
+                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                    }
+                }
+                MeSwitchRow("流式输出", "回复逐字出现；关掉等整段",
+                    settings?.streamingEnabled ?: true) { on ->
+                    scope.launch {
+                        runCatching {
+                            Api.putSettings(JSONObject().put("streaming_enabled", on))
+                        }.onSuccess { MeUiState.settings = it }
+                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                    }
+                }
+                MeSubRow("主动频率", "TA 主动找你的节奏", "按角色单独设置") {
+                    onOpen(SettingsPage.ChatPrefs, "proactive")
+                }
+            }
+        }
+        HorizontalDivider(color = Palette.Line)
+        MeRow("◐", "外观", "配色、主题包与字号，剧场里也可临时切换",
+            when {
+                Palette.activeThemeName.isNotBlank() -> Palette.activeThemeName
+                Palette.isDark -> "深茶墨"
+                else -> "暖纸"
+            } + " · 字号" + FONT_LEVEL_LABELS[Palette.fontScaleLevel],
+            MeUiState.expanded == "appearance") { MeUiState.toggle("appearance") }
+        // 外观面板保活展开：主题列表/字号状态不因收起重拉，再展开不跳高。
+        MeKeepAliveExpand(
+            panelKey = "appearance",
+            visible = MeUiState.expanded == "appearance",
+        ) {
+            AppearancePanel(characters = characters, showMessage = showMessage)
+        }
+    }
+}
+
+@Composable
+private fun MeDataCard(
+    characters: List<CharacterItem>,
+    onOpen: (SettingsPage, String) -> Unit,
+) {
+    PaperCard {
+        MeRow("⛁", "数据与备份", "全量备份、分角色与加密",
+            "${characters.size} 位 TA", MeUiState.expanded == "data") {
+            MeUiState.toggle("data")
+        }
+        AnimatedVisibility(visible = MeUiState.expanded == "data") {
+            Column {
+                MeSubRow("全量备份", "全部 TA、记忆与设置打包导出", "导出 / 导入") {
+                    onOpen(SettingsPage.Data, "full")
+                }
+                MeSubRow("分角色导出/导入", "只搬一位 TA 的全部资料",
+                    "${characters.size} 位 TA") { onOpen(SettingsPage.Data, "character") }
+                MeSubRow("加密备份", "导出时可选设口令，导入时需输口令", "导出时选择") {
+                    onOpen(SettingsPage.Data, "encryption")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeSafetyCard(onOpen: (SettingsPage, String) -> Unit) {
+    val context = LocalContext.current
+    PaperCard {
+        val lockOn = AppLock.hasPin(context)
+        MeRow("🔒", "应用锁", "指纹与密码",
+            if (lockOn) "已开启" else "未开启",
+            MeUiState.expanded == "lock") { MeUiState.toggle("lock") }
+        AnimatedVisibility(visible = MeUiState.expanded == "lock") {
+            Column {
+                MeSubRow("指纹与密码", "打开应用先确认是你",
+                    if (lockOn) "已设置" else "未设置") { onOpen(SettingsPage.AppLock, "") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeAboutCard(onOpen: (SettingsPage, String) -> Unit) {
+    val context = LocalContext.current
+    PaperCard {
+        val version = AppUpdate.currentVersionName(context)
+        MeRow("↻", "检查更新", "当前版本 v$version", "查看",
+            MeUiState.expanded == "update") { MeUiState.toggle("update") }
+        AnimatedVisibility(visible = MeUiState.expanded == "update") {
+            Column {
+                MeSubRow("v$version", "覆盖安装不丢数据", "检查更新") {
+                    onOpen(SettingsPage.Update, "")
+                }
+                Text(
+                    "有新版时这里会显示版本号与更新内容，点开即可下载安装包。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+            }
+        }
+        HorizontalDivider(color = Palette.Line)
+        MeRow("▤", "运行日志", "排查回复失败等问题", "查看",
+            MeUiState.expanded == "logs") { MeUiState.toggle("logs") }
+        AnimatedVisibility(visible = MeUiState.expanded == "logs") {
+            Column {
+                MeSubRow("最近记录", "回复失败会自动重试并记在这里", "今天") {
+                    onOpen(SettingsPage.Logs, "view")
+                }
+                MeSubRow("导出日志", "出问题时发一份即可定位", "导出") {
+                    onOpen(SettingsPage.Logs, "export")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 保活展开（0.1.17 身份/外观面板）：展开过一次后收起只把高度
+ * 动画到 0、内容不销毁，面板内部状态与已拉数据都留着，再展开
+ * 直接是最终高度，不先塌后跳。量到的高度记进 MeUiState，
+ * 进二级页返回（整页重组）时第一帧就按原高度占位。
+ */
+@Composable
+private fun MeKeepAliveExpand(
+    panelKey: String,
+    visible: Boolean,
+    content: @Composable () -> Unit,
+) {
+    var everVisible by remember(panelKey) { mutableStateOf(visible) }
+    if (visible) everVisible = true
+    if (!everVisible) return
+    val density = LocalDensity.current
+    var measuredPx by remember(panelKey) {
+        mutableIntStateOf(MeUiState.panelHeightsPx[panelKey] ?: 0)
+    }
+    val target = if (visible) with(density) { measuredPx.toDp() } else 0.dp
+    val height by animateDpAsState(target, label = "meKeepAliveExpand")
+    Box(
+        Modifier.fillMaxWidth().height(height).clipToBounds()
+            // 收起时高度为 0 本就点不到，再清语义免得无障碍读到隐藏内容。
+            .then(if (visible) Modifier else Modifier.clearAndSetSemantics { })
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .wrapContentHeight(Alignment.Top, unbounded = true)
+                .onSizeChanged {
+                    if (it.height > 0 && it.height != measuredPx) {
+                        measuredPx = it.height
+                        MeUiState.panelHeightsPx[panelKey] = it.height
+                    }
+                }
+        ) { content() }
+    }
+}
+
+/**
+ * 「我」页进程级状态持有者（0.1.17，真修返回全折叠/回顶）：
+ * 根因是导航切到二级页时整页离开组合，rememberSaveable 的保存键
+ * 按组合位置生成，Tab「我」与设置 Hub 两处位置不同、返回时对不上
+ * 键，展开与滚动就全丢了（0.1.14 的 rememberSaveable 因此没生效）。
+ * 状态改放这里：进程内切页/切 Tab 都不丢；展开项与滚动位置再
+ * 落一份 SharedPreferences，进程被杀后回来也恢复。数据缓存同理，
+ * 返回先显示旧值、后台并行刷新，不闪不卡。
+ */
+private object MeUiState {
+    private const val PREFS = "tazai_ui"
+    private const val KEY_EXPANDED = "me_expanded"
+    private const val KEY_SCROLL_INDEX = "me_scroll_index"
+    private const val KEY_SCROLL_OFFSET = "me_scroll_offset"
+
+    var expanded by mutableStateOf<String?>(null)
+    var settings by mutableStateOf<AppSettings?>(null)
+    var profiles by mutableStateOf<List<ModelProfile>>(emptyList())
+    var plugins by mutableStateOf<List<InstalledPluginInfo>>(emptyList())
+
+    /** 保活面板量到的高度（px），返回时第一帧按原高度占位。 */
+    val panelHeightsPx = mutableMapOf<String, Int>()
+
+    var lastRefreshMs: Long = 0L
+    var refreshInFlight: Boolean = false
+
+    /** 进过二级页（数据可能被改）或还没拉过：绕过新鲜度门。 */
+    var dirty: Boolean = true
+
+    private var appContext: Context? = null
+    private var listState: LazyListState? = null
+    private var initialized: Boolean = false
+
+    fun ensureInitialized(context: Context): LazyListState {
+        if (!initialized) {
+            initialized = true
+            appContext = context.applicationContext
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            expanded = prefs.getString(KEY_EXPANDED, null)
+            listState = LazyListState(
+                prefs.getInt(KEY_SCROLL_INDEX, 0).coerceAtLeast(0),
+                prefs.getInt(KEY_SCROLL_OFFSET, 0).coerceAtLeast(0),
+            )
+        }
+        return listState!!
+    }
+
+    fun toggle(key: String) {
+        expanded = if (expanded == key) null else key
+        val editor = appContext
+            ?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit() ?: return
+        if (expanded == null) editor.remove(KEY_EXPANDED)
+        else editor.putString(KEY_EXPANDED, expanded)
+        editor.apply()
+    }
+
+    fun saveScroll() {
+        val state = listState ?: return
+        appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()
+            ?.putInt(KEY_SCROLL_INDEX, state.firstVisibleItemIndex)
+            ?.putInt(KEY_SCROLL_OFFSET, state.firstVisibleItemScrollOffset)
+            ?.apply()
+    }
+}
+
+/**
+ * 进入刷新是否需要拉（0.1.17 新鲜度门）：刚拉过且没进过二级页、
+ * 又有缓存时，短时间重进（切 Tab 来回）不重复拉。
+ */
+fun meRefreshNeeded(
+    nowMs: Long,
+    lastRefreshMs: Long,
+    dirty: Boolean,
+    hasCache: Boolean,
+    windowMs: Long = 15_000L,
+): Boolean = dirty || !hasCache || lastRefreshMs <= 0L || nowMs - lastRefreshMs >= windowMs
+
+/** 刷新跑在进程级作用域：切页不取消、回来不重拉，去重才成立。 */
+private val meRefreshScope by lazy {
+    CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+}
+
+/** 三路并行刷新（0.1.17）：以前串行等三趟，状态行逐个跳。 */
+private fun refreshMeData() {
+    if (MeUiState.refreshInFlight) return
+    val now = System.currentTimeMillis()
+    if (!meRefreshNeeded(
+            nowMs = now,
+            lastRefreshMs = MeUiState.lastRefreshMs,
+            dirty = MeUiState.dirty,
+            hasCache = MeUiState.settings != null,
+        )
+    ) {
+        return
+    }
+    MeUiState.refreshInFlight = true
+    meRefreshScope.launch {
+        try {
+            val (settings, profiles, plugins) = coroutineScope {
+                val settingsAsync = async { runCatching { Api.settings() }.getOrNull() }
+                val profilesAsync = async { runCatching { Api.modelProfiles() }.getOrNull() }
+                val pluginsAsync = async { runCatching { Api.plugins(summary = true) }.getOrNull() }
+                Triple(settingsAsync.await(), profilesAsync.await(), pluginsAsync.await())
+            }
+            var anySuccess = false
+            settings?.let { MeUiState.settings = it; anySuccess = true }
+            profiles?.let { MeUiState.profiles = it; anySuccess = true }
+            plugins?.let { MeUiState.plugins = it; anySuccess = true }
+            // 全失败不记新鲜度，下次进入还会重试，不把旧缓存当新数据。
+            if (anySuccess) {
+                MeUiState.lastRefreshMs = System.currentTimeMillis()
+                MeUiState.dirty = false
+            }
+        } finally {
+            MeUiState.refreshInFlight = false
         }
     }
 }
@@ -426,7 +695,3 @@ private fun MeSwitchRow(title: String, hint: String, checked: Boolean, onChange:
     HorizontalDivider(color = Palette.Line.copy(alpha = 0.6f))
 }
 
-// 「我」页进程内缓存（0.1.14）：返回时先显示、后台刷新，避免整页重载卡顿。
-private var meCacheSettings: AppSettings? = null
-private var meCacheProfiles: List<ModelProfile> = emptyList()
-private var meCachePlugins: List<InstalledPluginInfo> = emptyList()

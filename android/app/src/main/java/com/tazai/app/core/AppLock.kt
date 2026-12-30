@@ -14,6 +14,8 @@ object AppLock {
     private const val KEY_HASH = "pin_hash"
     private const val KEY_BIOMETRIC = "biometric_enabled"
     private const val KEY_AUTO_LOCK_MINUTES = "auto_lock_minutes"
+    private const val KEY_BACKGROUNDED_AT = "backgrounded_at_ms"
+    private const val KEY_SESSION_UNLOCKED = "session_unlocked"
 
     /** PIN 规则：4–6 位纯数字。 */
     fun isValidPin(pin: String): Boolean =
@@ -27,6 +29,7 @@ object AppLock {
         prefs(context).edit()
             .putString(KEY_SALT, salt)
             .putString(KEY_HASH, hashPin(salt, pin))
+            .putBoolean(KEY_SESSION_UNLOCKED, true)
             .apply()
     }
 
@@ -46,6 +49,8 @@ object AppLock {
             .remove(KEY_SALT)
             .remove(KEY_HASH)
             .putBoolean(KEY_BIOMETRIC, false)
+            .putBoolean(KEY_SESSION_UNLOCKED, false)
+            .remove(KEY_BACKGROUNDED_AT)
             .apply()
     }
 
@@ -59,6 +64,41 @@ object AppLock {
     fun setAutoLockMinutes(context: Context, minutes: Int) {
         prefs(context).edit()
             .putInt(KEY_AUTO_LOCK_MINUTES, minutes.coerceIn(0, 60)).apply()
+    }
+
+    /**
+     * 自动锁定宽限（0.1.17）：切后台时刻与「本轮已解锁」都落盘，
+     * 进程在后台被系统杀掉、冷启动回来也按真实后台时长判断，
+     * 不再一律锁屏。commit 同步写，切后台后立刻被杀也不丢。
+     */
+    fun markBackgrounded(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        prefs(context).edit().putLong(KEY_BACKGROUNDED_AT, nowMs).commit()
+    }
+
+    fun markUnlocked(context: Context) {
+        prefs(context).edit()
+            .putBoolean(KEY_SESSION_UNLOCKED, true)
+            .remove(KEY_BACKGROUNDED_AT)
+            .commit()
+    }
+
+    fun markLocked(context: Context) {
+        prefs(context).edit()
+            .putBoolean(KEY_SESSION_UNLOCKED, false)
+            .remove(KEY_BACKGROUNDED_AT)
+            .commit()
+    }
+
+    /** 冷启动/回前台是否要锁：见 shouldLockOnReturn 口径。 */
+    fun shouldLockNow(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val p = prefs(context)
+        return shouldLockOnReturn(
+            hasPin = hasPin(context),
+            sessionUnlocked = p.getBoolean(KEY_SESSION_UNLOCKED, false),
+            backgroundedAtMs = p.getLong(KEY_BACKGROUNDED_AT, 0L),
+            nowMs = nowMs,
+            graceMinutes = autoLockMinutes(context),
+        )
     }
 
     fun setBiometricEnabled(context: Context, enabled: Boolean) {
@@ -75,4 +115,27 @@ object AppLock {
 
     private fun ByteArray.toHex(): String =
         joinToString("") { "%02x".format(it) }
+}
+
+/**
+ * 回前台/冷启动是否锁定（纯函数，可单测）：
+ * - 没设 PIN 不锁；宽限 0 分钟（立即）必锁；
+ * - 本轮没解锁过（冷启动首开/上次已锁）必锁；
+ * - 没记录切后台时刻（强行停止、清数据后等）必锁，安全优先；
+ * - 后台时长未满宽限不锁，满了才锁；时钟倒退按必锁处理。
+ */
+fun shouldLockOnReturn(
+    hasPin: Boolean,
+    sessionUnlocked: Boolean,
+    backgroundedAtMs: Long,
+    nowMs: Long,
+    graceMinutes: Int,
+): Boolean {
+    if (!hasPin) return false
+    if (graceMinutes <= 0) return true
+    if (!sessionUnlocked) return true
+    if (backgroundedAtMs <= 0L) return true
+    val elapsed = nowMs - backgroundedAtMs
+    if (elapsed < 0L) return true
+    return elapsed >= graceMinutes * 60_000L
 }

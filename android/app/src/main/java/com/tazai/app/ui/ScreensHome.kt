@@ -275,23 +275,6 @@ fun StatusCapsule(text: String) {
     val capsuleWidth = statusCapsuleWidthDp(density.fontScale)
     val innerWidthPx = with(density) { statusCapsuleInnerWidthDp(density.fontScale).dp.toPx() }
     val overflowPx = statusCapsuleOverflowPx(textWidthPx, innerWidthPx)
-    val transition = rememberInfiniteTransition(label = "capsule")
-    val offsetPx by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (overflowPx > 0f) -overflowPx else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (overflowPx > 0f) {
-                    (overflowPx * 28).toInt().coerceIn(1200, 6000)
-                } else {
-                    1000
-                },
-                easing = LinearEasing,
-            ),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "capsuleOffset",
-    )
     Box(
         Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -300,22 +283,64 @@ fun StatusCapsule(text: String) {
             .requiredWidth(capsuleWidth.dp)
             .padding(horizontal = 6.dp, vertical = 1.dp),
     ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 12.sp,
-                letterSpacing = 0.sp,
-            ),
-            color = Palette.Accent,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier
-                .offset(x = with(density) { offsetPx.toDp() })
-                // 不受胶囊宽约束地测真实文字宽，溢出量才算得准。
-                .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                .onSizeChanged { textWidthPx = it.width },
-        )
+        // 0.1.17：不溢出就不建无限动画（列表里每行一个胶囊，
+        // 以前每行都挂一个永不停的 transition，哪怕文字根本不用滚，
+        // 还每帧重组整行）。只有真溢出才进跑马灯分支。
+        if (overflowPx > 0f) {
+            StatusCapsuleMarquee(text, overflowPx) { textWidthPx = it }
+        } else {
+            StatusCapsuleText(text, offsetPx = { 0 }) { textWidthPx = it }
+        }
     }
+}
+
+/** 跑马灯分支：只有文字真溢出时才建无限动画（0.1.17 从 StatusCapsule 拆出）。 */
+@Composable
+private fun StatusCapsuleMarquee(
+    text: String,
+    overflowPx: Float,
+    onMeasured: (Int) -> Unit,
+) {
+    val transition = rememberInfiniteTransition(label = "capsule")
+    val offsetPx = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -overflowPx,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = (overflowPx * 28).toInt().coerceIn(1200, 6000),
+                easing = LinearEasing,
+            ),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "capsuleOffset",
+    )
+    // 偏移在布局阶段用 lambda 读动画值：每帧只重排这一行文字，
+    // 不再触发组合期重组（以前 offsetPx by delegate 在组合期读）。
+    StatusCapsuleText(text, offsetPx = { offsetPx.value.toInt() }, onMeasured = onMeasured)
+}
+
+/** 胶囊文字本体：unbounded 测真实宽；offsetPx 延迟到布局阶段读。 */
+@Composable
+private fun StatusCapsuleText(
+    text: String,
+    offsetPx: () -> Int,
+    onMeasured: (Int) -> Unit,
+) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall.copy(
+            fontSize = 12.sp,
+            letterSpacing = 0.sp,
+        ),
+        color = Palette.Accent,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .offset { androidx.compose.ui.unit.IntOffset(x = offsetPx(), y = 0) }
+            // 不受胶囊宽约束地测真实文字宽，溢出量才算得准。
+            .wrapContentWidth(align = Alignment.Start, unbounded = true)
+            .onSizeChanged { onMeasured(it.width) },
+    )
 }
 
 /**

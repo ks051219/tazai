@@ -593,6 +593,8 @@ data class TheaterSettlement(
     val ending: String = "",
     val nextSceneId: String = "",
     val nextTitle: String = "",
+    /** 结算落库失败（0.1.17）：非空时下一章没解锁，提示重试，不假宣称。 */
+    val failedMessage: String = "",
 )
 
 fun parseSerialProgress(o: JSONObject): List<SerialProgress> {
@@ -633,6 +635,15 @@ fun parseSerialProgress(o: JSONObject): List<SerialProgress> {
 
 fun parseTheaterSettlement(o: JSONObject): TheaterSettlement? {
     val st = o.optJSONObject("settlement") ?: return null
+    if (st.optFlexibleBoolean("settlement_failed", false)) {
+        return TheaterSettlement(
+            chapter = st.optInt("chapter", 0).coerceAtLeast(0),
+            title = st.optSafeText("title").trim(),
+            keyChoice = "",
+            failedMessage = st.optSafeText("message").trim()
+                .ifBlank { "结算没保存上，下一章还没有解锁。请再发一句，或稍后重试。" },
+        )
+    }
     if (!st.optFlexibleBoolean("completed", false)) return null
     val flagsArr = st.optJSONArray("flags")
     return TheaterSettlement(

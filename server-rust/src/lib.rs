@@ -1,7 +1,9 @@
 //! 《朝守暮候》Rust 后端：axum 本地服务，SQLite 单库。
 //!
 //! - Android：JNI 入口 `Java_com_tazai_app_core_LocalServer_nativeStart`
-//!   在后台线程启动服务，绑定 127.0.0.1:port，数据库为 rootDir/tazai.db。
+//!   (port, rootDir, token) 在后台线程启动服务，绑定 127.0.0.1:port，
+//!   数据库为 rootDir/tazai.db；token 非空时所有路由要求请求头
+//!   `X-Tazai-Token` 与之相等（防本机其它应用蹭本地服务），为空放行（测试）。
 //!   Kotlin 侧 `System.loadLibrary("tazai_server")` 须与 Cargo lib 名一致。
 //! - 独立运行：`main.rs` 调用 [`serve_blocking`]，与内嵌入口共用同一套路由。
 
@@ -24,9 +26,13 @@ fn prepare(root_dir: &str) -> Result<PathBuf, String> {
     Ok(db_path)
 }
 
-async fn serve_on(listener: std::net::TcpListener, db_path: PathBuf) -> Result<(), String> {
+async fn serve_on(
+    listener: std::net::TcpListener,
+    db_path: PathBuf,
+    token: String,
+) -> Result<(), String> {
     let listener = tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?;
-    let app = api::router(api::AppState::new(db_path));
+    let app = api::router(api::AppState::with_token(db_path, token));
     axum::serve(listener, app)
         .await
         .map_err(|e| e.to_string())
@@ -34,7 +40,7 @@ async fn serve_on(listener: std::net::TcpListener, db_path: PathBuf) -> Result<(
 
 /// 后台线程启动（JNI 用）。同步完成建库与端口绑定，失败立即返回 Err；
 /// 重复调用直接返回已绑定端口（幂等）。返回实际绑定端口。
-pub fn start_background(port: u16, root_dir: &str) -> Result<u16, String> {
+pub fn start_background(port: u16, root_dir: &str, token: &str) -> Result<u16, String> {
     if STARTED.swap(true, Ordering::SeqCst) {
         return Ok(port);
     }
@@ -49,6 +55,7 @@ pub fn start_background(port: u16, root_dir: &str) -> Result<u16, String> {
         })?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let actual_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let token = token.to_string();
         let log_db_path = db_path.clone();
         std::thread::Builder::new()
             .name("tazai-server".into())
@@ -64,7 +71,7 @@ pub fn start_background(port: u16, root_dir: &str) -> Result<u16, String> {
                         return;
                     }
                 };
-                if let Err(e) = rt.block_on(serve_on(listener, db_path)) {
+                if let Err(e) = rt.block_on(serve_on(listener, db_path, token)) {
                     db::app_log(&log_db_path, "ERROR", "server.serve", &format!("服务运行失败：{e}"));
                     eprintln!("tazai-server: serve failed: {e}");
                 }
@@ -79,7 +86,7 @@ pub fn start_background(port: u16, root_dir: &str) -> Result<u16, String> {
 }
 
 /// 阻塞运行（main.rs 独立运行用）。
-pub fn serve_blocking(port: u16, root_dir: &str) -> Result<(), String> {
+pub fn serve_blocking(port: u16, root_dir: &str, token: &str) -> Result<(), String> {
     let db_path = prepare(root_dir)?;
     let addr: SocketAddr = format!("127.0.0.1:{port}")
         .parse()
@@ -91,26 +98,32 @@ pub fn serve_blocking(port: u16, root_dir: &str) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    rt.block_on(serve_on(listener, db_path))
+    rt.block_on(serve_on(listener, db_path, token.to_string()))
 }
 
-/// JNI 入口：com.tazai.app.core.LocalServer.nativeStart(port, rootDir)
-/// 返回 0 成功；-1 rootDir 读取失败；-2 端口不合法；-3 启动失败（建库/绑定）。
+/// JNI 入口：com.tazai.app.core.LocalServer.nativeStart(port, rootDir, token)
+/// 返回 0 成功；-1 rootDir/token 读取失败；-2 端口不合法；-3 启动失败（建库/绑定）。
+/// token 非空时所有路由要求 X-Tazai-Token 头相等；为空放行（仅测试）。
 #[no_mangle]
 pub extern "system" fn Java_com_tazai_app_core_LocalServer_nativeStart(
     mut env: jni::JNIEnv,
     _this: jni::objects::JObject,
     port: jni::sys::jint,
     root_dir: jni::objects::JString,
+    token: jni::objects::JString,
 ) -> jni::sys::jint {
     let root: String = match env.get_string(&root_dir) {
+        Ok(value) => value.into(),
+        Err(_) => return -1,
+    };
+    let token: String = match env.get_string(&token) {
         Ok(value) => value.into(),
         Err(_) => return -1,
     };
     if !(1..=65535).contains(&port) {
         return -2;
     }
-    match start_background(port as u16, &root) {
+    match start_background(port as u16, &root, &token) {
         Ok(_) => 0,
         Err(e) => {
             eprintln!("tazai-server: nativeStart failed: {e}");
@@ -135,7 +148,7 @@ mod integration_tests {
         *PORT.get_or_init(|| {
             let dir = std::env::temp_dir().join(format!("tazai-test-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            super::start_background(0, dir.to_str().unwrap()).unwrap()
+            super::start_background(0, dir.to_str().unwrap(), "").unwrap()
         })
     }
 
@@ -1585,11 +1598,14 @@ mod integration_tests {
         );
         assert_eq!(status, 200, "{bad}");
         let bad_id = bad["id"].as_i64().unwrap();
+        // 0.1.17：主配置无密钥时新增带密钥配置自动升主配置
+        assert_eq!(bad["is_primary"], true);
         let (status, v) = http(
             "PUT",
             &format!("/model-profiles/{primary_id}"),
             Some(&json!({"base_url":format!("http://127.0.0.1:{primary_port}"),
-                         "api_key":"sk-primary-6666","model":"deepseek-chat"})),
+                         "api_key":"sk-primary-6666","model":"deepseek-chat",
+                         "is_primary":true})),
         );
         assert_eq!(status, 200, "{v}");
         assert_eq!(v["model"], "deepseek-flash", "旧模型名归一");
@@ -3553,7 +3569,7 @@ mod integration_tests {
         assert_eq!(v["theater_level_installed"], false, "{v}");
 
         // 旧备份（无 plugins 字段、带旧开关/词包）：不自动装任何包，
-        // 词包文本保留，用户手动装包时迁入并勾选。
+        // 词包文本保留，用户手动装包时迁移为未启用词包（0.1.17）。
         let old_backup = json!({
             "app": "tazai", "backup_version": 1,
             "characters": [{
@@ -3570,11 +3586,19 @@ mod integration_tests {
         assert_eq!(status, 200, "{v}");
         let (_, v) = http("GET", "/settings", None);
         assert_eq!(v["theater_level_installed"], false, "{v}");
-        // 手动装包后旧词包迁入。
+        // 手动装包后旧词包迁移（0.1.17）：不覆盖新包内容、不擅自
+        // 启用，旧文本追加为独立未启用词包，用户可自行勾选。
         install_theater_level_pack();
         let (_, v) = http("GET", "/settings", None);
         assert_eq!(v["theater_level_installed"], true, "{v}");
-        assert_eq!(v["prompt_pack"], "旧备份词包", "{v}");
+        assert_eq!(v["prompt_pack"], "这一幕是剧场级的，沉浸演出，不跳出角色。", "{v}");
+        let (_, v) = http("GET", "/plugins", None);
+        let theater_plugin = v["plugins"].as_array().unwrap().iter()
+            .find(|p| p["id"] == "com.example.theater").unwrap();
+        assert!(theater_plugin["instructions"].as_array().unwrap().iter()
+            .any(|i| i["id"] == "legacy-prompt-pack"), "{theater_plugin}");
+        assert!(!theater_plugin["enabled_instructions"].as_array().unwrap().iter()
+            .any(|i| i == "legacy-prompt-pack"), "迁移词包不自动启用");
 
         // 清理：卸载 + 删测试角色（备份导入的副本一并按名字删）。
         let _ = http("DELETE", "/plugins/com.example.theater", None);
@@ -3933,5 +3957,189 @@ mod integration_tests {
         for id in [cid, imported_id, legacy_id] {
             let _ = http("DELETE", &format!("/characters/{id}"), None);
         }
+    }
+    #[test]
+    fn v0117_backend_audit_fixes() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        // ---- 模型配置：主无密钥时新增带密钥自动升主 + 测连接验模型名 ----
+        let (_, profiles) = http("GET", "/model-profiles", None);
+        let mut primary_id = 0i64;
+        for p in profiles.as_array().unwrap() {
+            if p["is_primary"] == true {
+                primary_id = p["id"].as_i64().unwrap();
+            }
+        }
+        for p in profiles.as_array().unwrap() {
+            if p["is_primary"] != true {
+                let _ = http("DELETE", &format!("/model-profiles/{}", p["id"]), None);
+            }
+        }
+        let _ = http("PUT", &format!("/model-profiles/{primary_id}"),
+            Some(&json!({"name":"默认配置","base_url":"https://api.deepseek.com",
+                         "model":"deepseek-flash","api_key":"","is_fallback":false})));
+        // 前端引导流：先以 is_primary=false 保存（主无密钥也不自动扶正），
+        // 更新时带 is_primary=false（本就不是主用）不报错，测通后才扶正
+        let (status, guide) = http("POST", "/model-profiles", Some(&json!({
+            "name":"引导配置","base_url":"https://example.com",
+            "api_key":"sk-guide-2222","model":"guide-model","is_primary":false})));
+        assert_eq!(status, 200, "{guide}");
+        assert_eq!(guide["is_primary"], false, "显式 is_primary=false 不自动扶正: {guide}");
+        let guide_id = guide["id"].as_i64().unwrap();
+        let (status, v) = http("PUT", &format!("/model-profiles/{guide_id}"),
+            Some(&json!({"name":"引导配置改","is_primary":false})));
+        assert_eq!(status, 200, "非主用带 is_primary=false 更新不报错: {v}");
+        assert_eq!(v["is_primary"], false);
+        let _ = http("DELETE", &format!("/model-profiles/{guide_id}"), None);
+        // 上游模型列表里没有所填模型名 -> 测连接明确失败；列表为空 -> 降级成功说明
+        let (mock_port, _) = mock_model_server(vec![
+            (200, json!({"data":[{"id":"other-model"}]}).to_string()),
+            (200, json!({"data":[]}).to_string()),
+            (200, json!({"data":[{"id":"my-model"}]}).to_string()),
+        ]);
+        let (status, v) = http("POST", "/model-profiles", Some(&json!({
+            "name":"新填配置","base_url":format!("http://127.0.0.1:{mock_port}"),
+            "api_key":"sk-new-1111","model":"my-model"})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["is_primary"], true, "主无密钥时新增带密钥应自动升主: {v}");
+        let new_id = v["id"].as_i64().unwrap();
+        let (_, v) = http("GET", "/settings", None);
+        assert_eq!(v["model"], "my-model");
+        assert_eq!(v["api_key_set"], true);
+        let (status, v) = http("POST", &format!("/model-profiles/{new_id}/test"), None);
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["ok"], false, "模型名不在列表里应明确失败: {v}");
+        assert!(v["message"].as_str().unwrap().contains("没有「my-model」"), "{v}");
+        let (_, v) = http("POST", &format!("/model-profiles/{new_id}/test"), None);
+        assert_eq!(v["ok"], true, "列表为空降级成功: {v}");
+        assert!(v["message"].as_str().unwrap().contains("没法核对模型名"), "{v}");
+        let (_, v) = http("POST", &format!("/model-profiles/{new_id}/test"), None);
+        assert_eq!(v["ok"], true, "{v}");
+        // 清理模型配置：删新配置，主配置自动回落并清密钥
+        let _ = http("DELETE", &format!("/model-profiles/{new_id}"), None);
+        let _ = http("PUT", &format!("/model-profiles/{primary_id}"),
+            Some(&json!({"name":"默认配置","base_url":"https://api.deepseek.com",
+                         "model":"deepseek-flash","api_key":"","is_primary":true})));
+
+        // ---- 备份 scope：全量入口拒单角色文件、单角色入口拒全量文件 ----
+        let character_file = json!({"app":"tazai","backup_version":1,
+            "export_scope":"character","characters":[{"name":"单角色文件角色"}]});
+        let (status, v) = http("POST", "/backup/import",
+            Some(&json!({"backup": character_file, "mode": "merge"})));
+        assert_eq!(status, 400, "{v}");
+        assert!(v["error"]["message"].as_str().unwrap().contains("单角色"), "{v}");
+        // 带 import_scope=character 走单角色入口则可导入
+        let (status, v) = http("POST", "/backup/import",
+            Some(&json!({"backup": character_file, "mode": "merge",
+                         "import_scope": "character"})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["imported_characters"], 1);
+        let (_, chars) = http("GET", "/characters", None);
+        let single_id = chars.as_array().unwrap().iter()
+            .find(|c| c["name"] == "单角色文件角色").unwrap()["id"].as_i64().unwrap();
+        let full_file = json!({"app":"tazai","backup_version":1,
+            "export_scope":"full","characters":[{"name":"全量文件角色"}]});
+        let (status, v) = http("POST", "/characters/import-package",
+            Some(&json!({"package": full_file})));
+        assert_eq!(status, 400, "{v}");
+        assert!(v["error"]["message"].as_str().unwrap().contains("全量"), "{v}");
+        // 导出带 export_scope
+        let (_, backup) = http("GET", "/backup/export", None);
+        assert_eq!(backup["export_scope"], "full");
+        let (_, v) = http("GET", &format!("/characters/{single_id}/export"), None);
+        assert_eq!(v["export_scope"], "character");
+        let _ = http("DELETE", &format!("/characters/{single_id}"), None);
+
+        // ---- summary 瘦身：计数/必要字段，全量响应不变 ----
+        let (status, v) = http("GET", "/plugins?summary=1", None);
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["summary"], true);
+        assert!(v["total"].is_number());
+        for item in v["plugins"].as_array().unwrap() {
+            assert!(item.get("themes").is_none(), "summary 不带主题明细: {item}");
+            assert!(item["counts"].is_object());
+        }
+        let (_, v) = http("GET", "/plugins", None);
+        assert!(v.get("summary").is_none());
+        let (status, v) = http("GET", "/settings?summary=1", None);
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["summary"], true);
+        assert!(v.get("prompt_pack").is_none(), "summary 不带词包全文");
+        assert!(v["model"].is_string());
+        let (_, v) = http("GET", "/settings", None);
+        assert!(v.get("prompt_pack").is_some(), "全量 settings 不变");
+
+        // ---- 随机事件开关 + 开新幕结束旧 active 场 ----
+        let card = json!({"name":"0117测试员","description":"开朗。",
+            "first_mes":"（她推门进来）你来啦。"});
+        let (status, v) = http("POST", "/characters/import",
+            Some(&json!({"card": card, "age": 24, "relationship": "朋友",
+                         "mode": "oneshot"})));
+        assert_eq!(status, 201, "{v}");
+        let cid = v["id"].as_i64().unwrap();
+        assert_eq!(v["mode_switches"]["random_events"], false,
+            "一次性模式随机事件默认关: {v}");
+        let (status, v) = http("PUT", &format!("/characters/{cid}"),
+            Some(&json!({"mode_switches":{"random_events":true}})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["mode_switches"]["random_events"], true);
+        let (status, v1) = http("POST", &format!("/characters/{cid}/theater/start"),
+            Some(&json!({"scene_id":"card_opening"})));
+        assert_eq!(status, 200, "{v1}");
+        let first_session = v1["session_id"].as_i64().unwrap();
+        assert_eq!(v1["ended_previous_session_ids"], json!([]));
+        let (status, v2) = http("POST", &format!("/characters/{cid}/theater/start"),
+            Some(&json!({"scene_id":"card_opening"})));
+        assert_eq!(status, 200, "{v2}");
+        assert_eq!(v2["ended_previous_session_ids"], json!([first_session]),
+            "开新幕自动结束旧 active 场并在响应可知: {v2}");
+        let (_, scenes) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
+        assert_eq!(scenes["active_session"]["session_id"], v2["session_id"]);
+        let _ = http("DELETE", &format!("/characters/{cid}"), None);
+    }
+
+    #[test]
+    fn v0117_local_token_auth() {
+        // 独立起一个带 token 的服务实例（不走共享测试服务）
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-token-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = super::prepare(dir.to_str().unwrap()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all().build().unwrap();
+            let _ = rt.block_on(super::serve_on(
+                listener, db_path, "test-token-0117".to_string()));
+        });
+        let raw_get = |token: Option<&str>| -> u16 {
+            use std::io::{Read, Write};
+            for _ in 0..50 {
+                if let Ok(mut stream) =
+                    std::net::TcpStream::connect(("127.0.0.1", port))
+                {
+                    let header = token
+                        .map(|t| format!("x-tazai-token: {t}\r\n"))
+                        .unwrap_or_default();
+                    let req = format!(
+                        "GET /health HTTP/1.1\r\nhost: 127.0.0.1\r\n{header}connection: close\r\n\r\n");
+                    let _ = stream.write_all(req.as_bytes());
+                    let mut raw = String::new();
+                    let _ = stream.read_to_string(&mut raw);
+                    if let Some(code) = raw.split_whitespace().nth(1)
+                        .and_then(|s| s.parse::<u16>().ok())
+                    {
+                        return code;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            0
+        };
+        assert_eq!(raw_get(None), 401, "无 token 头应 401");
+        assert_eq!(raw_get(Some("wrong-token")), 401, "token 不对 应 401");
+        assert_eq!(raw_get(Some("test-token-0117")), 200, "token 对放行");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

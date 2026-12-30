@@ -39,6 +39,7 @@ import com.tazai.app.data.Api
 import com.tazai.app.data.CharacterItem
 import com.tazai.app.data.ThemeSpec
 import com.tazai.app.data.isFestivalThemeActiveToday
+import com.tazai.app.data.pickEffectiveTheme
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -59,6 +60,12 @@ object ThemeStore {
     /** 已装扩展包里的全部主题（后端列表刷新后更新）。 */
     var themes by mutableStateOf<List<ThemeSpec>>(emptyList())
     var loaded by mutableStateOf(false)
+
+    /**
+     * 按角色关闭的扩展包（0.1.17）：角色 id → 该角色名下已关闭的插件 id。
+     * 主题判定要带上它，包对某位 TA 关了，主题就不能再对 TA 生效。
+     */
+    private var disabledPluginsByCharacter: Map<Long, Set<String>> = emptyMap()
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -123,6 +130,18 @@ object ThemeStore {
     suspend fun refresh(context: Context) {
         runCatching { Api.plugins() }.onSuccess { plugins ->
             themes = plugins.flatMap { it.themes }
+            // 插件的 characters[] 带每位角色名下的 enabled；关掉的记下来，
+            // applyFor 挑主题时逐档过滤。没列出的角色按开启处理。
+            val disabled = mutableMapOf<Long, MutableSet<String>>()
+            plugins.forEach { plugin ->
+                plugin.characters.forEach { state ->
+                    if (!state.enabled) {
+                        disabled.getOrPut(state.characterId) { mutableSetOf() }
+                            .add(plugin.id)
+                    }
+                }
+            }
+            disabledPluginsByCharacter = disabled
             loaded = true
             applyFor(context, currentCharacterId)
         }
@@ -134,11 +153,15 @@ object ThemeStore {
      */
     fun applyFor(context: Context, characterId: Long?) {
         currentCharacterId = characterId
-        val byKey = themes.associateBy { it.key }
-        val festival = themes.firstOrNull { isFestivalThemeActiveToday(it) }
-        val bound = characterId?.let { bindings(context)[it] }?.let { byKey[it] }
-        val global = byKey[globalKey(context)]
-        val spec = festival ?: bound ?: global
+        // 优先级节日 > 绑定 > 全局，每档先过按角色关闭判定（pickEffectiveTheme）。
+        val spec = pickEffectiveTheme(
+            themes = themes,
+            boundKey = characterId?.let { bindings(context)[it] },
+            globalKey = globalKey(context),
+            characterId = characterId,
+            disabledPluginIdsByCharacter = disabledPluginsByCharacter,
+            isFestivalActive = { isFestivalThemeActiveToday(it) },
+        )
         if (spec != null) {
             Palette.applyTheme(spec)
         } else {

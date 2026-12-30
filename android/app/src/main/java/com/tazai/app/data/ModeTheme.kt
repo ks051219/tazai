@@ -8,8 +8,11 @@ import java.util.Calendar
  * 0.1.15：角色模式预设 + 主题包的数据层（纯解析、容错，旧后端缺字段不崩）。
  *
  * 模式接口约定：mode = long / light / oneshot；
- * mode_switches = {proactive, memory, diary, growth, random_events} 布尔对象，
+ * mode_switches = {proactive, memory_extract, diary, relationship_growth,
+ * random_events, hearts, life_events, weekly_line, shared_moments} 布尔对象，
  * 随角色创建/导入/更新发送，详情/列表同名字段回读。
+ * 0.1.17 起 random_events（扩展包随机事件）与 hearts（TA 的心事）、
+ * life_events（生活事件）是三个独立开关，关随机事件只关随机事件。
  *
  * 主题接口约定：已装扩展包 manifest.contents.themes 数组，每项
  * {id, name, colors{primary, background, surface, text, muted}, font,
@@ -40,13 +43,20 @@ fun characterModeHint(mode: String): String = when (normalizeCharacterMode(mode)
     else -> "守晨昏，候归来：记忆、日记、成长、主动联系都开着。"
 }
 
-/** 模式单项开关（资料页可逐个改，改动不改变预设名）。 */
+/**
+ * 模式单项开关（资料页可逐个改，改动不改变预设名）。
+ * randomEvents / hearts / lifeEvents 三个开关互相独立（0.1.17 拆分）：
+ * 界面上只露「随机事件」一个开关，改它时 hearts/lifeEvents 原样保留，
+ * 不能再像旧版那样把随机事件的值同时写进 hearts 和 life_events。
+ */
 data class ModeSwitches(
     val proactive: Boolean = true,
     val memory: Boolean = true,
     val diary: Boolean = true,
     val growth: Boolean = true,
     val randomEvents: Boolean = true,
+    val hearts: Boolean = true,
+    val lifeEvents: Boolean = true,
     val weeklyLine: Boolean = true,
     val sharedMoments: Boolean = true,
 ) {
@@ -55,8 +65,9 @@ data class ModeSwitches(
         .put("memory_extract", memory)
         .put("diary", diary)
         .put("relationship_growth", growth)
-        .put("hearts", randomEvents)
-        .put("life_events", randomEvents)
+        .put("random_events", randomEvents)
+        .put("hearts", hearts)
+        .put("life_events", lifeEvents)
         .put("weekly_line", weeklyLine)
         .put("shared_moments", sharedMoments)
 }
@@ -65,11 +76,14 @@ fun defaultModeSwitches(mode: String): ModeSwitches = when (normalizeCharacterMo
     "light" -> ModeSwitches(
         proactive = false, memory = true, diary = false,
         growth = true, randomEvents = false,
+        hearts = false, lifeEvents = false,
         weeklyLine = false, sharedMoments = false,
     )
+    // 一次性剧情：随机事件默认关，心事/生活事件也不生成（演完就走）。
     "oneshot" -> ModeSwitches(
         proactive = false, memory = false, diary = false,
         growth = false, randomEvents = false,
+        hearts = false, lifeEvents = false,
         weeklyLine = false, sharedMoments = false,
     )
     else -> ModeSwitches()
@@ -90,15 +104,41 @@ fun parseModeSwitches(raw: Any?, mode: String): ModeSwitches {
         for (k in keys) if (o.has(k) && !o.isNull(k)) return o.optFlexibleBoolean(k, fallback)
         return fallback
     }
+    // 随机事件三开关拆分（0.1.17）：
+    // - 后端回了 random_events：以它为准，hearts/life_events 各认各的。
+    // - 没回 random_events（旧数据）：旧版把随机事件开关同时写进
+    //   hearts/life_events，那两个值其实是随机事件的旧影子——
+    //   拿它还原 randomEvents，hearts/lifeEvents 回到该模式预设默认，
+    //   免得用户当年只关了随机事件，心事和生活事件却一直陪关。
+    val randomKeys = listOf("random_events", "random_event", "random_events_enabled")
+    val hasRandom = randomKeys.any { o.has(it) && !o.isNull(it) }
+    val legacyRandom = when {
+        o.has("hearts") && !o.isNull("hearts") ->
+            o.optFlexibleBoolean("hearts", defaults.randomEvents)
+        o.has("life_events") && !o.isNull("life_events") ->
+            o.optFlexibleBoolean("life_events", defaults.randomEvents)
+        else -> defaults.randomEvents
+    }
     return ModeSwitches(
         proactive = pick("proactive", "proactive_enabled", fallback = defaults.proactive),
         memory = pick("memory_extract", "memory", "memory_enabled", "long_term_memory", fallback = defaults.memory),
         diary = pick("diary", "diary_enabled", fallback = defaults.diary),
         growth = pick("relationship_growth", "growth", "growth_enabled", "relationship_growth", fallback = defaults.growth),
-        randomEvents = pick(
-            "hearts", "life_events", "random_events", "random_event", "random_events_enabled",
-            fallback = defaults.randomEvents,
-        ),
+        randomEvents = if (hasRandom) {
+            pick(*randomKeys.toTypedArray(), fallback = defaults.randomEvents)
+        } else {
+            legacyRandom
+        },
+        hearts = if (hasRandom) {
+            pick("hearts", fallback = defaults.hearts)
+        } else {
+            defaults.hearts
+        },
+        lifeEvents = if (hasRandom) {
+            pick("life_events", fallback = defaults.lifeEvents)
+        } else {
+            defaults.lifeEvents
+        },
         weeklyLine = pick("weekly_line", fallback = defaults.weeklyLine),
         sharedMoments = pick("shared_moments", fallback = defaults.sharedMoments),
     )
@@ -325,4 +365,43 @@ fun isFestivalThemeActiveToday(spec: ThemeSpec): Boolean {
         now.get(Calendar.MONTH) + 1,
         now.get(Calendar.DAY_OF_MONTH),
     )
+}
+
+/**
+ * 主题包按角色关闭（0.1.17）：扩展包在某角色名下被关掉时，
+ * 它带的主题对这位角色不生效——节日自动换、角色绑定、全局所选
+ * 三条路都绕不过去；离开这位角色（characterId=null）不受影响。
+ * [disabledPluginIdsByCharacter]：角色 id → 该角色名下已关闭的插件 id 集。
+ */
+fun themeEnabledForCharacter(
+    spec: ThemeSpec,
+    characterId: Long?,
+    disabledPluginIdsByCharacter: Map<Long, Set<String>>,
+): Boolean {
+    if (characterId == null) return true
+    val disabled = disabledPluginIdsByCharacter[characterId] ?: return true
+    return spec.pluginId !in disabled
+}
+
+/**
+ * 生效主题挑选（纯函数，ThemeStore.applyFor 用它）：
+ * 节日窗内 > 当前角色绑定 > 全局所选；每一档先过按角色关闭判定，
+ * 被关掉的那档跳过、落到下一档，全被关就返回 null（退回暖纸/深茶墨）。
+ */
+fun pickEffectiveTheme(
+    themes: List<ThemeSpec>,
+    boundKey: String?,
+    globalKey: String,
+    characterId: Long?,
+    disabledPluginIdsByCharacter: Map<Long, Set<String>>,
+    isFestivalActive: (ThemeSpec) -> Boolean,
+): ThemeSpec? {
+    fun allowed(spec: ThemeSpec?): ThemeSpec? = spec?.takeIf {
+        themeEnabledForCharacter(it, characterId, disabledPluginIdsByCharacter)
+    }
+    val byKey = themes.associateBy { it.key }
+    val festival = themes.firstOrNull { isFestivalActive(it) && allowed(it) != null }
+    return festival
+        ?: allowed(boundKey?.let { byKey[it] })
+        ?: allowed(byKey[globalKey])
 }

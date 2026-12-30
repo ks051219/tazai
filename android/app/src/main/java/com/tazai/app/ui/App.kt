@@ -40,6 +40,7 @@ import com.tazai.app.core.LocalServer
 import com.tazai.app.data.Api
 import com.tazai.app.data.CharacterItem
 import com.tazai.app.data.friendlyError
+import com.tazai.app.data.modelProfilesReady
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -92,8 +93,9 @@ fun TazaiApp() {
     // 返回栈（0.0.19）：记住从哪来，返回就回哪去。
     // 聊天→手账返回回聊天；底部导航→手账返回回列表；手账→剧场返回回手账。
     var backStack by remember { mutableStateOf<List<Route>>(emptyList()) }
-    // 应用锁：设过 PIN 就先锁屏，解锁后才进主界面（本地服务可先在后台起来）。
-    var locked by remember { mutableStateOf(AppLock.hasPin(context)) }
+    // 应用锁：设过 PIN 且超过自动锁定宽限才锁屏（0.1.17：切后台时刻
+    // 落盘，进程被杀冷启动也按真实后台时长判断，未满宽限不重锁）。
+    var locked by remember { mutableStateOf(AppLock.shouldLockNow(context)) }
     // 0.1.13 全局外观 + 0.1.15 字号/主题：启动先读本机选择上色，
     // 主题列表等本地服务起来后再拉（见下方 LaunchedEffect）。
     remember {
@@ -117,36 +119,61 @@ fun TazaiApp() {
     // （比如导入前那次）绝不能盖掉新列表，这就是导入后列表
     // 「闪回旧样子」的竞态根源。
     var reloadGeneration by remember { mutableStateOf(0) }
+    // 刷新节流去重（0.1.17）：切 tab / 回前台这类环境刷新，
+    // 上次刚刷完（4 秒内）就不再重复请求；已有一次在飞时环境刷新
+    // 直接合并掉。force=true 的是数据刚变过的明确刷新（导入/新建/
+    // 删除/重试/启动检查发了消息），不受节流影响；force 撞上在飞的
+    // 旧刷新时排队补刷一次，保证不拿变更前的数据当最新。
+    var reloadInFlight by remember { mutableStateOf(false) }
+    var reloadQueuedForce by remember { mutableStateOf(false) }
+    var lastReloadFinishedAt by remember { mutableStateOf(0L) }
 
-    suspend fun reloadCharacters() {
-        val generation = ++reloadGeneration
-        var failureMessage: String? = null
-        runCatching { Api.characters() }
-            .onSuccess {
-                if (generation != reloadGeneration) return@onSuccess
-                characters = it
-                charactersError = null
-            }
-            .onFailure {
-                if (generation != reloadGeneration) return@onFailure
-                // 已有列表时保留列表只提示；列表为空时把错误摆到页面上，
-                // 和真正的空列表明确区分，免得误以为角色没了。
-                val message = friendlyError(it, "角色加载失败。")
-                failureMessage = message
-                if (characters.isEmpty()) {
-                    charactersError = message
-                } else {
-                    showMessage(message)
+    suspend fun reloadCharacters(force: Boolean = false) {
+        if (reloadInFlight) {
+            if (force) reloadQueuedForce = true
+            return
+        }
+        if (!force && !loadingCharacters && charactersError == null &&
+            System.currentTimeMillis() - lastReloadFinishedAt < 4_000L
+        ) {
+            return
+        }
+        reloadInFlight = true
+        try {
+            do {
+                reloadQueuedForce = false
+                val generation = ++reloadGeneration
+                var failureMessage: String? = null
+                runCatching { Api.characters() }
+                    .onSuccess {
+                        if (generation != reloadGeneration) return@onSuccess
+                        characters = it
+                        charactersError = null
+                    }
+                    .onFailure {
+                        if (generation != reloadGeneration) return@onFailure
+                        // 已有列表时保留列表只提示；列表为空时把错误摆到页面上，
+                        // 和真正的空列表明确区分，免得误以为角色没了。
+                        val message = friendlyError(it, "角色加载失败。")
+                        failureMessage = message
+                        if (characters.isEmpty()) {
+                            charactersError = message
+                        } else {
+                            showMessage(message)
+                        }
+                    }
+                if (generation == reloadGeneration) {
+                    loadingCharacters = false
+                    lastReloadFinishedAt = System.currentTimeMillis()
+                    // 加载失败记一笔运行日志方便排查；后台记，不拖住页面，
+                    // 记不上也不叠加报错（logEventAsync 内部吞错并脱敏）。
+                    failureMessage?.let {
+                        Api.logEventAsync("characters_load_failed", "角色加载失败：$it")
+                    }
                 }
-            }
-        // 旧代次不许动加载状态：新一次刷新还在飞时，
-        // 不能被旧结果提前宣布「加载完了」。
-        if (generation != reloadGeneration) return
-        loadingCharacters = false
-        // 加载失败记一笔运行日志方便排查；后台记，不拖住页面，
-        // 记不上也不叠加报错（logEventAsync 内部吞错并脱敏）。
-        failureMessage?.let {
-            Api.logEventAsync("characters_load_failed", "角色加载失败：$it")
+            } while (reloadQueuedForce)
+        } finally {
+            reloadInFlight = false
         }
     }
 
@@ -175,7 +202,7 @@ fun TazaiApp() {
                 }
             }
         }
-        reloadCharacters()
+        reloadCharacters(force = true)
     }
 
     LaunchedEffect(Unit) { startLocalServer() }
@@ -186,7 +213,7 @@ fun TazaiApp() {
         onboardingChecked = true
         val prefs = context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
         val profiles = runCatching { Api.modelProfiles() }.getOrDefault(emptyList())
-        modelReady = profiles.any { it.apiKeySet }
+        modelReady = modelProfilesReady(profiles)
         if (prefs.getBoolean("onboarding_done", false)) return@LaunchedEffect
         if (characters.isNotEmpty() || modelReady == true) {
             prefs.edit().putBoolean("onboarding_done", true).apply()
@@ -199,7 +226,7 @@ fun TazaiApp() {
     LaunchedEffect(route) {
         if (serverReady && (route == Route.Tabs || route is Route.Chat)) {
             runCatching { Api.modelProfiles() }
-                .onSuccess { modelReady = it.any { p -> p.apiKeySet } }
+                .onSuccess { modelReady = modelProfilesReady(it) }
         }
     }
 
@@ -240,19 +267,18 @@ fun TazaiApp() {
         if (lifecycle == null) {
             onDispose { }
         } else {
-            var backgroundAt = 0L
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_STOP -> backgroundAt = System.currentTimeMillis()
+                    // 切后台时刻落盘：进程随后被系统杀掉也不丢计时。
+                    Lifecycle.Event.ON_STOP -> AppLock.markBackgrounded(context)
                     Lifecycle.Event.ON_RESUME -> {
-                        // 自动锁定（0.1.14）：离开超过设定时长，回来先解锁。
-                        if (backgroundAt > 0 && AppLock.hasPin(context) &&
-                            System.currentTimeMillis() - backgroundAt >=
-                            AppLock.autoLockMinutes(context) * 60_000L
-                        ) {
+                        // 自动锁定：后台时长满宽限才锁，未满直接回来。
+                        if (AppLock.shouldLockNow(context)) {
                             locked = true
+                            AppLock.markLocked(context)
+                        } else if (AppLock.hasPin(context)) {
+                            AppLock.markUnlocked(context)
                         }
-                        backgroundAt = 0L
                         if (!hasResumedOnce) {
                             hasResumedOnce = true
                         } else if (currentServerReady && !currentLocked) {
@@ -281,7 +307,7 @@ fun TazaiApp() {
         runStartupChecks(
             snapshot = characters,
             showMessage = ::showMessage,
-            reloadCharacters = { reloadCharacters() },
+            reloadCharacters = { reloadCharacters(force = true) },
         )
     }
 
@@ -304,7 +330,7 @@ fun TazaiApp() {
     fun resetToTabs() {
         backStack = emptyList()
         route = Route.Tabs
-        scope.launch { reloadCharacters() }
+        scope.launch { reloadCharacters(force = true) }
     }
 
     BackHandler(enabled = route != Route.Tabs && !locked) { goBack() }
@@ -316,8 +342,9 @@ fun TazaiApp() {
             TimeBackdrop {
                 LockScreen(onUnlocked = {
                     locked = false
+                    AppLock.markUnlocked(context)
                     // 锁屏期间回前台不刷新，解锁这一刻补上。
-                    if (serverReady) scope.launch { reloadCharacters() }
+                    if (serverReady) scope.launch { reloadCharacters(force = true) }
                 })
             }
             return@FilePickerHost
@@ -484,7 +511,7 @@ fun TazaiApp() {
                                     characters = characters,
                                     loading = loadingCharacters,
                                     loadError = charactersError,
-                                    onRetry = { scope.launch { reloadCharacters() } },
+                                    onRetry = { scope.launch { reloadCharacters(force = true) } },
                                     onOpen = { navigate(Route.Chat(it)) },
                                     onCreate = { navigate(Route.Create) },
                                     onImport = { navigate(Route.Import) },
@@ -496,7 +523,7 @@ fun TazaiApp() {
                                     characters = characters,
                                     loading = loadingCharacters,
                                     loadError = charactersError,
-                                    onRetry = { scope.launch { reloadCharacters() } },
+                                    onRetry = { scope.launch { reloadCharacters(force = true) } },
                                     onOpen = { navigate(Route.Journal(it)) },
                                     onCreate = { navigate(Route.Create) },
                                     onImport = { navigate(Route.Import) },
@@ -575,7 +602,7 @@ fun TazaiApp() {
                                 onBack = { goBack() },
                                 onDeleted = { resetToTabs() },
                                 onSaved = {
-                                    scope.launch { reloadCharacters() }
+                                    scope.launch { reloadCharacters(force = true) }
                                     goBack()
                                 },
                                 showMessage = ::showMessage,
@@ -608,7 +635,7 @@ fun TazaiApp() {
                             Route.Create -> CreateCharacterScreen(
                                 onBack = { goBack() },
                                 onDone = { detail ->
-                                    scope.launch { reloadCharacters() }
+                                    scope.launch { reloadCharacters(force = true) }
                                     route = Route.Chat(
                                         CharacterItem(
                                             id = detail.id, name = detail.name, age = detail.age,
@@ -625,7 +652,7 @@ fun TazaiApp() {
                             Route.Import -> ImportCharacterScreen(
                                 onBack = { goBack() },
                                 onDone = { detail ->
-                                    scope.launch { reloadCharacters() }
+                                    scope.launch { reloadCharacters(force = true) }
                                     route = Route.Chat(
                                         CharacterItem(
                                             id = detail.id, name = detail.name, age = detail.age,
@@ -673,7 +700,7 @@ fun TazaiApp() {
                                     characters = characters,
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
-                                    onImported = { scope.launch { reloadCharacters() } },
+                                    onImported = { scope.launch { reloadCharacters(force = true) } },
                                 )
                                 SettingsPage.Logs -> LogsScreen(
                                     section = r.section,

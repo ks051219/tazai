@@ -676,6 +676,7 @@ CREATE TABLE IF NOT EXISTS messages (
     quote_role TEXT NOT NULL DEFAULT '',
     choices_json TEXT NOT NULL DEFAULT '',
     client_msg_id TEXT NOT NULL DEFAULT '',
+    reply_to_user_message_id INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS diaries (
@@ -1166,6 +1167,18 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
     ).map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);",
+    )
+    .map_err(|e| e.to_string())?;
+    // 0.1.17：助手消息绑定所回复的用户消息 id（幂等回复防张冠李戴），
+    // 只加法补列，存量默认 0=未绑定（旧数据走安全降级，见 find_idempotent）。
+    ensure_column(
+        &conn,
+        "messages",
+        "reply_to_user_message_id",
+        "ALTER TABLE messages ADD COLUMN reply_to_user_message_id INTEGER NOT NULL DEFAULT 0",
+    )?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to_user_message_id);",
     )
     .map_err(|e| e.to_string())?;
     // 0.1.9：选项落库/发送幂等键/连载会话字段，只加法补列；

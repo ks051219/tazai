@@ -246,13 +246,18 @@ private fun OnboardingModel(
                     busy = true
                     result = "正在测连接…"
                     scope.launch {
+                        // 先以非主用保存再测连接（0.1.17）：测不通不留坏主用，
+                        // 跳过后补配提醒还能再弹、去设置补好就能聊；
+                        // 测通了才设为主用。is_primary=false 要显式传，
+                        // 免得后端「第一套自动主用」的兜底把没测通的扶正。
                         runCatching {
                             val fields = JSONObject()
                                 .put("name", preset)
                                 .put("base_url", baseUrl.trim())
                                 .put("model", model.trim())
                                 .put("thinking_mode", if (thinking) "high" else "off")
-                                .put("is_primary", true)
+                                .put("is_primary", false)
+                                .put("is_fallback", false)
                             if (apiKey.isNotBlank()) fields.put("api_key", apiKey.trim())
                             val profile = if (savedProfileId == 0L) {
                                 Api.createModelProfile(fields)
@@ -263,9 +268,24 @@ private fun OnboardingModel(
                             }
                             val id = profile?.id ?: error("配置没保存上，再试一次。")
                             savedProfileId = id
-                            Api.testModelProfile(id)
+                            val test = Api.testModelProfile(id)
+                            if (test.ok) {
+                                // 测通才扶正主用；扶正失败如实报错停在这步，
+                                // 不假装就绪（配置已保存，改好再点一次即可）。
+                                Api.updateModelProfile(
+                                    id, JSONObject().put("is_primary", true),
+                                )
+                            }
+                            test
                         }.onSuccess { test ->
-                            result = test.message
+                            result = if (test.ok) {
+                                test.message
+                            } else {
+                                // 如实显示后端测连接结果，并说明还没设为主用。
+                                test.message +
+                                    "还没设为主用，检查地址、模型名和密钥再试；" +
+                                    "也可以先跳过，用到时再补。"
+                            }
                             if (test.ok) onReady()
                         }.onFailure {
                             result = friendlyError(it, "连接没通，检查地址、模型名和密钥再试。")

@@ -31,3 +31,16 @@ fun tryStartLocalServer(preferredPort: Int, starter: (Int) -> Int): Pair<Int, In
     }
     return lastCode to preferredPort
 }
+
+/**
+ * 本地服务鉴权 token（0.1.17）：32 字节 SecureRandom 转 64 位十六进制。
+ * 纯函数放这里方便单测；生成后只经 JNI 交给后端、经请求头带回，
+ * 不落盘、不进日志（日志脱敏也会抹掉长十六进制串）。
+ */
+fun generateLocalServerToken(
+    random: java.security.SecureRandom = java.security.SecureRandom(),
+): String {
+    val bytes = ByteArray(32)
+    random.nextBytes(bytes)
+    return bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+}

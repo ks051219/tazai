@@ -51,6 +51,14 @@ fun parseBackupImportResult(obj: JSONObject): BackupImportResult = BackupImportR
 )
 
 /**
+ * 模型就绪判定（0.1.17）：主用或备用里有一套填了密钥才算能聊。
+ * 只看「任意一套有密钥」会误判——引导测连接失败留下的非主用配置
+ * 有密钥却没人用它，聊天照样发不出去，补配提醒还被误判压掉。
+ */
+fun modelProfilesReady(profiles: List<ModelProfile>): Boolean =
+    profiles.any { (it.isPrimary || it.isFallback) && it.apiKeySet }
+
+/**
  * 把失败翻成一句中文人话。模型/网络失败时给可重试的提示，
  * 后端已给中文 message 时原样用；空消息落回 fallback。
  */
@@ -134,7 +142,13 @@ fun openingUpdateFields(openings: List<String>): JSONObject {
         .put("alternate_greetings", JSONArray(split.alternateGreetings))
 }
 
-/** 本地 Rust 服务客户端；端口由 LocalServer 按包名选择并在占用时自动顺延。 */
+/**
+ * 本地 Rust 服务客户端；端口由 LocalServer 按包名选择并在占用时自动顺延。
+ * 0.1.17：每个请求带 X-Tazai-Token 鉴权头；全部 suspend 接口的函数体
+ * 都在 Dispatchers.IO 上跑（请求 + JSON 解析一起），调用方在主线程
+ * launch 也不会把 settings/plugins 这类重型解析压到主线程。
+ * 新增接口请沿用 `= withContext(Dispatchers.IO) { ... }` 形状。
+ */
 object Api {
     /**
      * 读超时与后端对齐（0.1.9）：后端单次模型调用 90 秒，自动重试一次
@@ -161,6 +175,9 @@ object Api {
             connectTimeout = 5_000
             readTimeout = timeoutMs
             setRequestProperty("Accept", "application/json")
+            // 本地服务鉴权（0.1.17）：每个请求都带本次进程的 token。
+            LocalServer.token.takeIf { it.isNotEmpty() }
+                ?.let { setRequestProperty("X-Tazai-Token", it) }
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -213,6 +230,8 @@ object Api {
             readTimeout = MODEL_TIMEOUT_MS
             doOutput = true
             setRequestProperty("Accept", "application/x-ndjson")
+            LocalServer.token.takeIf { it.isNotEmpty() }
+                ?.let { setRequestProperty("X-Tazai-Token", it) }
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
         try {
@@ -260,15 +279,15 @@ object Api {
         }
     }
 
-    suspend fun waitHealthy(retries: Int = 40): Boolean {
+    suspend fun waitHealthy(retries: Int = 40): Boolean = withContext(Dispatchers.IO) {
         repeat(retries) {
             val ok = runCatching {
                 JSONObject(request("GET", "/health", timeoutMs = 2_000)).optBoolean("ok")
             }.getOrDefault(false)
-            if (ok) return true
+            if (ok) return@withContext true
             delay(250)
         }
-        return false
+        return@withContext false
     }
 
     /**
@@ -279,7 +298,7 @@ object Api {
     @Volatile
     private var lastCharacterFilterSignature: String? = null
 
-    suspend fun characters(): List<CharacterItem> {
+    suspend fun characters(): List<CharacterItem> = withContext(Dispatchers.IO) {
         val text = request("GET", "/characters")
         val arr = runCatching { JSONArray(text) }.getOrElse {
             JSONObject(text).optJSONArray("characters") ?: JSONArray()
@@ -330,11 +349,10 @@ object Api {
                 )
             }
         }
-        return result
+        return@withContext result
     }
 
-    suspend fun character(id: Long): CharacterDetail =
-        parseCharacterDetail(JSONObject(request("GET", "/characters/$id")))
+    suspend fun character(id: Long): CharacterDetail = withContext(Dispatchers.IO) { parseCharacterDetail(JSONObject(request("GET", "/characters/$id"))) }
 
     suspend fun createCharacter(
         name: String, age: Int?, summary: String, description: String, relationship: String,
@@ -343,7 +361,7 @@ object Api {
         // 0.1.15 模式预设：mode + mode_switches 随创建发送。
         mode: String = "long",
         modeSwitches: ModeSwitches = defaultModeSwitches(mode),
-    ): CharacterDetail {
+    ): CharacterDetail = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("name", name)
             .put("met_date", metDate)
@@ -354,15 +372,14 @@ object Api {
             .put("mode", normalizeCharacterMode(mode))
             .put("mode_switches", modeSwitches.toJson())
         if (age != null) body.put("age", age)
-        return parseCharacterDetail(JSONObject(request("POST", "/characters", body)))
+        return@withContext parseCharacterDetail(JSONObject(request("POST", "/characters", body)))
     }
 
     /** 导入确认页预览（0.1.0）：只解析不落库，取消不写数据。 */
-    suspend fun importPreview(card: JSONObject): ImportPreview =
-        parseImportPreview(
+    suspend fun importPreview(card: JSONObject): ImportPreview = withContext(Dispatchers.IO) { parseImportPreview(
             JSONObject(request("POST", "/characters/import/preview",
                 JSONObject().put("card", card)))
-        )
+        ) }
 
     suspend fun importCharacter(
         card: JSONObject, age: Int?, relationship: String, gender: String = "女",
@@ -370,7 +387,7 @@ object Api {
         metDate: String = "",
         mode: String = "long",
         modeSwitches: ModeSwitches = defaultModeSwitches(mode),
-    ): CharacterDetail {
+    ): CharacterDetail = withContext(Dispatchers.IO) {
         val body = JSONObject().put("card", card).put("relationship", relationship)
             .put("met_date", metDate)
             .put("gender", gender)
@@ -379,7 +396,7 @@ object Api {
             .put("mode", normalizeCharacterMode(mode))
             .put("mode_switches", modeSwitches.toJson())
         if (age != null) body.put("age", age)
-        return parseCharacterDetail(JSONObject(request("POST", "/characters/import", body)))
+        return@withContext parseCharacterDetail(JSONObject(request("POST", "/characters/import", body)))
     }
 
     /**
@@ -387,10 +404,9 @@ object Api {
      * 0.1.4 起资料页会带 address_term（非空=手动称呼，空串=清空恢复自动）、
      * theater_opening + alternate_greetings（开场白全量写，见 openingUpdateFields）。
      */
-    suspend fun updateCharacter(id: Long, fields: JSONObject): CharacterDetail =
-        parseCharacterDetail(JSONObject(request("PUT", "/characters/$id", fields)))
+    suspend fun updateCharacter(id: Long, fields: JSONObject): CharacterDetail = withContext(Dispatchers.IO) { parseCharacterDetail(JSONObject(request("PUT", "/characters/$id", fields))) }
 
-    suspend fun deleteCharacter(id: Long) {
+    suspend fun deleteCharacter(id: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/characters/$id")
     }
 
@@ -416,14 +432,14 @@ object Api {
     suspend fun chat(
         id: Long, text: String, quoteMessageId: Long? = null, clientMsgId: String = "",
         onDelta: (String) -> Unit = {},
-    ): ChatSendResult {
+    ): ChatSendResult = withContext(Dispatchers.IO) {
         val body = JSONObject().put("text", text).put("local_time", localTimeNow())
         if (quoteMessageId != null && quoteMessageId > 0) {
             body.put("quote_message_id", quoteMessageId)
         }
         if (clientMsgId.isNotBlank()) body.put("client_msg_id", clientMsgId)
         val o = streamRequest("/characters/$id/chat/stream", body, onDelta)
-        return ChatSendResult(
+        return@withContext ChatSendResult(
             reply = o.optString("reply"),
             userMessageId = o.optLong("user_message_id"),
             replyMessageId = o.optLong("reply_message_id"),
@@ -432,19 +448,19 @@ object Api {
     }
 
     /** 让她记住这句（钉重要记忆不淡忘）。 */
-    suspend fun rememberMessage(id: Long, messageId: Long) {
+    suspend fun rememberMessage(id: Long, messageId: Long): Unit = withContext(Dispatchers.IO) {
         request("POST", "/characters/$id/messages/$messageId/remember", JSONObject())
     }
 
     /** 删除一条日常消息。 */
-    suspend fun deleteMessage(id: Long, messageId: Long) {
+    suspend fun deleteMessage(id: Long, messageId: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/characters/$id/messages/$messageId")
     }
 
     /** 重新生成她的一条回复，返回新内容。 */
-    suspend fun regenerateMessage(id: Long, messageId: Long): String {
+    suspend fun regenerateMessage(id: Long, messageId: Long): String = withContext(Dispatchers.IO) {
         val body = JSONObject().put("local_time", localTimeNow())
-        return JSONObject(
+        return@withContext JSONObject(
             request(
                 "POST", "/characters/$id/messages/$messageId/regenerate",
                 body, timeoutMs = MODEL_TIMEOUT_MS,
@@ -454,30 +470,29 @@ object Api {
 
     /** 手账已读：点进手账后清更新提示/红点。失败静默由调用方处理。 */
     /** 清理日常聊天（0.1.13）：days>0 只清 N 天以前，返回删除条数。 */
-    suspend fun clearMessages(id: Long, olderThanDays: Int): Int =
-        JSONObject(request("POST", "/characters/$id/messages/clear",
+    suspend fun clearMessages(id: Long, olderThanDays: Int): Int = withContext(Dispatchers.IO) { JSONObject(request("POST", "/characters/$id/messages/clear",
             JSONObject().put("older_than_days", olderThanDays)))
-            .optInt("deleted", 0)
+            .optInt("deleted", 0) }
 
-    suspend fun resetCharacter(id: Long) {
+    suspend fun resetCharacter(id: Long): Unit = withContext(Dispatchers.IO) {
         request("POST", "/characters/$id/reset", JSONObject())
         invalidateTheaterCache()
     }
 
-    suspend fun dataUsage(): List<DataUsageItem> {
+    suspend fun dataUsage(): List<DataUsageItem> = withContext(Dispatchers.IO) {
         val arr = JSONObject(request("GET", "/data/usage")).optJSONArray("items")
             ?: JSONArray()
-        return (0 until arr.length()).mapNotNull { i ->
+        return@withContext (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             DataUsageItem(o.optLong("character_id"), o.optSafeText("name"),
                 o.optLong("message_count"), o.optLong("bytes"))
         }
     }
 
-    suspend fun hearts(id: Long): List<HeartItem> {
+    suspend fun hearts(id: Long): List<HeartItem> = withContext(Dispatchers.IO) {
         val arr = JSONObject(request("GET", "/characters/$id/hearts"))
             .optJSONArray("items") ?: JSONArray()
-        return (0 until arr.length()).mapNotNull { i ->
+        return@withContext (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             HeartItem(o.optLong("id"), o.optSafeText("kind"), o.optSafeText("content"),
                 o.optSafeText("source"), o.optSafeText("status").ifBlank { "open" },
@@ -485,12 +500,12 @@ object Api {
         }
     }
 
-    suspend fun resolveHeart(heartId: Long, action: String) {
+    suspend fun resolveHeart(heartId: Long, action: String): Unit = withContext(Dispatchers.IO) {
         request("POST", "/hearts/$heartId/resolve", JSONObject().put("action", action))
     }
 
     /** 一周生活线 + 纪念物 + 共同小事（0.1.16），容错解析。 */
-    suspend fun lifeLine(id: Long): LifeLineInfo {
+    suspend fun lifeLine(id: Long): LifeLineInfo = withContext(Dispatchers.IO) {
         val root = JSONObject(request("GET", "/characters/$id/life-line"))
         val w = root.optJSONObject("weekly")
         val weekly = w?.let {
@@ -517,15 +532,15 @@ object Api {
                 }
             }
         } ?: emptyList()
-        return LifeLineInfo(weekly, keepsakes, moments)
+        return@withContext LifeLineInfo(weekly, keepsakes, moments)
     }
 
-    suspend fun respondSharedMoment(momentId: Long, action: String) {
+    suspend fun respondSharedMoment(momentId: Long, action: String): Unit = withContext(Dispatchers.IO) {
         request("POST", "/shared-moments/$momentId/respond",
             JSONObject().put("action", action))
     }
 
-    suspend fun journalSeen(id: Long) {
+    suspend fun journalSeen(id: Long): Unit = withContext(Dispatchers.IO) {
         request("POST", "/characters/$id/journal/seen", JSONObject())
     }
 
@@ -533,9 +548,9 @@ object Api {
      * 日记自动写检查（0.0.20）：后台静默调用，每天每角色最多一篇、
      * 失败当天不重试（后端保证）。返回新写篇数。
      */
-    suspend fun diariesAutoCheck(): Int {
+    suspend fun diariesAutoCheck(): Int = withContext(Dispatchers.IO) {
         val body = JSONObject().put("local_time", localTimeNow())
-        return JSONObject(request("POST", "/diaries/auto-check", body, timeoutMs = BACKGROUND_TIMEOUT_MS))
+        return@withContext JSONObject(request("POST", "/diaries/auto-check", body, timeoutMs = BACKGROUND_TIMEOUT_MS))
             .optInt("created", 0)
     }
 
@@ -578,11 +593,11 @@ object Api {
         logScope.launch { runCatching { theaterScenes(id) } }
     }
 
-    suspend fun theaterScenes(id: Long): TheaterSceneList {
+    suspend fun theaterScenes(id: Long): TheaterSceneList = withContext(Dispatchers.IO) {
         val result = theaterScenesFresh(id)
         theaterCacheId = id
         theaterCache = result
-        return result
+        return@withContext result
     }
 
     private suspend fun theaterScenesFresh(id: Long): TheaterSceneList = withContext(Dispatchers.IO) {
@@ -634,7 +649,7 @@ object Api {
     suspend fun saveUserScene(
         id: Long, sceneId: String, title: String, subtitle: String,
         prompt: String, level: String,
-    ) {
+    ): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("scene_id", sceneId).put("title", title)
             .put("subtitle", subtitle).put("prompt", prompt).put("level", level)
@@ -643,10 +658,10 @@ object Api {
     }
 
     /** 身份管理（0.1.13）：「我」页统一列表/新增/改绑。 */
-    suspend fun personas(): List<TheaterPersona> {
+    suspend fun personas(): List<TheaterPersona> = withContext(Dispatchers.IO) {
         val arr = JSONObject(request("GET", "/theater/personas")).optJSONArray("personas")
             ?: JSONArray()
-        return (0 until arr.length()).mapNotNull { i ->
+        return@withContext (0 until arr.length()).mapNotNull { i ->
             val p = arr.optJSONObject(i) ?: return@mapNotNull null
             TheaterPersona(
                 p.optLong("id"), p.optSafeText("name"), p.optSafeText("description"),
@@ -655,14 +670,14 @@ object Api {
         }.filter { it.name.isNotBlank() }
     }
 
-    suspend fun createPersona(name: String, desc: String, boundCharacterId: Long) {
+    suspend fun createPersona(name: String, desc: String, boundCharacterId: Long): Unit = withContext(Dispatchers.IO) {
         request("POST", "/theater/personas", JSONObject()
             .put("name", name.trim()).put("description", desc.trim())
             .put("bound_character_id", boundCharacterId))
         invalidateTheaterCache()
     }
 
-    suspend fun updatePersona(id: Long, name: String, desc: String, boundCharacterId: Long) {
+    suspend fun updatePersona(id: Long, name: String, desc: String, boundCharacterId: Long): Unit = withContext(Dispatchers.IO) {
         request("PUT", "/theater/personas/$id", JSONObject()
             .put("name", name.trim()).put("description", desc.trim())
             .put("bound_character_id", boundCharacterId))
@@ -670,15 +685,15 @@ object Api {
     }
 
     /** 删除已保存身份。 */
-    suspend fun deletePersona(personaId: Long) {
+    suspend fun deletePersona(personaId: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/theater/personas/$personaId")
         invalidateTheaterCache()
     }
 
     /** 删除一幕（预设/插件进 hidden 清单，自建幕删行）；返回已删总数。 */
-    suspend fun deletePresetScene(id: Long, sceneId: String): Int {
+    suspend fun deletePresetScene(id: Long, sceneId: String): Int = withContext(Dispatchers.IO) {
         val body = JSONObject().put("scene_id", sceneId)
-        return JSONObject(request("POST", "/characters/$id/theater/presets/delete", body))
+        return@withContext JSONObject(request("POST", "/characters/$id/theater/presets/delete", body))
             .optInt("hidden_preset_count", 0)
     }
 
@@ -698,7 +713,7 @@ object Api {
         personaTemporary: Boolean = false,
         greetingIndex: Int = 0,
         choicesEnabled: Boolean? = null,
-    ): TheaterStart {
+    ): TheaterStart = withContext(Dispatchers.IO) {
         val body = JSONObject().put("local_time", localTimeNow())
         if (sceneId != null) body.put("scene_id", sceneId)
         if (!title.isNullOrBlank()) body.put("title", title)
@@ -710,7 +725,7 @@ object Api {
         if (personaTemporary) body.put("persona_temporary", true)
         if (greetingIndex > 0) body.put("greeting_index", greetingIndex)
         if (choicesEnabled != null) body.put("choices_enabled", choicesEnabled)
-        return parseTheaterStart(
+        return@withContext parseTheaterStart(
             JSONObject(request("POST", "/characters/$id/theater/start", body, timeoutMs = MODEL_TIMEOUT_MS))
         )
     }
@@ -719,61 +734,59 @@ object Api {
         id: Long, sessionId: Long, text: String,
         clientMsgId: String = "", choicesEnabled: Boolean? = null,
         onDelta: (String) -> Unit = {},
-    ): TheaterReply {
+    ): TheaterReply = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("session_id", sessionId)
             .put("text", text)
             .put("local_time", localTimeNow())
         if (clientMsgId.isNotBlank()) body.put("client_msg_id", clientMsgId)
         if (choicesEnabled != null) body.put("choices_enabled", choicesEnabled)
-        return parseTheaterReply(
+        return@withContext parseTheaterReply(
             streamRequest("/characters/$id/theater/chat/stream", body, onDelta)
         )
     }
 
-    suspend fun theaterResume(id: Long, sessionId: Long): TheaterStart {
+    suspend fun theaterResume(id: Long, sessionId: Long): TheaterStart = withContext(Dispatchers.IO) {
         val body = JSONObject().put("session_id", sessionId)
-        return parseTheaterStart(
+        return@withContext parseTheaterStart(
             JSONObject(request("POST", "/characters/$id/theater/resume", body, timeoutMs = 60_000))
         )
     }
 
     /** 结束演出，返回余韵文本。carry=false 就留在剧场，日常不提。 */
-    suspend fun theaterEnd(id: Long, sessionId: Long, carryToDaily: Boolean = true): String {
+    suspend fun theaterEnd(id: Long, sessionId: Long, carryToDaily: Boolean = true): String = withContext(Dispatchers.IO) {
         val body = JSONObject().put("session_id", sessionId)
             .put("carry_to_daily", carryToDaily)
-        return JSONObject(
+        return@withContext JSONObject(
             request("POST", "/characters/$id/theater/end", body, timeoutMs = 60_000)
         ).optString("afterglow")
     }
 
-    suspend fun theaterMessages(id: Long, sessionId: Long): List<ChatMessage> {
+    suspend fun theaterMessages(id: Long, sessionId: Long): List<ChatMessage> = withContext(Dispatchers.IO) {
         val arr = JSONArray(
             request("GET", "/characters/$id/messages?kind=theater&session_id=$sessionId")
         )
-        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseMessage) }
+        return@withContext (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseMessage) }
     }
 
     // ---- 纪念日（0.0.17）----
 
-    suspend fun anniversaries(characterId: Long): AnniversaryInfo =
-        parseAnniversaryInfo(JSONObject(request("GET", "/characters/$characterId/anniversaries")))
+    suspend fun anniversaries(characterId: Long): AnniversaryInfo = withContext(Dispatchers.IO) { parseAnniversaryInfo(JSONObject(request("GET", "/characters/$characterId/anniversaries"))) }
 
-    suspend fun createAnniversary(characterId: Long, title: String, month: Int, day: Int) {
+    suspend fun createAnniversary(characterId: Long, title: String, month: Int, day: Int): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject().put("title", title).put("month", month).put("day", day)
         request("POST", "/characters/$characterId/anniversaries", body)
     }
 
-    suspend fun deleteAnniversary(anniversaryId: Long) {
+    suspend fun deleteAnniversary(anniversaryId: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/anniversaries/$anniversaryId")
     }
 
     // ---- 关系变化（0.0.18）----
 
-    suspend fun relationshipEvents(characterId: Long): List<RelationshipEvent> =
-        parseRelationshipEvents(
+    suspend fun relationshipEvents(characterId: Long): List<RelationshipEvent> = withContext(Dispatchers.IO) { parseRelationshipEvents(
             JSONObject(request("GET", "/characters/$characterId/relationship-events"))
-        )
+        ) }
 
     // ---- 备份 ----
 
@@ -786,9 +799,24 @@ object Api {
      * 导入备份，mode 为 "merge"（合并）或 "replace"（覆盖恢复）。
      * 返回带回的角色数和跳过的无效数据条数（后端 skipped）。
      */
-    suspend fun importBackup(backup: JSONObject, mode: String): BackupImportResult {
+    suspend fun importBackup(backup: JSONObject, mode: String): BackupImportResult = withContext(Dispatchers.IO) {
+        // 单角色文件绝不进覆盖恢复（0.1.17 前端守卫，后端也验）：
+        // export_scope=character 的文件只带一位，replace 会把其他 TA 全清掉。
+        // 单角色导入走 importCharacterBackup（merge），不在这里拦。
+        if (mode == "replace" &&
+            backup.optString("export_scope").trim().equals("character", ignoreCase = true)
+        ) {
+            throw IllegalArgumentException(
+                "这是单角色导出文件，不能覆盖恢复。请用「分角色导出 / 导入」里的" +
+                    "「导入一位角色」，TA 会作为新角色加入，不会动现有的角色。"
+            )
+        }
         val body = JSONObject().put("backup", backup).put("mode", mode)
-        return parseBackupImportResult(
+        // 单角色文件走单角色口径（后端按 import_scope 区分，防误覆盖）。
+        if (backup.optString("export_scope").trim().equals("character", ignoreCase = true)) {
+            body.put("import_scope", "character")
+        }
+        return@withContext parseBackupImportResult(
             JSONObject(request("POST", "/backup/import", body, timeoutMs = BACKGROUND_TIMEOUT_MS))
         )
     }
@@ -836,7 +864,7 @@ object Api {
      * 兼容本应用单角色导出、全量备份里只有一位、以及 {character:{...}} 形状。
      * 返回 (导入的那位角色名字, 跳过的无效数据条数)。
      */
-    suspend fun importCharacterBackup(file: JSONObject): Pair<String, Int> {
+    suspend fun importCharacterBackup(file: JSONObject): Pair<String, Int> = withContext(Dispatchers.IO) {
         val character = singleCharacterFromFile(file)
             ?: throw IllegalArgumentException(
                 "这不是单角色导出文件。请选择从「数据与备份」里导出的那一位角色文件。"
@@ -854,7 +882,7 @@ object Api {
         if (imported.importedCharacters <= 0) {
             throw IllegalArgumentException("没能导入这位角色，请确认文件完整后再试。")
         }
-        return name to imported.skippedCount
+        return@withContext name to imported.skippedCount
     }
 
     private fun singleCharacterFromFile(file: JSONObject): JSONObject? {
@@ -884,7 +912,7 @@ object Api {
      * 密钥形状的内容，也不能原样显示或随导出文件流出去。
      * 后端空日志回占位句「暂无日志。」，归一成空串，页面走空状态。
      */
-    suspend fun logs(): String {
+    suspend fun logs(): String = withContext(Dispatchers.IO) {
         val text = request("GET", "/logs", timeoutMs = 30_000)
         val trimmed = text.trim()
         val raw = if (!trimmed.startsWith("{")) {
@@ -898,12 +926,12 @@ object Api {
                 else -> text
             }
         }
-        if (raw.trim() == "暂无日志。") return ""
-        return sanitizeLogText(raw)
+        if (raw.trim() == "暂无日志。") return@withContext ""
+        return@withContext sanitizeLogText(raw)
     }
 
     /** 清空运行日志。 */
-    suspend fun clearLogs() {
+    suspend fun clearLogs(): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/logs")
     }
 
@@ -914,7 +942,7 @@ object Api {
      * 协程取消不是失败，照常抛出。message 写入前统一脱敏：
      * 调用方传进来的报错详情里可能夹带密钥形状的内容。
      */
-    suspend fun logEvent(event: String, message: String) {
+    suspend fun logEvent(event: String, message: String): Unit = withContext(Dispatchers.IO) {
         try {
             request(
                 "POST", "/logs",
@@ -941,49 +969,42 @@ object Api {
         logScope.launch { logEvent(event, message) }
     }
 
-    suspend fun settings(): AppSettings = parseSettings(JSONObject(request("GET", "/settings")))
+    suspend fun settings(): AppSettings = withContext(Dispatchers.IO) { parseSettings(JSONObject(request("GET", "/settings"))) }
 
-    suspend fun putSettings(fields: JSONObject): AppSettings =
-        parseSettings(JSONObject(request("PUT", "/settings", fields)))
+    suspend fun putSettings(fields: JSONObject): AppSettings = withContext(Dispatchers.IO) { parseSettings(JSONObject(request("PUT", "/settings", fields))) }
 
     /** 手动查天气（0.1.1）：双城市都查，结果在设置页可见。 */
-    suspend fun weatherRefresh(): List<WeatherStatus> =
-        parseWeatherStatus(JSONObject(request("POST", "/weather/refresh", JSONObject())))
+    suspend fun weatherRefresh(): List<WeatherStatus> = withContext(Dispatchers.IO) { parseWeatherStatus(JSONObject(request("POST", "/weather/refresh", JSONObject()))) }
 
     // ---- 模型配置（多套：主用 + 备用） ----
 
     /** 全部模型配置，密钥只有掩码与是否已填。 */
-    suspend fun modelProfiles(): List<ModelProfile> =
-        parseModelProfiles(request("GET", "/model-profiles"))
+    suspend fun modelProfiles(): List<ModelProfile> = withContext(Dispatchers.IO) { parseModelProfiles(request("GET", "/model-profiles")) }
 
     /**
      * 新增一套配置。fields: name/base_url/model，api_key 可选。
      * 后端回配置对象时解析它，只回确认/空体时返回 null，
      * 调用方随后重拉列表拿权威状态（含主用/备用标记）。
      */
-    suspend fun createModelProfile(fields: JSONObject): ModelProfile? =
-        parseModelProfileResponse(request("POST", "/model-profiles", fields))
+    suspend fun createModelProfile(fields: JSONObject): ModelProfile? = withContext(Dispatchers.IO) { parseModelProfileResponse(request("POST", "/model-profiles", fields)) }
 
     /**
      * 改一套配置：name/base_url/model/is_primary/is_fallback 按需传，
      * api_key 不传表示不改已保存密钥。设主用/备用也走这里改标记。
      */
-    suspend fun updateModelProfile(id: Long, fields: JSONObject): ModelProfile? =
-        parseModelProfileResponse(request("PUT", "/model-profiles/$id", fields))
+    suspend fun updateModelProfile(id: Long, fields: JSONObject): ModelProfile? = withContext(Dispatchers.IO) { parseModelProfileResponse(request("PUT", "/model-profiles/$id", fields)) }
 
-    suspend fun deleteModelProfile(id: Long) {
+    suspend fun deleteModelProfile(id: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/model-profiles/$id")
     }
 
     /** 测试这套已保存配置能不能连通；要等远端接口，放宽超时。 */
-    suspend fun testModelProfile(id: Long): ModelTestResult =
-        parseModelTestResult(
+    suspend fun testModelProfile(id: Long): ModelTestResult = withContext(Dispatchers.IO) { parseModelTestResult(
             request("POST", "/model-profiles/$id/test", JSONObject(), timeoutMs = 60_000)
-        )
+        ) }
 
     /** 拉这套已保存配置在接口那边的可用模型名，供点选填入。 */
-    suspend fun modelProfileModels(id: Long): List<String> =
-        parseModelNames(request("GET", "/model-profiles/$id/models", timeoutMs = 60_000))
+    suspend fun modelProfileModels(id: Long): List<String> = withContext(Dispatchers.IO) { parseModelNames(request("GET", "/model-profiles/$id/models", timeoutMs = 60_000)) }
 
     /** POST/PUT 响应容错：配置对象或 {profile:{...}} 包装，其余返回 null。 */
     private fun parseModelProfileResponse(text: String): ModelProfile? {
@@ -995,64 +1016,58 @@ object Api {
         return parsed.takeIf { it.id != 0L || it.name.isNotBlank() }
     }
 
-    suspend fun prefs(id: Long): CharacterPrefs =
-        parsePrefs(JSONObject(request("GET", "/characters/$id/prefs")))
+    suspend fun prefs(id: Long): CharacterPrefs = withContext(Dispatchers.IO) { parsePrefs(JSONObject(request("GET", "/characters/$id/prefs"))) }
 
-    suspend fun putPrefs(id: Long, fields: JSONObject): CharacterPrefs =
-        parsePrefs(JSONObject(request("PUT", "/characters/$id/prefs", fields)))
+    suspend fun putPrefs(id: Long, fields: JSONObject): CharacterPrefs = withContext(Dispatchers.IO) { parsePrefs(JSONObject(request("PUT", "/characters/$id/prefs", fields))) }
 
-    suspend fun worldEntries(id: Long): List<WorldEntry> {
+    suspend fun worldEntries(id: Long): List<WorldEntry> = withContext(Dispatchers.IO) {
         val arr = JSONArray(request("GET", "/characters/$id/world-entries"))
-        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseWorldEntry) }
+        return@withContext (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseWorldEntry) }
     }
 
     /** 独立导入酒馆世界书 JSON，返回 (导入数, 跳过重复数)。分级默认 L0。 */
-    suspend fun importWorldBook(id: Long, book: JSONObject, level: String = "L0"): Pair<Int, Int> {
+    suspend fun importWorldBook(id: Long, book: JSONObject, level: String = "L0"): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val body = JSONObject().put("book", book).put("level", level)
         val r = JSONObject(request("POST", "/characters/$id/world-entries/import", body))
-        return r.optInt("imported") to r.optInt("skipped")
+        return@withContext r.optInt("imported") to r.optInt("skipped")
     }
 
-    suspend fun createWorldEntry(id: Long, fields: JSONObject): WorldEntry =
-        parseWorldEntry(JSONObject(request("POST", "/characters/$id/world-entries", fields)))
+    suspend fun createWorldEntry(id: Long, fields: JSONObject): WorldEntry = withContext(Dispatchers.IO) { parseWorldEntry(JSONObject(request("POST", "/characters/$id/world-entries", fields))) }
 
-    suspend fun updateWorldEntry(entryId: Long, fields: JSONObject): WorldEntry =
-        parseWorldEntry(JSONObject(request("PUT", "/world-entries/$entryId", fields)))
+    suspend fun updateWorldEntry(entryId: Long, fields: JSONObject): WorldEntry = withContext(Dispatchers.IO) { parseWorldEntry(JSONObject(request("PUT", "/world-entries/$entryId", fields))) }
 
-    suspend fun deleteWorldEntry(entryId: Long) {
+    suspend fun deleteWorldEntry(entryId: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/world-entries/$entryId")
     }
 
-    suspend fun memories(id: Long): MemoryGroups =
-        parseMemories(JSONObject(request("GET", "/characters/$id/memories")))
+    suspend fun memories(id: Long): MemoryGroups = withContext(Dispatchers.IO) { parseMemories(JSONObject(request("GET", "/characters/$id/memories"))) }
 
     /** 记忆纠正（0.1.0）：改内容/重要程度。 */
-    suspend fun updateMemory(memoryId: Long, content: String, importance: Float) {
+    suspend fun updateMemory(memoryId: Long, content: String, importance: Float): Unit = withContext(Dispatchers.IO) {
         request("PUT", "/memories/$memoryId",
             JSONObject().put("content", content).put("importance", importance.toDouble()))
     }
 
-    suspend fun deleteMemory(memoryId: Long) {
+    suspend fun deleteMemory(memoryId: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/memories/$memoryId")
     }
 
     // ---- 自定义状态字段 ----
 
     /** GET 返回数组 [{id, character_id, label, value, enabled, level}]。 */
-    suspend fun statusFields(id: Long): List<CustomStatusField> =
-        parseCustomStatusFields(request("GET", "/characters/$id/status-fields"))
+    suspend fun statusFields(id: Long): List<CustomStatusField> = withContext(Dispatchers.IO) { parseCustomStatusFields(request("GET", "/characters/$id/status-fields")) }
 
-    suspend fun createStatusField(id: Long, fields: JSONObject): CustomStatusField {
+    suspend fun createStatusField(id: Long, fields: JSONObject): CustomStatusField = withContext(Dispatchers.IO) {
         val text = request("POST", "/characters/$id/status-fields", fields)
-        return parseStatusFieldResponse(text, fallbackId = 0, characterId = id, sent = fields)
+        return@withContext parseStatusFieldResponse(text, fallbackId = 0, characterId = id, sent = fields)
     }
 
-    suspend fun updateStatusField(fieldId: Long, fields: JSONObject): CustomStatusField {
+    suspend fun updateStatusField(fieldId: Long, fields: JSONObject): CustomStatusField = withContext(Dispatchers.IO) {
         val text = request("PUT", "/status-fields/$fieldId", fields)
-        return parseStatusFieldResponse(text, fallbackId = fieldId, characterId = 0, sent = fields)
+        return@withContext parseStatusFieldResponse(text, fallbackId = fieldId, characterId = 0, sent = fields)
     }
 
-    suspend fun deleteStatusField(fieldId: Long) {
+    suspend fun deleteStatusField(fieldId: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/status-fields/$fieldId")
     }
 
@@ -1092,26 +1107,24 @@ object Api {
 
     // ---- 正则规则（仅剧场生效） ----
 
-    suspend fun regexRules(id: Long): List<RegexRule> {
+    suspend fun regexRules(id: Long): List<RegexRule> = withContext(Dispatchers.IO) {
         val arr = JSONArray(request("GET", "/characters/$id/regex-rules"))
-        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseRegexRule) }
+        return@withContext (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseRegexRule) }
     }
 
-    suspend fun createRegexRule(id: Long, fields: JSONObject): RegexRule =
-        parseRegexRule(JSONObject(request("POST", "/characters/$id/regex-rules", fields)))
+    suspend fun createRegexRule(id: Long, fields: JSONObject): RegexRule = withContext(Dispatchers.IO) { parseRegexRule(JSONObject(request("POST", "/characters/$id/regex-rules", fields))) }
 
-    suspend fun updateRegexRule(ruleId: Long, fields: JSONObject): RegexRule =
-        parseRegexRule(JSONObject(request("PUT", "/regex-rules/$ruleId", fields)))
+    suspend fun updateRegexRule(ruleId: Long, fields: JSONObject): RegexRule = withContext(Dispatchers.IO) { parseRegexRule(JSONObject(request("PUT", "/regex-rules/$ruleId", fields))) }
 
-    suspend fun deleteRegexRule(ruleId: Long) {
+    suspend fun deleteRegexRule(ruleId: Long): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/regex-rules/$ruleId")
     }
 
     /** 导入正则规则数组，返回 (导入数, 跳过数, 语法不支持数)。 */
-    suspend fun importRegexRules(id: Long, rules: JSONArray): Triple<Int, Int, Int> {
+    suspend fun importRegexRules(id: Long, rules: JSONArray): Triple<Int, Int, Int> = withContext(Dispatchers.IO) {
         val body = JSONObject().put("rules", rules)
         val r = JSONObject(request("POST", "/characters/$id/regex-rules/import", body))
-        return Triple(
+        return@withContext Triple(
             r.optInt("imported"), r.optInt("skipped"), r.optInt("unsupported"),
         )
     }
@@ -1119,22 +1132,22 @@ object Api {
     // ---- 主动消息与日记 ----
 
     /** 让角色主动找用户。force=false 时后端按频率与间隔决定是否发。等模型，放宽超时。 */
-    suspend fun proactive(id: Long, force: Boolean): ProactiveResult {
+    suspend fun proactive(id: Long, force: Boolean): ProactiveResult = withContext(Dispatchers.IO) {
         val body = JSONObject().put("local_time", localTimeNow()).put("force", force)
-        return parseProactive(
+        return@withContext parseProactive(
             JSONObject(request("POST", "/characters/$id/proactive", body, timeoutMs = BACKGROUND_TIMEOUT_MS))
         )
     }
 
-    suspend fun diaries(id: Long): List<DiaryItem> {
+    suspend fun diaries(id: Long): List<DiaryItem> = withContext(Dispatchers.IO) {
         val arr = JSONArray(request("GET", "/characters/$id/diaries"))
-        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseDiary) }
+        return@withContext (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseDiary) }
     }
 
     /** 写今天的日记；今天已写过时 created=false，diary 为已有那篇。 */
-    suspend fun generateDiary(id: Long, force: Boolean = false): DiaryGenerateResult {
+    suspend fun generateDiary(id: Long, force: Boolean = false): DiaryGenerateResult = withContext(Dispatchers.IO) {
         val body = JSONObject().put("local_time", localTimeNow()).put("force", force)
-        return parseDiaryGenerate(
+        return@withContext parseDiaryGenerate(
             JSONObject(
                 request("POST", "/characters/$id/diaries/generate", body, timeoutMs = BACKGROUND_TIMEOUT_MS)
             )
@@ -1143,20 +1156,27 @@ object Api {
 
     // ---------- 插件地基（plugin 分支） ----------
 
-    suspend fun plugins(): List<InstalledPluginInfo> =
-        parsePluginList(JSONObject(request("GET", "/plugins")))
+    /**
+     * 已装扩展包列表。[summary]=true 时带 ?summary=1：计数类页面
+     * （「我」页只看装了几个、各分类几个）让后端省掉 contents/manifest
+     * 大字段；解析仍走同一套容错，summary 响应缺的字段按空/0 处理，
+     * 计数认 counts。需要主题/模板明细的页面用默认全量。
+     */
+    suspend fun plugins(summary: Boolean = false): List<InstalledPluginInfo> = withContext(Dispatchers.IO) { parsePluginList(
+            JSONObject(request("GET", if (summary) "/plugins?summary=1" else "/plugins"))
+        ) }
 
-    suspend fun pluginPreview(pkg: JSONObject, attachments: JSONArray? = null): PluginPreview {
+    suspend fun pluginPreview(pkg: JSONObject, attachments: JSONArray? = null): PluginPreview = withContext(Dispatchers.IO) {
         val body = JSONObject().put("package", pkg)
         if (attachments != null) body.put("attachments", attachments)
-        return parsePluginPreview(
+        return@withContext parsePluginPreview(
             JSONObject(request("POST", "/plugins/preview", body, timeoutMs = 60_000))
         )
     }
 
     suspend fun pluginInstall(
         pkg: JSONObject, enableInstructions: List<String>, attachments: JSONArray? = null,
-    ) {
+    ): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("package", pkg)
             .put("enable_instructions", org.json.JSONArray(enableInstructions))
@@ -1167,55 +1187,52 @@ object Api {
     }
 
     /** 场景图附件字节（选幕/演出显示）；失败返回 null，界面不显示图即可。 */
-    suspend fun pluginAttachment(pluginId: String, path: String): ByteArray? {
-        if (pluginId.isBlank() || path.isBlank()) return null
+    suspend fun pluginAttachment(pluginId: String, path: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (pluginId.isBlank() || path.isBlank()) return@withContext null
         val encodedId = java.net.URLEncoder.encode(pluginId, "UTF-8")
         val encodedPath = java.net.URLEncoder.encode(path, "UTF-8")
         val o = JSONObject(
             request("GET", "/plugins/$encodedId/attachment?path=$encodedPath", timeoutMs = 30_000)
         )
         val b64 = o.optString("data_base64")
-        if (b64.isBlank()) return null
-        return android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        if (b64.isBlank()) return@withContext null
+        return@withContext android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
     }
 
     /** 角色扩展预览（0.1.10）：只校验不落库。 */
-    suspend fun characterExtensionPreview(body: JSONObject): com.tazai.app.data.CharacterExtensionPreview =
-        com.tazai.app.data.parseCharacterExtensionPreview(
+    suspend fun characterExtensionPreview(body: JSONObject): com.tazai.app.data.CharacterExtensionPreview = withContext(Dispatchers.IO) { com.tazai.app.data.parseCharacterExtensionPreview(
             JSONObject(request("POST", "/extensions/character/preview", body, timeoutMs = 60_000))
-        )
+        ) }
 
     /** 角色扩展确认入住：创建新 TA，返回新角色详情。 */
-    suspend fun characterExtensionInstall(body: JSONObject): JSONObject =
-        JSONObject(request("POST", "/extensions/character/install", body, timeoutMs = 120_000))
+    suspend fun characterExtensionInstall(body: JSONObject): JSONObject = withContext(Dispatchers.IO) { JSONObject(request("POST", "/extensions/character/install", body, timeoutMs = 120_000)) }
 
     /** 角色分层查看（0.1.11）。 */
-    suspend fun characterLayers(id: Long): com.tazai.app.data.CharacterLayersInfo =
-        com.tazai.app.data.parseCharacterLayers(
+    suspend fun characterLayers(id: Long): com.tazai.app.data.CharacterLayersInfo = withContext(Dispatchers.IO) { com.tazai.app.data.parseCharacterLayers(
             JSONObject(request("GET", "/characters/$id/layers"))
-        )
+        ) }
 
     suspend fun putCharacterLayer(
         id: Long, key: String, text: String? = null, enabled: Boolean? = null,
-    ): com.tazai.app.data.CharacterLayersInfo {
+    ): com.tazai.app.data.CharacterLayersInfo = withContext(Dispatchers.IO) {
         val body = JSONObject()
         if (text != null) body.put("text", text)
         if (enabled != null) body.put("enabled", enabled)
-        return com.tazai.app.data.parseCharacterLayers(
+        return@withContext com.tazai.app.data.parseCharacterLayers(
             JSONObject(request("PUT", "/characters/$id/layers/$key", body))
         )
     }
 
-    suspend fun pluginUninstall(id: String) {
+    suspend fun pluginUninstall(id: String): Unit = withContext(Dispatchers.IO) {
         request("DELETE", "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}")
         invalidateTheaterCache()
     }
 
-    suspend fun pluginExport(id: String): JSONObject = JSONObject(
+    suspend fun pluginExport(id: String): JSONObject = withContext(Dispatchers.IO) { JSONObject(
         request("GET", "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}/export")
-    )
+    ) }
 
-    suspend fun pluginSetInstructions(id: String, enableInstructions: List<String>) {
+    suspend fun pluginSetInstructions(id: String, enableInstructions: List<String>): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("enable_instructions", org.json.JSONArray(enableInstructions))
         request(
@@ -1225,7 +1242,7 @@ object Api {
         )
     }
 
-    suspend fun pluginSetCharacterEnabled(id: String, characterId: Long, enabled: Boolean) {
+    suspend fun pluginSetCharacterEnabled(id: String, characterId: Long, enabled: Boolean): Unit = withContext(Dispatchers.IO) {
         request(
             "PUT",
             "/plugins/${java.net.URLEncoder.encode(id, "UTF-8")}/characters/$characterId",
@@ -1235,7 +1252,7 @@ object Api {
 
     suspend fun pluginApplyStatusTemplate(
         id: String, templateId: String, characterId: Long,
-    ): Pair<Int, Int> {
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("template_id", templateId)
             .put("character_id", characterId)
@@ -1246,6 +1263,6 @@ object Api {
                 body,
             )
         )
-        return out.optInt("added", 0) to out.optInt("skipped", 0)
+        return@withContext out.optInt("added", 0) to out.optInt("skipped", 0)
     }
 }

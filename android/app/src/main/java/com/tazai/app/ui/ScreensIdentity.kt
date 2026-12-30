@@ -46,21 +46,45 @@ import kotlinx.coroutines.launch
  * 新增可选择是否绑定。选幕页只显示我自己+未绑定/绑定当前+临时。
  * 本件独立文件+独立提交，可单独回滚。
  */
+/**
+ * 身份列表进程内缓存（0.1.17）：「我」页展开/收起、进二级页返回时
+ * 先显示缓存的最终高度，不再先闪「还没有身份」再跳成列表；
+ * 短时间重进不重复拉，增删改后强制刷新。null = 还没拉到过。
+ */
+private object IdentityCache {
+    var personas by mutableStateOf<List<TheaterPersona>?>(null)
+    var lastRefreshMs: Long = 0L
+    var inFlight: Boolean = false
+}
+
 @Composable
 fun IdentityManager(
     characters: List<CharacterItem>,
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var personas by remember { mutableStateOf<List<TheaterPersona>>(emptyList()) }
+    val personas = IdentityCache.personas ?: emptyList()
     var editing by remember { mutableStateOf<TheaterPersona?>(null) }
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<TheaterPersona?>(null) }
 
-    fun reload() {
+    fun reload(force: Boolean = false) {
+        if (IdentityCache.inFlight) return
+        val fresh = IdentityCache.personas != null &&
+            System.currentTimeMillis() - IdentityCache.lastRefreshMs < 15_000L
+        if (fresh && !force) return
+        IdentityCache.inFlight = true
         scope.launch {
-            runCatching { Api.personas() }.onSuccess { personas = it }
-                .onFailure { showMessage(friendlyError(it, "身份加载失败。")) }
+            try {
+                runCatching { Api.personas() }
+                    .onSuccess {
+                        IdentityCache.personas = it
+                        IdentityCache.lastRefreshMs = System.currentTimeMillis()
+                    }
+                    .onFailure { showMessage(friendlyError(it, "身份加载失败。")) }
+            } finally {
+                IdentityCache.inFlight = false
+            }
         }
     }
     LaunchedEffect(Unit) { reload() }
@@ -72,7 +96,12 @@ fun IdentityManager(
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
         Spacer(Modifier.height(8.dp))
-        if (personas.isEmpty()) {
+        if (IdentityCache.personas == null) {
+            // 首拉还没回来：先占一行高度，列表到了不跳高。
+            Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.CenterStart) {
+                Text("正在加载身份…", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+            }
+        } else if (personas.isEmpty()) {
             Text("还没有身份。", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
         }
         personas.forEach { persona ->
@@ -177,7 +206,7 @@ fun IdentityManager(
                                     if (initial == null) Api.createPersona(name, desc, boundId)
                                     else Api.updatePersona(initial.id, name, desc, boundId)
                                 }.onSuccess {
-                                    adding = false; editing = null; reload()
+                                    adding = false; editing = null; reload(force = true)
                                     showMessage("身份保存好了。")
                                 }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
                                 saving = false
@@ -203,7 +232,7 @@ fun IdentityManager(
                 deleting = null
                 scope.launch {
                     runCatching { Api.deletePersona(persona.id) }
-                        .onSuccess { reload(); showMessage("已删除身份「${persona.name}」。") }
+                        .onSuccess { reload(force = true); showMessage("已删除身份「${persona.name}」。") }
                         .onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
                 }
             },
