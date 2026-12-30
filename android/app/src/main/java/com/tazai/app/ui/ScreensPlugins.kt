@@ -53,6 +53,7 @@ private const val MAX_PLUGIN_BYTES = 16 * 1024 * 1024
  */
 @Composable
 fun PluginsScreen(
+    section: String = "",
     onBack: () -> Unit,
     showMessage: (String) -> Unit,
 ) {
@@ -68,7 +69,15 @@ fun PluginsScreen(
     var preview by remember { mutableStateOf<PluginPreview?>(null) }
     var charPreview by remember { mutableStateOf<CharacterExtensionPreview?>(null) }
     var charBody by remember { mutableStateOf<JSONObject?>(null) }
-    var typeFilter by remember { mutableStateOf("全部") }
+    var typeFilter by remember {
+        mutableStateOf(
+            when (section) {
+                "story" -> "剧情"; "life" -> "生活"
+                "character" -> "角色"; "function" -> "功能"
+                else -> "全部"
+            }
+        )
+    }
     var uninstallTarget by remember { mutableStateOf<InstalledPluginInfo?>(null) }
     var expandedId by remember { mutableStateOf<String?>(null) }
 
@@ -176,6 +185,10 @@ fun PluginsScreen(
         }
     }
 
+    // 0.1.14：从「我」页点「导入扩展包」直达文件选择，不停留在页面顶部。
+    LaunchedEffect(section) {
+        if (section == "import") importPicker()
+    }
     var exportText by remember { mutableStateOf<String?>(null) }
     val exportCreator = rememberSafeFileCreator(
         showMessage,
@@ -198,8 +211,11 @@ fun PluginsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("扩展包", "角色 / 剧情 / 生活 / 功能，像游戏 DLC 一样装", onBack)
-            PaperCard {
+            ScreenHeader("已导入的扩展包", "按类切换查看；点「导入」选文件添加新包", onBack)
+            SettingsSectionCard(
+                "导入新包", "直接选文件；导入前会先校验，校验不过不会改动现有数据",
+                highlighted = section == "import",
+            ) {
                 Text("扩展包是什么", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -219,15 +235,25 @@ fun PluginsScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("全部", "剧情", "生活", "功能").forEach { t ->
+                listOf("全部", "剧情", "生活", "角色", "功能").forEach { t ->
                     val selected = typeFilter == t
+                    val count = when (t) {
+                        "剧情" -> plugins.count { it.sceneCount > 0 }
+                        "生活" -> plugins.count {
+                            it.worldCount > 0 || it.lifeEventCount > 0 ||
+                                it.routineCount > 0 || it.festivalCount > 0
+                        }
+                        "角色" -> 0
+                        "功能" -> plugins.count { it.packCount > 0 }
+                        else -> plugins.size
+                    }
                     if (selected) {
                         Button(
                             onClick = { typeFilter = t },
                             colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                        ) { Text(t) }
+                        ) { Text("$t $count") }
                     } else {
-                        OutlinedButton(onClick = { typeFilter = t }) { Text(t) }
+                        OutlinedButton(onClick = { typeFilter = t }) { Text("$t $count") }
                     }
                 }
             }
@@ -243,6 +269,18 @@ fun PluginsScreen(
                 EmptyState("扩展包没加载出来", loadError ?: "")
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = { loading = true; reload() }) { Text("再试一次") }
+            }
+            typeFilter == "角色" -> item {
+                SettingsSectionCard(
+                    "角色扩展", "导入后会创建一个新的 TA，不会覆盖已经在生活的 TA",
+                    highlighted = section == "character",
+                ) {
+                    Text(
+                        "还没有角色扩展包待导入。角色扩展入住后就是一位 TA，" +
+                            "在手账里管理，不出现在这里；点上方「导入扩展包」选角色包文件入住。",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
+                }
             }
             plugins.isEmpty() -> item {
                 EmptyState("还没装扩展包", "导入剧情或生活扩展后，它的幕会出现在小剧场选幕页，世界书会参与对话；角色扩展导入后直接入住成新 TA。")

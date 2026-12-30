@@ -66,7 +66,7 @@ private sealed interface Route {
     data class Heart(val character: CharacterItem) : Route
     data object Create : Route
     data object Import : Route
-    data class Settings(val page: SettingsPage) : Route
+    data class Settings(val page: SettingsPage, val section: String = "") : Route
 }
 
 private enum class Tab(val label: String, val icon: String) {
@@ -188,13 +188,26 @@ fun TazaiApp() {
         if (lifecycle == null) {
             onDispose { }
         } else {
+            var backgroundAt = 0L
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    if (!hasResumedOnce) {
-                        hasResumedOnce = true
-                    } else if (currentServerReady && !currentLocked) {
-                        scope.launch { reloadCharacters() }
+                when (event) {
+                    Lifecycle.Event.ON_STOP -> backgroundAt = System.currentTimeMillis()
+                    Lifecycle.Event.ON_RESUME -> {
+                        // 自动锁定（0.1.14）：离开超过设定时长，回来先解锁。
+                        if (backgroundAt > 0 && AppLock.hasPin(context) &&
+                            System.currentTimeMillis() - backgroundAt >=
+                            AppLock.autoLockMinutes(context) * 60_000L
+                        ) {
+                            locked = true
+                        }
+                        backgroundAt = 0L
+                        if (!hasResumedOnce) {
+                            hasResumedOnce = true
+                        } else if (currentServerReady && !currentLocked) {
+                            scope.launch { reloadCharacters() }
+                        }
                     }
+                    else -> {}
                 }
             }
             lifecycle.addObserver(observer)
@@ -256,7 +269,11 @@ fun TazaiApp() {
             return@FilePickerHost
         }
         // 启动检查更新：解锁且本地服务起来后查一轮，有新版才弹窗，失败静默。
-        StartupUpdateCheck(enabled = serverReady)
+        StartupUpdateCheck(
+            enabled = serverReady && context.getSharedPreferences(
+                "tazai_ui", android.content.Context.MODE_PRIVATE
+            ).getBoolean("auto_update_check", true)
+        )
         Scaffold(
             containerColor = Palette.Paper,
             snackbarHost = {
@@ -375,7 +392,7 @@ fun TazaiApp() {
                                 Tab.Me -> SettingsHubScreen(
                                     characters = characters,
                                     showMessage = ::showMessage,
-                                ) { page -> navigate(Route.Settings(page)) }
+                                ) { page, section -> navigate(Route.Settings(page, section)) }
                             }
 
                             is Route.Chat -> ChatScreen(
@@ -514,17 +531,20 @@ fun TazaiApp() {
                                 SettingsPage.Hub -> SettingsHubScreen(
                                     characters = characters,
                                     showMessage = ::showMessage,
-                                ) { page -> navigate(Route.Settings(page)) }
+                                ) { page, section -> navigate(Route.Settings(page, section)) }
                                 SettingsPage.ChatPrefs -> ChatPrefsScreen(
+                                    section = r.section,
                                     characters = characters,
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
                                 )
                                 SettingsPage.Plugins -> PluginsScreen(
+                                    section = r.section,
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
                                 )
                                 SettingsPage.Model -> ModelSettingsScreen(
+                                    section = r.section,
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
                                 )
@@ -537,12 +557,14 @@ fun TazaiApp() {
                                     showMessage = ::showMessage,
                                 )
                                 SettingsPage.Data -> DataScreen(
+                                    section = r.section,
                                     characters = characters,
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
                                     onImported = { scope.launch { reloadCharacters() } },
                                 )
                                 SettingsPage.Logs -> LogsScreen(
+                                    section = r.section,
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
                                 )

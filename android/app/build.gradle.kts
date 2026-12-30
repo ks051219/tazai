@@ -21,8 +21,8 @@ android {
         targetSdk = 35
         // 版本号规则：从 0.0.1 开始；小版本末位 +1（0.0.1→0.0.2），
         // 大版本中间位 +1、末位归零（→0.1.0）。versionCode 每次构建递增。
-        versionCode = 50
-        versionName = "0.1.13"
+        versionCode = 51
+        versionName = "0.1.14"
         ndk {
             abiFilters.add("arm64-v8a")
         }

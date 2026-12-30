@@ -2521,6 +2521,7 @@ struct ModelProfile {
     is_fallback: bool,
     is_background: bool,
     thinking_mode: String,
+    temperature: Option<f64>,
     created_at: String,
     updated_at: String,
 }
@@ -2536,8 +2537,9 @@ fn profile_from_row(r: &rusqlite::Row) -> rusqlite::Result<ModelProfile> {
         is_fallback: r.get::<_, i64>(6)? != 0,
         is_background: r.get::<_, i64>(7)? != 0,
         thinking_mode: normalize_thinking_mode(&r.get::<_, String>(8)?),
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
+        temperature: normalize_temperature(r.get::<_, Option<f64>>(9)?),
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
     })
 }
 
@@ -2547,6 +2549,7 @@ const PROFILE_COLS: &str = "CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),
     COALESCE(CAST(model AS TEXT),''),COALESCE(CAST(is_primary AS INTEGER),0),\
     COALESCE(CAST(is_fallback AS INTEGER),0),COALESCE(CAST(is_background AS INTEGER),0),\
     COALESCE(CAST(thinking_mode AS TEXT),'off'),\
+    CAST(temperature AS REAL),\
     COALESCE(CAST(created_at AS TEXT),''),\
     COALESCE(CAST(updated_at AS TEXT),'')";
 
@@ -2680,6 +2683,7 @@ fn profile_json(p: &ModelProfile) -> Value {
         "is_fallback": p.is_fallback,
         "is_background": p.is_background,
         "thinking_mode": p.thinking_mode,
+        "temperature": p.temperature,
         "created_at": p.created_at,
         "updated_at": p.updated_at,
     })
@@ -2778,6 +2782,19 @@ fn normalize_thinking_mode(raw: &str) -> String {
     }
 }
 
+/// 回复温度（0.1.14）：None=不发送、用服务商默认；有值钳在 0–2。
+fn normalize_temperature(raw: Option<f64>) -> Option<f64> {
+    raw.filter(|v| v.is_finite()).map(|v| (v.clamp(0.0, 2.0) * 10.0).round() / 10.0)
+}
+
+fn temperature_of(body: &Value) -> Option<Option<f64>> {
+    match body.get("temperature") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => v.as_f64().map(|f| normalize_temperature(Some(f))),
+    }
+}
+
 /// 组装模型请求体。thinking 字段只发给 DeepSeek（域名或模型名含
 /// deepseek）：其他服务商可能拒收未知字段，不冒这个险。
 /// DeepSeek flash 默认深度思考开且强度 high、入戏慢，默认关。
@@ -2787,6 +2804,9 @@ fn model_request_body(profile: &ModelProfile, messages: Vec<Value>) -> Value {
 
 fn model_request_body_stream(profile: &ModelProfile, messages: Vec<Value>, stream: bool) -> Value {
     let mut body = json!({"model": profile.model, "messages": messages, "stream": stream});
+    if let Some(t) = profile.temperature {
+        body["temperature"] = json!(t);
+    }
     let is_deepseek = profile.base_url.to_lowercase().contains("deepseek")
         || profile.model.to_lowercase().contains("deepseek");
     if is_deepseek {
@@ -3550,6 +3570,35 @@ fn append_context(system: &mut String, ctx: &PromptContext) {
     }
 }
 
+/// emoji 频率指引（0.1.14）：只进日常/主动，不进剧场正文。
+/// 按性格关键词与关系阶段给频率，避免所有 TA 都不发或都刷屏。
+fn emoji_guidance(c: &CharacterRow) -> String {
+    let persona = format!("{} {} {}", c.summary, c.description,
+        layer_text(c, "daily_persona").unwrap_or(""));
+    let lively = ["活泼", "开朗", "俏皮", "可爱", "撒娇", "元气", "话痨", "爱笑", "调皮"]
+        .iter().any(|k| persona.contains(k));
+    let reserved = ["沉稳", "冷淡", "克制", "严肃", "内敛", "寡言", "清冷", "高冷"]
+        .iter().any(|k| persona.contains(k));
+    let stage = effective_stage(c);
+    let freq = if reserved && !lively {
+        "你性子偏沉稳，emoji 很少用：偶尔情绪明显时带一个就够，不要每条都带。"
+    } else if lively && stage >= 2 {
+        "你性子活泼、和对方也熟了：发消息可以自然带 emoji，像真人聊天那样，"
+    } else if lively {
+        "你性子活泼：发消息偶尔带一个 emoji 很自然，"
+    } else if stage >= 3 {
+        "你们已经很亲近了：发消息可以自然带 emoji，"
+    } else if stage >= 2 {
+        "你们熟起来了：发消息偶尔带一个 emoji 很自然，"
+    } else {
+        "你们还不算熟：emoji 偶尔带一个就好，不要显得过分热络，"
+    };
+    let tail = if reserved && !lively { "" } else {
+        "开心、撒娇、调侃、委屈时尤其可以带；但不要每条都带、不要一串刷屏，         一条最多一两个，放在句尾最自然。严肃或难过的话题就别带。"
+    };
+    format!("【emoji】{freq}{tail}\n")
+}
+
 /// 组装日常聊天 prompt（chat 与重新生成共用，保证分寸/记忆/引用注入一致）。
 /// before_id 给定时只取它之前的历史（重新生成任意一条 TA 消息时用）。
 fn build_daily_messages(
@@ -3637,6 +3686,7 @@ fn build_daily_messages(
         "像真人发消息那样说话：口语、自然、长短随心情，不要像客服或旁白，不要提自己是 AI 或模型。\n",
     );
     system.push_str(DAILY_STYLE_GUIDE);
+    system.push_str(&emoji_guidance(c));
     system.push_str(&plugin_pack_context(conn, id, &allowed, false, &user_name, &c.name));
     system.push_str(&life_pack_context(conn, c, local_time, &user_name));
     system.push_str(&base_system_dynamic_routine(c, local_time, true,
@@ -4086,10 +4136,11 @@ async fn create_model_profile(
     let is_fallback = !is_primary && opt_bool(&body, "is_fallback").unwrap_or(false);
     let is_background = opt_bool(&body, "is_background").unwrap_or(false);
     let thinking_mode = normalize_thinking_mode(&opt_str(&body, "thinking_mode").unwrap_or_default());
+    let temperature = temperature_of(&body).flatten();
     let now = now_iso();
     conn.execute(
-        "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,thinking_mode,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
+        "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,thinking_mode,temperature,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
         params![
             name,
             base_url,
@@ -4099,6 +4150,7 @@ async fn create_model_profile(
             is_fallback as i64,
             is_background as i64,
             thinking_mode,
+            temperature,
             now
         ],
     )
@@ -4178,6 +4230,13 @@ async fn update_model_profile(
         conn.execute(
             "UPDATE model_profiles SET thinking_mode=?1 WHERE id=?2",
             params![normalize_thinking_mode(&mode), id],
+        )
+        .map_err(db_err)?;
+    }
+    if let Some(t) = temperature_of(&body) {
+        conn.execute(
+            "UPDATE model_profiles SET temperature=?1 WHERE id=?2",
+            params![t, id],
         )
         .map_err(db_err)?;
     }
@@ -4342,6 +4401,28 @@ fn streaming_enabled(conn: &Connection) -> bool {
     get_setting(conn, "streaming_enabled") != "0"
 }
 
+/// 天气感知开关（0.1.14）：默认开，关掉后不注入天气、也不刷新。
+fn weather_enabled(conn: &Connection) -> bool {
+    get_setting(conn, "weather_enabled") != "0"
+}
+
+/// 安静时段（0.1.14）：全局默认，默认关；开后该时段 TA 不主动
+/// （手动 force 不受限，与作息包口径一致）。小时粒度，支持跨夜。
+fn quiet_hours(conn: &Connection) -> (bool, i64, i64) {
+    let hour = |key: &str, fallback: i64| {
+        get_setting(conn, key).parse::<i64>().ok()
+            .filter(|h| (0..=23).contains(h)).unwrap_or(fallback)
+    };
+    (get_setting(conn, "quiet_hours_enabled") == "1",
+     hour("quiet_hours_start", 23), hour("quiet_hours_end", 8))
+}
+
+fn in_quiet_hours(hour: i64, start: i64, end: i64) -> bool {
+    if start == end { return false; }
+    if start < end { hour >= start && hour < end }
+    else { hour >= start || hour < end }
+}
+
 /// settings 兼容视图：base_url/model/api_key 掩码来自主配置。
 fn settings_json(conn: &Connection) -> Value {
     let primary = primary_model_profile(conn);
@@ -4369,6 +4450,10 @@ fn settings_json(conn: &Connection) -> Value {
         "theater_level_global": get_setting(conn, "theater_level_global") == "1",
         "theater_choices_enabled": theater_choices_enabled(conn),
         "streaming_enabled": streaming_enabled(conn),
+        "weather_enabled": weather_enabled(conn),
+        "quiet_hours_enabled": quiet_hours(conn).0,
+        "quiet_hours_start": quiet_hours(conn).1,
+        "quiet_hours_end": quiet_hours(conn).2,
         "prompt_pack": prompt_pack,
         // 自写指令词包：默认空、无预置，与插件包词包共存互不覆盖。
         "custom_prompt_pack": get_setting(conn, "custom_prompt_pack"),
@@ -4499,6 +4584,23 @@ async fn put_settings(
     if let Some(b) = opt_bool(&body, "streaming_enabled") {
         set_setting(&conn, "streaming_enabled", if b { "1" } else { "0" })
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    if let Some(b) = opt_bool(&body, "weather_enabled") {
+        set_setting(&conn, "weather_enabled", if b { "1" } else { "0" })
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    if let Some(b) = opt_bool(&body, "quiet_hours_enabled") {
+        set_setting(&conn, "quiet_hours_enabled", if b { "1" } else { "0" })
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    for key in ["quiet_hours_start", "quiet_hours_end"] {
+        if let Some(h) = body.get(key).and_then(|v| v.as_i64()) {
+            if !(0..=23).contains(&h) {
+                return Err(bad_request("安静时段的小时要在 0–23 之间。"));
+            }
+            set_setting(&conn, key, &h.to_string())
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
     }
     Ok(ok_json(settings_json(&conn)))
 }
@@ -6205,8 +6307,10 @@ fn validate_character_extension(body: &Value) -> Result<(Value, Option<Vec<u8>>)
         }
     }
     let theater = m.get("theater").cloned().unwrap_or(Value::Null);
-    if ext_arr(&theater, "openings").len() > 20 {
-        return Err("这个角色包开场白超过 20 条上限，已拒绝导入。".into());
+    // 0.1.14：开场上限 20→100，与备选开场上限对齐；28 条这类真实卡
+    // 不再被截断丢进锚点，完整保留进开场列表可逐条选/编辑/删除。
+    if ext_arr(&theater, "openings").len() > 100 {
+        return Err("这个角色包开场白超过 100 条上限，已拒绝导入。".into());
     }
     if ext_arr(&theater, "status_fields").len() > 100
         || ext_arr(&theater, "regex_rules").len() > 200 {
@@ -8742,6 +8846,7 @@ fn cached_weather(conn: &Connection, city: &str) -> Option<String> {
 
 /// 双城市天气注入（只读缓存，同步组装 prompt 时用；刷新走 refresh_weather）。
 fn weather_context(conn: &Connection, c: &CharacterRow, user_city: &str) -> String {
+    if !weather_enabled(conn) { return String::new(); }
     let mut lines: Vec<String> = Vec::new();
     if let Some(w) = cached_weather(conn, &c.city) {
         lines.push(format!("你所在的{}今天{}。", c.city.trim(), w));
@@ -9089,6 +9194,12 @@ async fn proactive_message(
                 return Ok(ok_json(json!({"sent": false, "reason": "routine_quiet"})));
             }
         }
+        if !force {
+            let (on, start, end) = quiet_hours(&conn);
+            if on && in_quiet_hours(resolve_local_hour(local_time.as_deref()) as i64, start, end) {
+                return Ok(ok_json(json!({"sent": false, "reason": "quiet_hours"})));
+            }
+        }
         if background_attempt_profiles(&conn).is_empty() {
             return Ok(ok_json(json!({"sent": false, "reason": "no_api_key"})));
         }
@@ -9146,6 +9257,7 @@ async fn proactive_message(
         system.push_str("你想主动给对方发一条消息——不是回复，是你先开口找他。\n");
         system.push_str(&proactive_tone(&c.relationship, c.closeness, l1_allowed));
         system.push('\n');
+        system.push_str(&emoji_guidance(&c));
         if l1_allowed {
             system.push_str("这是日常消息：剧场级内容只属于小剧场，这里自然带过、不要展开。\n");
         } else {
@@ -10374,6 +10486,7 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
                 "is_fallback": p.is_fallback,
                 "is_background": p.is_background,
                 "thinking_mode": p.thinking_mode,
+        "temperature": p.temperature,
                 "created_at": p.created_at,
                 "updated_at": p.updated_at,
             })
@@ -10417,6 +10530,10 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
             "theater_level_global": get_setting(&conn, "theater_level_global") == "1",
             "theater_choices_enabled": theater_choices_enabled(&conn),
             "streaming_enabled": streaming_enabled(&conn),
+            "weather_enabled": weather_enabled(&conn),
+            "quiet_hours_enabled": quiet_hours(&conn).0,
+            "quiet_hours_start": quiet_hours(&conn).1,
+            "quiet_hours_end": quiet_hours(&conn).2,
             "custom_prompt_pack": get_setting(&conn, "custom_prompt_pack"),
             "prompt_pack": if crate::plugins::theater_level_installed(&conn) {
                 crate::plugins::theater_level_prompt_pack(&conn).unwrap_or_default()
@@ -12101,6 +12218,18 @@ fn import_backup_value_inner(
         if let Some(b) = settings.and_then(|s| opt_bool(s, "streaming_enabled")) {
             let _ = set_setting(&tx, "streaming_enabled", if b { "1" } else { "0" });
         }
+        if let Some(b) = settings.and_then(|s| opt_bool(s, "weather_enabled")) {
+            let _ = set_setting(&tx, "weather_enabled", if b { "1" } else { "0" });
+        }
+        if let Some(b) = settings.and_then(|s| opt_bool(s, "quiet_hours_enabled")) {
+            let _ = set_setting(&tx, "quiet_hours_enabled", if b { "1" } else { "0" });
+        }
+        for key in ["quiet_hours_start", "quiet_hours_end"] {
+            if let Some(h) = settings.and_then(|s| s.get(key)).and_then(|v| v.as_i64())
+                .filter(|h| (0..=23).contains(h)) {
+                let _ = set_setting(&tx, key, &h.to_string());
+            }
+        }
         // 自写词包与总开关常驻：备份带了就恢复，不依赖插件包。
         if let Some(custom) = settings
             .and_then(|s| s.get("custom_prompt_pack"))
@@ -12253,8 +12382,8 @@ fn import_backup_value_inner(
                     .map(|idx| local_keys.remove(idx).3)
                     .unwrap_or_default();
                 tx.execute(
-                    "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,thinking_mode,created_at,updated_at) \
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,thinking_mode,temperature,created_at,updated_at) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                     params![
                         name,
                         base_url,
@@ -12264,6 +12393,7 @@ fn import_backup_value_inner(
                         opt_bool(item, "is_fallback").unwrap_or(false) as i64,
                         opt_bool(item, "is_background").unwrap_or(false) as i64,
                         normalize_thinking_mode(&v_str(item, "thinking_mode")),
+                        normalize_temperature(item.get("temperature").and_then(|v| v.as_f64())),
                         created,
                         updated
                     ],
@@ -13181,7 +13311,8 @@ mod tests {
             base_url: "https://api.deepseek.com".into(),
             api_key: "k".into(), model: "deepseek-flash".into(),
             is_primary: true, is_fallback: false, is_background: false,
-            thinking_mode: "off".into(), created_at: String::new(), updated_at: String::new(),
+            thinking_mode: "off".into(), temperature: None,
+            created_at: String::new(), updated_at: String::new(),
         };
         let body = model_request_body(&profile, vec![]);
         assert_eq!(body["thinking"]["type"], "disabled");
@@ -13194,6 +13325,51 @@ mod tests {
         profile.model = "other-model".into();
         let body = model_request_body(&profile, vec![]);
         assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn problem_batch_0114() {
+        // 开场 28 条完整保留（旧上限 20 会整包拒绝/被截断）。
+        let openings: Vec<Value> = (0..28)
+            .map(|i| json!({"title": format!("开场{i}"), "content": "你好", "level": "L0"}))
+            .collect();
+        let manifest = json!({
+            "format": "tazai-extension", "format_version": 1,
+            "package_type": "character", "package_id": "pkg-28",
+            "character": {"name": "测试TA", "gender": "女", "age": 24,
+                "summary": "活泼开朗", "avatar": null},
+            "daily_persona": {"text": "性格活泼开朗", "provenance": "ai"},
+            "theater": {"openings": openings},
+            "world_book": [],
+            "core_anchors": [{"category": "性格", "source_field": "description",
+                "text": "活泼"}],
+            "source": {"sha256": "abc", "original_creation": false}
+        });
+        let raw = manifest.to_string();
+        let body = json!({"manifest_raw": raw, "checksums": {
+            "algorithm": "SHA-256",
+            "files": {"manifest.json": sha256_hex(raw.as_bytes())}}});
+        let (m, _) = validate_character_extension(&body).unwrap();
+        assert_eq!(m["theater"]["openings"].as_array().unwrap().len(), 28);
+        // 101 条仍拒绝。
+        let mut many = manifest.clone();
+        many["theater"]["openings"] = json!((0..101)
+            .map(|i| json!({"title": i.to_string(), "content": "x", "level": "L0"}))
+            .collect::<Vec<_>>());
+        let raw2 = many.to_string();
+        let body2 = json!({"manifest_raw": raw2, "checksums": {
+            "algorithm": "SHA-256",
+            "files": {"manifest.json": sha256_hex(raw2.as_bytes())}}});
+        assert!(validate_character_extension(&body2).is_err());
+        // 温度：None 不发送，有值进请求体且钳位。
+        assert_eq!(normalize_temperature(Some(2.7)), Some(2.0));
+        assert_eq!(normalize_temperature(None), None);
+        // 安静时段跨夜判定。
+        assert!(in_quiet_hours(23, 23, 8));
+        assert!(in_quiet_hours(3, 23, 8));
+        assert!(!in_quiet_hours(12, 23, 8));
+        assert!(in_quiet_hours(13, 12, 14));
+        assert!(!in_quiet_hours(12, 12, 12));
     }
 
     #[test]

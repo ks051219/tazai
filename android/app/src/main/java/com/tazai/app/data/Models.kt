@@ -383,6 +383,12 @@ data class AppSettings(
     val theaterChoicesEnabled: Boolean = true,
     /** 流式输出开关（0.1.12）：默认开，关掉回退整段。 */
     val streamingEnabled: Boolean = true,
+    /** 天气感知开关（0.1.14）：默认开。 */
+    val weatherEnabled: Boolean = true,
+    /** 安静时段（0.1.14）：默认关，23:00–08:00。 */
+    val quietHoursEnabled: Boolean = false,
+    val quietHoursStart: Int = 23,
+    val quietHoursEnd: Int = 8,
 )
 
 /** 最近一次天气查询结果（0.1.1 设置页可验证）。 */
@@ -434,6 +440,8 @@ data class ModelProfile(
     val isFallback: Boolean,
     val isBackground: Boolean = false,
     val thinkingMode: String = "off",
+    /** 回复温度（0.1.14）：null=不发送、用服务商默认。 */
+    val temperature: Double? = null,
 )
 
 /** 测试连接结果，message 已经是可直接显示的中文。 */
@@ -1153,6 +1161,10 @@ fun parseSettings(o: JSONObject): AppSettings = AppSettings(
     weatherStatus = parseWeatherStatus(o),
     theaterChoicesEnabled = o.optFlexibleBoolean("theater_choices_enabled", true),
     streamingEnabled = o.optFlexibleBoolean("streaming_enabled", true),
+    weatherEnabled = o.optFlexibleBoolean("weather_enabled", true),
+    quietHoursEnabled = o.optFlexibleBoolean("quiet_hours_enabled", false),
+    quietHoursStart = o.optInt("quiet_hours_start", 23).coerceIn(0, 23),
+    quietHoursEnd = o.optInt("quiet_hours_end", 8).coerceIn(0, 23),
 )
 
 /** 模型配置对象，字段形状容错；掩码也兼容旧字段名 api_key。 */
@@ -1170,6 +1182,9 @@ fun parseModelProfile(o: JSONObject): ModelProfile {
         isFallback = o.optFlexibleBoolean("is_fallback", false),
         isBackground = o.optFlexibleBoolean("is_background", false),
         thinkingMode = o.optSafeText("thinking_mode").trim().ifBlank { "off" },
+        temperature = if (o.isNull("temperature")) null
+            else o.optDouble("temperature", Double.NaN).takeIf { it.isFinite() }
+                ?.coerceIn(0.0, 2.0),
     )
 }
 

@@ -2,6 +2,7 @@ package com.tazai.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1078,16 +1079,27 @@ private fun TheaterStageLines(
         }
         if (sending || ending) {
             item(key = "stage-sending") {
-                Text(
-                    when {
-                        ending -> "正在落幕…"
-                        streamingText.isNotBlank() -> streamingText
-                        else -> "${character.pronoun}在入戏…"
-                    },
-                    color = palette.text.copy(alpha = if (streamingText.isBlank()) 0.6f else 1f),
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 15.sp,
-                )
+                if (!ending && streamingText.isNotBlank()) {
+                    // 0.1.14：流式正文与 final 用同一套旁白/台词排版，
+                    // 整段到达时不再突然重排跳变。
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        streamingText.split(Regex("\n+"))
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .forEach { paragraph ->
+                                splitTheaterParagraph(paragraph).forEach { segment ->
+                                    TheaterSegmentText(palette, segment)
+                                }
+                            }
+                    }
+                } else {
+                    Text(
+                        if (ending) "正在落幕…" else "${character.pronoun}在入戏…",
+                        color = palette.text.copy(alpha = 0.6f),
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 15.sp,
+                    )
+                }
             }
         }
         item(key = "stage-bottom-spacer") { Spacer(Modifier.height(4.dp)) }
@@ -1267,6 +1279,36 @@ private fun TheaterFailedRetry(palette: TheaterPalette, failedText: String?, sen
 /** 演出选项区（0.0.22 拆分）。 */
 @Composable
 private fun TheaterChoices(palette: TheaterPalette, choices: List<String>, sending: Boolean, ending: Boolean, onSend: (String) -> Unit) {
+    if (sending && !ending) {
+        // 0.1.14：正文出完、选项还没到时先占位，不让底部突然多出一截。
+        Text(
+            "你可以这样说，或这样做",
+            color = palette.text.copy(alpha = 0.6f),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        repeat(3) {
+            Box(
+                Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.card)
+                    .border(
+                        1.dp, Palette.Accent.copy(alpha = 0.25f),
+                        RoundedCornerShape(16.dp),
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    if (it == 0) "选项正在生成…" else "　",
+                    color = palette.text.copy(alpha = 0.45f),
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
     if (!sending && !ending && choices.isNotEmpty()) {
         Text(
             "你可以这样说，或这样做",

@@ -1037,6 +1037,29 @@ class ModelsTest {
     }
 
     @Test
+    fun problemBatch0114Parsing() {
+        // 温度：null=服务商默认，有值透传并钳位。
+        assertEquals(null, parseModelProfile(
+            JSONObject("{\"id\":1,\"temperature\":null}")).temperature)
+        assertEquals(0.8, parseModelProfile(
+            JSONObject("{\"id\":1,\"temperature\":0.8}")).temperature!!, 0.001)
+        assertEquals(2.0, parseModelProfile(
+            JSONObject("{\"id\":1,\"temperature\":9}")).temperature!!, 0.001)
+        // 安静时段/天气开关：默认关/开，值透传。
+        val d = parseSettings(JSONObject("{}"))
+        assertEquals(false, d.quietHoursEnabled)
+        assertEquals(23, d.quietHoursStart)
+        assertEquals(true, d.weatherEnabled)
+        val q = parseSettings(JSONObject(
+            "{\"quiet_hours_enabled\":true,\"quiet_hours_start\":22," +
+                "\"quiet_hours_end\":7,\"weather_enabled\":false}"))
+        assertEquals(true, q.quietHoursEnabled)
+        assertEquals(22, q.quietHoursStart)
+        assertEquals(7, q.quietHoursEnd)
+        assertEquals(false, q.weatherEnabled)
+    }
+
+    @Test
     fun theaterLevelParsing() {
         // 没装：设置/偏好剧场级状态为假，入口据此隐藏。
         val settings = parseSettings(JSONObject(

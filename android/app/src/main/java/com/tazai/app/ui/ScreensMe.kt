@@ -26,6 +26,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,26 +60,30 @@ import org.json.JSONObject
 fun SettingsHubScreen(
     characters: List<CharacterItem>,
     showMessage: (String) -> Unit,
-    onOpen: (SettingsPage) -> Unit,
+    onOpen: (SettingsPage, String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var settings by remember { mutableStateOf<AppSettings?>(null) }
-    var profiles by remember { mutableStateOf<List<ModelProfile>>(emptyList()) }
-    var plugins by remember { mutableStateOf<List<InstalledPluginInfo>>(emptyList()) }
-    var expanded by remember { mutableStateOf<String?>(null) }
+    // 0.1.14：展开状态 rememberSaveable，进二级页返回不丢失；
+    // 数据用进程内缓存打底，返回时先显示旧值再后台刷新，不闪不卡。
+    var settings by remember { mutableStateOf(meCacheSettings) }
+    var profiles by remember { mutableStateOf(meCacheProfiles) }
+    var plugins by remember { mutableStateOf(meCachePlugins) }
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
     fun toggle(key: String) { expanded = if (expanded == key) null else key }
 
     LaunchedEffect(Unit) {
-        runCatching { Api.settings() }.onSuccess { settings = it }
-        runCatching { Api.modelProfiles() }.onSuccess { profiles = it }
-        runCatching { Api.plugins() }.onSuccess { plugins = it }
+        runCatching { Api.settings() }.onSuccess { settings = it; meCacheSettings = it }
+        runCatching { Api.modelProfiles() }.onSuccess { profiles = it; meCacheProfiles = it }
+        runCatching { Api.plugins() }.onSuccess { plugins = it; meCachePlugins = it }
     }
     val primary = profiles.firstOrNull { it.isPrimary } ?: profiles.firstOrNull()
     val background = profiles.firstOrNull { it.isBackground }
 
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        state = listState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
@@ -124,7 +130,7 @@ fun SettingsHubScreen(
                     IdentityManager(characters = characters, showMessage = showMessage)
                     Spacer(Modifier.height(6.dp))
                     MeSubRow("编辑名字与城市", "TA 这样称呼你，天气按城市查", "去编辑") {
-                        onOpen(SettingsPage.ChatPrefs)
+                        onOpen(SettingsPage.ChatPrefs, "identity")
                     }
                 }
             }
@@ -149,36 +155,36 @@ fun SettingsHubScreen(
             if (expanded == "model") {
                 MeExpandPanel {
                     MeSubRow("聊天模型", "日常聊天与小剧场共用这一套",
-                        primary?.model ?: "未设置") { onOpen(SettingsPage.Model) }
+                        primary?.model ?: "未设置") { onOpen(SettingsPage.Model, "chat") }
                     MeSubRow("后台模型", "摘要、选项补生成、记忆提取走它",
-                        background?.model ?: "跟随聊天模型") { onOpen(SettingsPage.Model) }
+                        background?.model ?: "跟随聊天模型") { onOpen(SettingsPage.Model, "background") }
                     MeSubRow("深度思考", "默认关；开着每轮先想很久，入戏明显变慢",
                         when (primary?.thinkingMode) { "low" -> "低"; "high" -> "高"; else -> "关" }
-                    ) { onOpen(SettingsPage.Model) }
+                    ) { onOpen(SettingsPage.Model, "thinking") }
                     MeSubRow("密钥", "只保存在本机，不随备份导出",
                         if (primary?.apiKeySet == true) "已保存 ····" else "未填写",
-                    ) { onOpen(SettingsPage.Model) }
+                    ) { onOpen(SettingsPage.Model, "key") }
                 }
             }
             if (expanded == "plugins") {
                 MeExpandPanel {
                     MeSubRow("剧情扩展", "连载剧情、场景、世界书",
                         "${plugins.count { it.sceneCount > 0 || it.worldCount > 0 }} 个",
-                    ) { onOpen(SettingsPage.Plugins) }
+                    ) { onOpen(SettingsPage.Plugins, "story") }
                     MeSubRow("生活扩展", "生活事件、作息、节日仪式",
                         "${plugins.count { it.lifeEventCount + it.routineCount + it.festivalCount > 0 }} 个",
-                    ) { onOpen(SettingsPage.Plugins) }
+                    ) { onOpen(SettingsPage.Plugins, "life") }
                     MeSubRow("角色扩展", "新 TA 入住，整包人设与日常", "导入入住") {
-                        onOpen(SettingsPage.Plugins)
+                        onOpen(SettingsPage.Plugins, "character")
                     }
                     MeSubRow("功能扩展", "语音、语言包等，装后才出现设置", "见扩展包页") {
-                        onOpen(SettingsPage.Plugins)
+                        onOpen(SettingsPage.Plugins, "function")
                     }
                     Spacer(Modifier.height(8.dp))
                     Box(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                             .border(1.dp, Palette.Accent, RoundedCornerShape(12.dp))
-                            .clickable { onOpen(SettingsPage.Plugins) }
+                            .clickable { onOpen(SettingsPage.Plugins, "import") }
                             .padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) { Text("导入扩展包", color = Palette.Accent, fontWeight = FontWeight.SemiBold) }
@@ -193,18 +199,18 @@ fun SettingsHubScreen(
                 if (expanded == "chat") {
                     MeSubRow("你的名字", "TA 日常这样称呼你",
                         settings?.userName?.ifBlank { "未填" } ?: "未填") {
-                        onOpen(SettingsPage.ChatPrefs)
+                        onOpen(SettingsPage.ChatPrefs, "identity")
                     }
                     MeSubRow("天气查询", "按所在城市，TA 会自然带进对话",
                         settings?.userCity?.ifBlank { "未填城市" } ?: "未填城市") {
-                        onOpen(SettingsPage.ChatPrefs)
+                        onOpen(SettingsPage.ChatPrefs, "weather")
                     }
                     MeSwitchRow("小剧场选项", "每轮给出可点的剧情选项",
                         settings?.theaterChoicesEnabled ?: true) { on ->
                         scope.launch {
                             runCatching {
                                 Api.putSettings(JSONObject().put("theater_choices_enabled", on))
-                            }.onSuccess { settings = it }
+                            }.onSuccess { settings = it; meCacheSettings = it }
                                 .onFailure { showMessage(friendlyError(it, "保存失败。")) }
                         }
                     }
@@ -213,12 +219,12 @@ fun SettingsHubScreen(
                         scope.launch {
                             runCatching {
                                 Api.putSettings(JSONObject().put("streaming_enabled", on))
-                            }.onSuccess { settings = it }
+                            }.onSuccess { settings = it; meCacheSettings = it }
                                 .onFailure { showMessage(friendlyError(it, "保存失败。")) }
                         }
                     }
                     MeSubRow("主动频率", "TA 主动找你的节奏", "按角色单独设置") {
-                        onOpen(SettingsPage.ChatPrefs)
+                        onOpen(SettingsPage.ChatPrefs, "proactive")
                     }
                 }
                 HorizontalDivider(color = Palette.Line)
@@ -254,12 +260,12 @@ fun SettingsHubScreen(
                     "${characters.size} 位 TA", expanded == "data") { toggle("data") }
                 if (expanded == "data") {
                     MeSubRow("全量备份", "全部 TA、记忆与设置打包导出", "导出 / 导入") {
-                        onOpen(SettingsPage.Data)
+                        onOpen(SettingsPage.Data, "full")
                     }
                     MeSubRow("分角色导出/导入", "只搬一位 TA 的全部资料",
-                        "${characters.size} 位 TA") { onOpen(SettingsPage.Data) }
+                        "${characters.size} 位 TA") { onOpen(SettingsPage.Data, "character") }
                     MeSubRow("加密备份", "导出时可选设口令，导入时需输口令", "导出时选择") {
-                        onOpen(SettingsPage.Data)
+                        onOpen(SettingsPage.Data, "encryption")
                     }
                 }
             }
@@ -272,7 +278,7 @@ fun SettingsHubScreen(
                     expanded == "lock") { toggle("lock") }
                 if (expanded == "lock") {
                     MeSubRow("指纹与密码", "打开应用先确认是你",
-                        if (lockOn) "已设置" else "未设置") { onOpen(SettingsPage.AppLock) }
+                        if (lockOn) "已设置" else "未设置") { onOpen(SettingsPage.AppLock, "") }
                 }
             }
 
@@ -283,7 +289,7 @@ fun SettingsHubScreen(
                     expanded == "update") { toggle("update") }
                 if (expanded == "update") {
                     MeSubRow("v$version", "覆盖安装不丢数据", "检查更新") {
-                        onOpen(SettingsPage.Update)
+                        onOpen(SettingsPage.Update, "")
                     }
                     Text(
                         "有新版时这里会显示版本号与更新内容，点开即可下载安装包。",
@@ -295,10 +301,10 @@ fun SettingsHubScreen(
                     expanded == "logs") { toggle("logs") }
                 if (expanded == "logs") {
                     MeSubRow("最近记录", "回复失败会自动重试并记在这里", "今天") {
-                        onOpen(SettingsPage.Logs)
+                        onOpen(SettingsPage.Logs, "view")
                     }
                     MeSubRow("导出日志", "出问题时发一份即可定位", "导出") {
-                        onOpen(SettingsPage.Logs)
+                        onOpen(SettingsPage.Logs, "export")
                     }
                 }
             }
@@ -454,3 +460,8 @@ private fun MeAppearanceOption(
         }
     }
 }
+
+// 「我」页进程内缓存（0.1.14）：返回时先显示、后台刷新，避免整页重载卡顿。
+private var meCacheSettings: AppSettings? = null
+private var meCacheProfiles: List<ModelProfile> = emptyList()
+private var meCachePlugins: List<InstalledPluginInfo> = emptyList()

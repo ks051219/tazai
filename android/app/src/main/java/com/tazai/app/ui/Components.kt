@@ -495,3 +495,50 @@ fun AgeGenderRow(
 
 /** 头像文件落盘目录。 */
 fun avatarDir(filesDir: File): File = File(filesDir, "avatars").apply { mkdirs() }
+
+/**
+ * 二级页分区卡（0.1.14，照分区设计稿）：标题+说明+内容；
+ * 从「我」页子行直达时 highlighted=true，陶色边框+「落到这里」徽标。
+ */
+@Composable
+fun SettingsSectionCard(
+    title: String,
+    subtitle: String = "",
+    highlighted: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth()
+            .border(
+                if (highlighted) 1.5.dp else 0.dp,
+                if (highlighted) Palette.Accent else Color.Transparent,
+                RoundedCornerShape(18.dp),
+            ),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Palette.Card),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f))
+                if (highlighted) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(Palette.Accent)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("落到这里", color = Color.White,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            }
+            Spacer(Modifier.height(10.dp))
+            content()
+        }
+    }
+}

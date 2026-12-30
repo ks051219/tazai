@@ -19,6 +19,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,9 +66,11 @@ import java.util.Locale
 
 enum class SettingsPage { Hub, ChatPrefs, Plugins, Model, Data, AppLock, Update, Logs }
 
-/** 每位角色的主动频率。 */
+/** 聊天偏好（0.1.14 分区版，照设计稿）：小剧场选项 / 流式输出 /
+ *  TA 主动联系（含安静时段）/ 天气感知（含名字城市）。 */
 @Composable
 fun ChatPrefsScreen(
+    section: String = "",
     characters: List<CharacterItem>,
     onBack: () -> Unit,
     showMessage: (String) -> Unit,
@@ -81,34 +84,201 @@ fun ChatPrefsScreen(
     var checkingWeather by remember { mutableStateOf(false) }
     var theaterChoices by remember { mutableStateOf(true) }
     var streaming by remember { mutableStateOf(true) }
+    var weatherOn by remember { mutableStateOf(true) }
+    var quietOn by remember { mutableStateOf(false) }
+    var quietStart by remember { mutableStateOf(23) }
+    var quietEnd by remember { mutableStateOf(8) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // 分区落点：identity/weather 在第 4 区，其余按序。
+    val targetIndex = when (section) {
+        "theater" -> 1; "streaming" -> 2; "proactive" -> 3
+        "weather", "identity" -> 4 + characters.size + 1
+        else -> 0
+    }
+    LaunchedEffect(section) {
+        if (targetIndex > 0) listState.animateScrollToItem(targetIndex)
+    }
 
     LaunchedEffect(characters) {
         runCatching { Api.settings() }.onSuccess {
             userName = it.userName; userCity = it.userCity; weatherStatus = it.weatherStatus
             theaterChoices = it.theaterChoicesEnabled
             streaming = it.streamingEnabled
+            weatherOn = it.weatherEnabled
+            quietOn = it.quietHoursEnabled
+            quietStart = it.quietHoursStart; quietEnd = it.quietHoursEnd
         }
         characters.forEach { c ->
             runCatching { Api.prefs(c.id) }.onSuccess { prefsMap[c.id] = it }
         }
     }
 
+    fun saveQuiet(on: Boolean = quietOn, start: Int = quietStart, end: Int = quietEnd) {
+        scope.launch {
+            runCatching {
+                Api.putSettings(
+                    JSONObject().put("quiet_hours_enabled", on)
+                        .put("quiet_hours_start", start).put("quiet_hours_end", end)
+                )
+            }.onSuccess {
+                quietOn = it.quietHoursEnabled
+                quietStart = it.quietHoursStart; quietEnd = it.quietHoursEnd
+            }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+        }
+    }
+
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        state = listState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("聊天偏好", "主动找你，多久一次由你定", onBack)
+            ScreenHeader("聊天偏好", "小剧场、回复方式、主动联系与天气", onBack)
+        }
+        item {
+            SettingsSectionCard(
+                "小剧场选项", "显示选项：每轮正文下方给出可点的说法和做法",
+                highlighted = section == "theater",
+            ) {
+                SwitchRow(
+                    "显示选项",
+                    "开着时每轮演出下方给三个短选项；关掉只留输入框，自己写台词或动作",
+                    theaterChoices,
+                ) { on ->
+                    theaterChoices = on
+                    scope.launch {
+                        runCatching {
+                            Api.putSettings(JSONObject().put("theater_choices_enabled", on))
+                        }.onSuccess { theaterChoices = it.theaterChoicesEnabled }
+                            .onFailure {
+                                theaterChoices = !on
+                                showMessage(friendlyError(it, "保存失败。"))
+                            }
+                    }
+                }
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "流式输出", "逐字显示回复；关掉后等整段生成完再一次出现",
+                highlighted = section == "streaming",
+            ) {
+                SwitchRow(
+                    "逐字显示回复",
+                    "开着时回复逐字出现，不用等整段；小剧场选项随正文一起出",
+                    streaming,
+                ) { on ->
+                    streaming = on
+                    scope.launch {
+                        runCatching {
+                            Api.putSettings(JSONObject().put("streaming_enabled", on))
+                        }.onSuccess { streaming = it.streamingEnabled }
+                            .onFailure {
+                                streaming = !on
+                                showMessage(friendlyError(it, "保存失败。"))
+                            }
+                    }
+                }
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "TA 主动联系", "全局安静时段在这里；每个 TA 的主动频率在下方单独调",
+                highlighted = section == "proactive",
+            ) {
+                SwitchRow(
+                    "安静时段",
+                    "这段时间 TA 不主动发消息（你手动让 TA 找你不受限）",
+                    quietOn,
+                ) { on -> quietOn = on; saveQuiet(on = on) }
+                if (quietOn) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "从 ${quietStart}:00 到 ${quietEnd}:00",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("开始", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                    ChoiceChips(
+                        listOf("21:00", "22:00", "23:00", "0:00"),
+                        "${quietStart}:00",
+                    ) { label ->
+                        quietStart = label.substringBefore(":").toInt()
+                        saveQuiet(start = quietStart)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("结束", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                    ChoiceChips(
+                        listOf("6:00", "7:00", "8:00", "9:00"),
+                        "${quietEnd}:00",
+                    ) { label ->
+                        quietEnd = label.substringBefore(":").toInt()
+                        saveQuiet(end = quietEnd)
+                    }
+                }
+            }
+        }
+        if (characters.isEmpty()) {
+            item { EmptyState("还没有角色", "先让一位角色住进来，再回来定频率。") }
+        }
+        items(characters, key = { it.id }) { c ->
             PaperCard {
-                Text("你的名字", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(c.name, c.avatarPath, size = 44)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(c.name, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "主动频率：${proactiveLabel(prefsMap[c.id]?.proactiveFreq ?: "normal")}",
+                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                ChoiceChips(
+                    PROACTIVE_OPTIONS.map { it.second },
+                    proactiveLabel(prefsMap[c.id]?.proactiveFreq ?: "normal"),
+                ) { label ->
+                    val value = PROACTIVE_OPTIONS.first { it.second == label }.first
+                    scope.launch {
+                        runCatching {
+                            Api.putPrefs(c.id, JSONObject().put("proactive_freq", value))
+                        }.onSuccess { prefsMap[c.id] = it }
+                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                    }
+                }
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "天气感知", "让 TA 知道天气，自然带进聊天，不会播报天气",
+                highlighted = section == "weather" || section == "identity",
+            ) {
+                SwitchRow(
+                    "让 TA 知道天气",
+                    "关掉后 TA 不再感知天气，也不会查天气",
+                    weatherOn,
+                ) { on ->
+                    weatherOn = on
+                    scope.launch {
+                        runCatching {
+                            Api.putSettings(JSONObject().put("weather_enabled", on))
+                        }.onSuccess { weatherOn = it.weatherEnabled }
+                            .onFailure {
+                                weatherOn = !on
+                                showMessage(friendlyError(it, "保存失败。"))
+                            }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("你的名字", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "酒馆卡里的 {{user}} 会换成这个名字，TA也会这样称呼你。不填的话就用「你」。",
-                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    "酒馆卡里的 {{user}} 会换成这个名字，TA 也会这样称呼你。不填的话就用「你」。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 LabeledField("名字", userName, { userName = it }, "比如：阿哲")
                 LabeledField("你所在的城市（可选）", userCity, { userCity = it },
-                    "比如：泉州。填了TA会知道你那边的天气")
+                    "比如：泉州。填了 TA 会知道你那边的天气")
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = {
@@ -131,11 +301,11 @@ fun ChatPrefsScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
                 ) { Text("保存") }
                 Spacer(Modifier.height(14.dp))
-                Text("天气查询", style = MaterialTheme.typography.titleMedium)
+                Text("天气查询", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(6.dp))
                 if (weatherStatus.isEmpty()) {
                     Text(
-                        "还没查过天气。填好你和TA的城市，点下面查一下，查到什么这里会显示。",
+                        "还没查过天气。填好你和 TA 的城市，点下面查一下，查到什么这里会显示。",
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                 } else {
@@ -153,7 +323,6 @@ fun ChatPrefsScreen(
                     onClick = {
                         checkingWeather = true
                         scope.launch {
-                            // 先保存城市再查，确保查的是刚填的。
                             runCatching {
                                 Api.putSettings(
                                     JSONObject().put("user_name", userName.trim())
@@ -165,81 +334,11 @@ fun ChatPrefsScreen(
                             checkingWeather = false
                         }
                     },
-                    enabled = !checkingWeather,
+                    enabled = !checkingWeather && weatherOn,
                 ) { Text(if (checkingWeather) "正在查…" else "查一下天气") }
             }
-            SectionTitle("小剧场")
-            PaperCard {
-                SwitchRow(
-                    "剧场选项",
-                    "开着时每轮演出下方给三个短选项；关掉只留输入框，自己写台词或动作",
-                    theaterChoices,
-                ) { on ->
-                    theaterChoices = on
-                    scope.launch {
-                        runCatching {
-                            Api.putSettings(JSONObject().put("theater_choices_enabled", on))
-                        }.onSuccess { theaterChoices = it.theaterChoicesEnabled }
-                            .onFailure {
-                                theaterChoices = !on
-                                showMessage(friendlyError(it, "保存失败。"))
-                            }
-                    }
-                }
-            }
-            SectionTitle("回复方式")
-            PaperCard {
-                SwitchRow(
-                    "流式输出",
-                    "开着时回复逐字出现，不用等整段；关掉等整段生成完再显示",
-                    streaming,
-                ) { on ->
-                    streaming = on
-                    scope.launch {
-                        runCatching {
-                            Api.putSettings(JSONObject().put("streaming_enabled", on))
-                        }.onSuccess { streaming = it.streamingEnabled }
-                            .onFailure {
-                                streaming = !on
-                                showMessage(friendlyError(it, "保存失败。"))
-                            }
-                    }
-                }
-            }
-            SectionTitle("主动频率")
+            Spacer(Modifier.height(32.dp))
         }
-        if (characters.isEmpty()) {
-            item { EmptyState("还没有角色", "先让一位角色住进来，再回来定频率。") }
-        }
-        items(characters, key = { it.id }) { c ->
-            PaperCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(c.name, c.avatarPath, size = 44)
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(c.name, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "现在是：${proactiveLabel(prefsMap[c.id]?.proactiveFreq ?: "normal")}",
-                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                ChoiceChips(
-                    PROACTIVE_OPTIONS.map { it.second },
-                    proactiveLabel(prefsMap[c.id]?.proactiveFreq ?: "normal"),
-                ) { label ->
-                    val value = PROACTIVE_OPTIONS.first { it.second == label }.first
-                    scope.launch {
-                        runCatching {
-                            Api.putPrefs(c.id, JSONObject().put("proactive_freq", value))
-                        }.onSuccess { prefsMap[c.id] = it }
-                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
-                    }
-                }
-            }
-        }
-        item { Spacer(Modifier.height(32.dp)) }
     }
 }
 
@@ -275,6 +374,7 @@ private fun ModelRolePill(text: String, primary: Boolean) {
  */
 @Composable
 fun ModelSettingsScreen(
+    section: String = "",
     onBack: () -> Unit,
     showMessage: (String) -> Unit,
 ) {
@@ -440,12 +540,23 @@ fun ModelSettingsScreen(
         }
     }
 
+    val modelListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(section) {
+        val idx = when (section) {
+            "chat" -> 1; "background" -> 2; "thinking" -> 3; "key" -> 4
+            else -> 0
+        }
+        if (idx > 0) modelListState.animateScrollToItem(idx)
+    }
+    val primaryProfile = profiles?.firstOrNull { it.isPrimary } ?: profiles?.firstOrNull()
+    val backgroundProfile = profiles?.firstOrNull { it.isBackground }
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        state = modelListState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("模型与密钥", "聊天与后台可分开，密钥只存本机", onBack)
+            ScreenHeader("模型", "聊天、后台、思考与密钥分区", onBack)
             Text(
                 "日常聊天先用主用那套，连不上会自动切到备用。" +
                     "记忆、日记、三维变化、长篇摘要和主动消息素材这些后台活，" +
@@ -460,6 +571,201 @@ fun ModelSettingsScreen(
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
             ) { Text("＋ 新增配置") }
+        }
+
+        item {
+            SettingsSectionCard(
+                "聊天模型", "日常聊天和小剧场正文用这个模型回复",
+                highlighted = section == "chat",
+            ) {
+                if (primaryProfile == null) {
+                    Text("还没设置聊天模型，点下方「新增配置」填一套。",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                } else {
+                    Text(
+                        "${primaryProfile.name.ifBlank { "未命名配置" }} · ${primaryProfile.model}",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    var tempOn by remember(primaryProfile.id, primaryProfile.temperature) {
+                        mutableStateOf(primaryProfile.temperature != null)
+                    }
+                    var temp by remember(primaryProfile.id, primaryProfile.temperature) {
+                        mutableStateOf((primaryProfile.temperature ?: 0.8).toFloat())
+                    }
+                    SwitchRow(
+                        "回复温度",
+                        if (tempOn) "越高越发散，越低越稳：${"%.1f".format(temp)}"
+                        else "用服务商默认；打开可自己调，越高越发散、越低越稳",
+                        tempOn,
+                    ) { on ->
+                        tempOn = on
+                        scope.launch {
+                            runCatching {
+                                Api.updateModelProfile(
+                                    primaryProfile.id,
+                                    JSONObject().put(
+                                        "temperature",
+                                        if (on) temp.toDouble() else JSONObject.NULL,
+                                    ),
+                                )
+                            }.onSuccess { refreshProfiles() }
+                                .onFailure {
+                                    showMessage(modelChineseError(it, "温度没保存上。"))
+                                }
+                        }
+                    }
+                    if (tempOn) {
+                        Slider(
+                            value = temp,
+                            onValueChange = { temp = it },
+                            onValueChangeFinished = {
+                                scope.launch {
+                                    runCatching {
+                                        Api.updateModelProfile(
+                                            primaryProfile.id,
+                                            JSONObject().put("temperature", temp.toDouble()),
+                                        )
+                                    }.onSuccess { refreshProfiles() }
+                                        .onFailure {
+                                            showMessage(modelChineseError(it, "温度没保存上。"))
+                                        }
+                                }
+                            },
+                            valueRange = 0f..2f,
+                            steps = 19,
+                        )
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("稳 0.0", style = MaterialTheme.typography.bodySmall,
+                                color = Palette.Muted, modifier = Modifier.weight(1f))
+                            Text("发散 2.0", style = MaterialTheme.typography.bodySmall,
+                                color = Palette.Muted)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { editing = primaryProfile },
+                        enabled = busyAction == null,
+                    ) { Text("编辑聊天模型") }
+                }
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "后台模型", "记忆整理、选项生成、摘要等后台任务用它，可以比聊天模型便宜",
+                highlighted = section == "background",
+            ) {
+                SwitchRow(
+                    "跟随聊天模型",
+                    if (backgroundProfile == null) "打开中：后台任务也用聊天模型"
+                    else "关掉后在下方配置里选一套设为后台模型",
+                    backgroundProfile == null,
+                ) { follow ->
+                    if (follow && backgroundProfile != null) {
+                        setBackground(backgroundProfile)
+                    } else if (!follow) {
+                        showMessage("在下方配置列表里，点一套的「设为后台模型」。")
+                    }
+                }
+                if (backgroundProfile != null) {
+                    Text(
+                        "当前后台：${backgroundProfile.name.ifBlank { "未命名配置" }} · ${backgroundProfile.model}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "深度思考", "仅对支持思考的模型生效；打开后回复会慢一些",
+                highlighted = section == "thinking",
+            ) {
+                if (primaryProfile == null) {
+                    Text("先设置聊天模型，再调深度思考。",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                } else {
+                    Text(
+                        "当前：${when (primaryProfile.thinkingMode) {
+                            "low" -> "低"; "high" -> "高"; else -> "关"
+                        }}（默认关，入戏更快；仅 DeepSeek 接口生效）",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("off" to "关", "low" to "低", "high" to "高")
+                            .forEach { (mode, label) ->
+                                if (primaryProfile.thinkingMode == mode) {
+                                    Button(
+                                        onClick = {},
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Palette.Accent),
+                                    ) { Text(label) }
+                                } else {
+                                    OutlinedButton(onClick = {
+                                        scope.launch {
+                                            runCatching {
+                                                Api.updateModelProfile(
+                                                    primaryProfile.id,
+                                                    JSONObject().put("thinking_mode", mode),
+                                                )
+                                            }.onSuccess { refreshProfiles() }
+                                                .onFailure {
+                                                    showMessage(
+                                                        modelChineseError(it, "没保存上。"))
+                                                }
+                                        }
+                                    }) { Text(label) }
+                                }
+                            }
+                    }
+                }
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "密钥", "密钥只保存在这台手机上，不随备份导出",
+                highlighted = section == "key",
+            ) {
+                if (primaryProfile == null) {
+                    Text("还没填密钥，新增配置时一起填。",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                } else {
+                    Text(
+                        if (primaryProfile.apiKeySet) {
+                            "API Key：已保存 ${primaryProfile.apiKeyMasked}"
+                        } else "API Key：还没填",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (primaryProfile.baseUrl.isNotBlank()) {
+                        Text("服务地址：${primaryProfile.baseUrl}",
+                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                    }
+                    testResults[primaryProfile.id]?.let { result ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(result, style = MaterialTheme.typography.bodyMedium,
+                            color = if (testOk[primaryProfile.id] == true) {
+                                Palette.Accent
+                            } else Palette.Danger)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { testConnection(primaryProfile) },
+                            enabled = busyAction == null,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (busyAction == "test-${primaryProfile.id}") {
+                                "测试中…"
+                            } else "测试连接")
+                        }
+                        OutlinedButton(
+                            onClick = { editing = primaryProfile },
+                            enabled = busyAction == null,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("编辑密钥") }
+                    }
+                }
+            }
         }
         if (loadError != null) {
             item {
@@ -638,6 +944,8 @@ private fun ModelProfileForm(
     }
     var apiKey by remember { mutableStateOf("") }
     var thinkingMode by remember { mutableStateOf(initial?.thinkingMode ?: "off") }
+    var tempOn by remember { mutableStateOf(initial?.temperature != null) }
+    var temp by remember { mutableStateOf((initial?.temperature ?: 0.8).toFloat()) }
     var saving by remember { mutableStateOf(false) }
     var fetching by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
@@ -669,6 +977,7 @@ private fun ModelProfileForm(
             .put("base_url", baseUrl.trim())
             .put("model", model.trim())
             .put("thinking_mode", thinkingMode)
+            .put("temperature", if (tempOn) temp.toDouble() else JSONObject.NULL)
         // 编辑时带上当前主用/备用标记，免得全量替换把角色清掉；
         // 新增不传，交给后端定（第一套通常自动成主用）。
         if (initial != null) {
@@ -769,6 +1078,19 @@ private fun ModelProfileForm(
                             OutlinedButton(onClick = { thinkingMode = mode }) { Text(label) }
                         }
                     }
+                }
+                Spacer(Modifier.height(10.dp))
+                SwitchRow(
+                    "回复温度",
+                    if (tempOn) "越高越发散，越低越稳：${"%.1f".format(temp)}"
+                    else "用服务商默认；打开可自己调",
+                    tempOn,
+                ) { tempOn = it }
+                if (tempOn) {
+                    Slider(
+                        value = temp, onValueChange = { temp = it },
+                        valueRange = 0f..2f, steps = 19,
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -1169,6 +1491,7 @@ private fun validateFullBackup(parsed: JSONObject): Int {
  */
 @Composable
 fun DataScreen(
+    section: String = "",
     characters: List<CharacterItem>,
     onBack: () -> Unit,
     showMessage: (String) -> Unit,
@@ -1209,6 +1532,12 @@ fun DataScreen(
                 writeUriTextSafely(context, uri, text)
                 backupSkippedCount(backup) to backupMarkedIncomplete(backup)
             }.onSuccess { (skipped, incomplete) ->
+                val nowText = java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm", java.util.Locale.CHINA
+                ).format(java.util.Date())
+                context.getSharedPreferences(
+                    "tazai_ui", android.content.Context.MODE_PRIVATE
+                ).edit().putString("last_backup_at", nowText).apply()
                 showMessage(
                     (if (password != null) {
                         "备份已加密导出，导入时要输口令，忘了就打不开了。"
@@ -1336,60 +1665,102 @@ fun DataScreen(
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+    val dataListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(section) {
+        val idx = when (section) {
+            "full" -> 1; "character" -> 2; "encryption" -> 3; "usage" -> 4
+            else -> 0
+        }
+        if (idx > 0) dataListState.animateScrollToItem(idx)
+    }
+    var lastBackupAt by remember {
+        mutableStateOf(
+            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+                .getString("last_backup_at", "") ?: ""
+        )
+    }
+    LazyColumn(
+        state = dataListState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
-            ScreenHeader("数据与备份", "", onBack)
-            PaperCard {
-                Text("全部在本机", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
+            ScreenHeader("数据与备份", "全部在本机，不经过任何服务器（模型接口除外）", onBack)
+            Text(
+                "角色、聊天、记忆、世界书都存在这台手机的本地数据库里。覆盖安装新版本不会丢数据；" +
+                    "系统自动备份已关闭，整库和密钥都不会随系统备份带走，换手机或重装前先手动导出备份。",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+            )
+        }
+        item {
+            SettingsSectionCard(
+                "全量备份", "把所有 TA、对话、记忆和设置打包成一个文件，自己保管",
+                highlighted = section == "full",
+            ) {
                 Text(
-                    "角色、聊天、记忆、世界书都存在这台手机的本地数据库里，不经过任何服务器（模型接口除外）。覆盖安装新版本不会丢数据。" +
-                        "系统自动备份已关闭，整库和密钥都不会随系统备份带走；换手机或重装前，请先在下面手动导出备份。",
+                    "上次备份：${lastBackupAt.ifBlank { "尚未备份" }}",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
-            }
-            Spacer(Modifier.height(14.dp))
-            PaperCard {
-                Text("导出备份", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "把全部角色、聊天、记忆和世界书存成一个 JSON 文件，换手机或重装时可以带回来。导出时可以选不加密或设口令加密；" +
-                        "模型密钥不进备份文件（加密也不带），恢复后要重新填。",
-                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    "模型密钥不进备份文件（加密也不带），恢复后要重新填。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = {
                         if (exporting || importing) return@Button
-                        // 先选不加密/设口令（D批），选完再打开保存选择器。
                         showExportEncryption = true
                     },
                     enabled = !exporting && !importing,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text(if (exporting) "正在导出…" else "导出备份文件") }
-            }
-            Spacer(Modifier.height(14.dp))
-            PaperCard {
-                Text("导入备份", style = MaterialTheme.typography.titleMedium)
+                ) { Text(if (exporting) "正在导出…" else "立即备份") }
                 Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { if (!exporting && !importing) importLauncher() },
+                    enabled = !exporting && !importing,
+                ) { Text(if (importing) "正在导入…" else "从备份恢复") }
                 Text(
-                    "选一个之前导出的备份文件。合并导入会把备份里的角色加进来，不动现有的；覆盖恢复会用备份替换现在的一切。",
+                    "合并导入把备份里的角色加进来，不动现有的；覆盖恢复用备份替换现在的一切。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "分角色导出", "只导出一个 TA 的资料与记忆，不影响其他 TA",
+                highlighted = section == "character",
+            ) {
+                CharacterTransferCard(characters, showMessage, onImported)
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "备份加密", "给备份文件加密，恢复时需要输入备份密码，忘了无法找回",
+                highlighted = section == "encryption",
+            ) {
+                Text(
+                    "导出时可选不加密或设口令加密；加密备份导入时先输口令，错口令不会动现有数据。",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
-                Spacer(Modifier.height(14.dp))
-                OutlinedButton(
+                Spacer(Modifier.height(12.dp))
+                Button(
                     onClick = {
-                        if (!exporting && !importing) {
-                            importLauncher()
-                        }
+                        if (exporting || importing) return@Button
+                        showExportEncryption = true
                     },
                     enabled = !exporting && !importing,
-                ) { Text(if (importing) "正在导入…" else "选择备份文件") }
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                ) { Text("导出并选择加密") }
             }
-            Spacer(Modifier.height(14.dp))
-            DataUsageCard(characters, showMessage)
-            Spacer(Modifier.height(14.dp))
-            CharacterTransferCard(characters, showMessage, onImported)
+        }
+        item {
+            SettingsSectionCard(
+                "占用总览", "清理只清聊天，记忆、日记和关系不受影响",
+                highlighted = section == "usage",
+            ) {
+                DataUsageCard(characters, showMessage)
+            }
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -1510,6 +1881,7 @@ fun DataScreen(
  */
 @Composable
 fun LogsScreen(
+    section: String = "",
     onBack: () -> Unit,
     showMessage: (String) -> Unit,
 ) {
@@ -1565,66 +1937,74 @@ fun LogsScreen(
         onCancelled = { exporting = false },
     )
 
+    var logFilter by remember { mutableStateOf("全部") }
+    val shownLog = remember(logText, logFilter) {
+        val text = logText.orEmpty()
+        when (logFilter) {
+            "错误" -> text.lines().filter {
+                it.contains("ERROR") || it.contains("WARN") || it.contains("失败")
+            }.joinToString("\n")
+            "模型请求" -> text.lines().filter {
+                it.contains("model") || it.contains("模型")
+            }.joinToString("\n")
+            else -> text
+        }
+    }
+    val logListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(section) {
+        if (section == "export") logListState.animateScrollToItem(2)
+    }
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        state = logListState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("运行日志", "出问题时看看，或导出发出来排查", onBack)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { scope.launch { refreshLogs() } },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (refreshing) "刷新中…" else "刷新") }
-                Button(
-                    onClick = {
-                        if (busy) return@Button
-                        exporting = true
-                        exportLauncher("tazai-log.txt")
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text(if (exporting) "导出中…" else "导出日志") }
-                OutlinedButton(
-                    onClick = { confirmClear = true },
-                    enabled = !busy && !logText.isNullOrBlank(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        if (clearing) "清空中…" else "清空",
-                        color = Palette.Danger,
-                    )
-                }
-            }
+            ScreenHeader("运行日志", "出问题时先看这里；反馈问题时把日志导出发过来", onBack)
         }
-        when {
-            logText == null && loadError == null -> item {
-                LoadingRow("正在读取日志…")
-            }
-            logText == null -> item {
-                PaperCard {
-                    Text(
-                        loadError ?: "日志读取失败，再试一次。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Palette.Danger,
-                    )
-                    Spacer(Modifier.height(10.dp))
+        item {
+            SettingsSectionCard(
+                "查看日志", "只记关键事件，不记对话内容和密钥",
+                highlighted = section == "view",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("全部", "错误", "模型请求").forEach { f ->
+                        if (logFilter == f) {
+                            Button(
+                                onClick = { logFilter = f },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Palette.Accent),
+                            ) { Text(f) }
+                        } else {
+                            OutlinedButton(onClick = { logFilter = f }) { Text(f) }
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
                     OutlinedButton(
                         onClick = { scope.launch { refreshLogs() } },
                         enabled = !busy,
-                    ) { Text("重试") }
+                    ) { Text(if (refreshing) "刷新中…" else "刷新") }
                 }
-            }
-            logText.isNullOrBlank() -> item {
-                EmptyState("暂无日志", "应用运行后，关键事件会记在这里。")
-            }
-            else -> item {
-                PaperCard {
-                    SelectionContainer {
+                Spacer(Modifier.height(10.dp))
+                when {
+                    logText == null && loadError == null -> LoadingRow("正在读取日志…")
+                    logText == null -> {
+                        Text(loadError ?: "日志读取失败，再试一次。",
+                            style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { scope.launch { refreshLogs() } },
+                            enabled = !busy,
+                        ) { Text("重试") }
+                    }
+                    shownLog.isBlank() -> Text(
+                        if (logText.isNullOrBlank()) "暂无日志，应用运行后关键事件会记在这里。"
+                        else "这一类暂时没有记录。",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
+                    else -> SelectionContainer {
                         Text(
-                            logText.orEmpty(),
+                            shownLog,
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             color = Palette.Ink,
@@ -1633,7 +2013,36 @@ fun LogsScreen(
                 }
             }
         }
-        item { Spacer(Modifier.height(32.dp)) }
+        item {
+            SettingsSectionCard(
+                "导出与清理", "导出的日志不含对话内容和密钥",
+                highlighted = section == "export",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (busy) return@Button
+                            exporting = true
+                            exportLauncher("tazai-log.txt")
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                    ) { Text(if (exporting) "导出中…" else "导出日志") }
+                    OutlinedButton(
+                        onClick = { confirmClear = true },
+                        enabled = !busy && !logText.isNullOrBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            if (clearing) "清空中…" else "清空日志",
+                            color = Palette.Danger,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(32.dp))
+        }
     }
 
     if (confirmClear) {
@@ -1676,17 +2085,30 @@ fun UpdateScreen(
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var resultText by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+    var autoCheck by remember {
+        mutableStateOf(
+            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+                .getBoolean("auto_update_check", true)
+        )
+    }
+    var lastCheckAt by remember {
+        mutableStateOf(
+            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+                .getString("last_update_check_at", "") ?: ""
+        )
+    }
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
             ScreenHeader("检查更新", "", onBack)
-            PaperCard {
+            SettingsSectionCard(
+                "版本",
+                "当前版本 ${AppUpdate.currentVersionName(context)} · 上次检查 ${lastCheckAt.ifBlank { "尚未检查" }}",
+            ) {
                 Text(
-                    "《TA在》${AppUpdate.currentVersionName(context)}",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "新版本发布后，打开应用会自动提醒；也可以在这里手动检查。升级是覆盖安装，角色、聊天和记忆都不会丢。",
+                    "升级是覆盖安装，角色、聊天和记忆都不会丢。",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 resultText?.let {
@@ -1701,6 +2123,13 @@ fun UpdateScreen(
                         scope.launch {
                             runCatching { AppUpdate.checkForUpdate(context, forceRefresh = true) }
                                 .onSuccess { info ->
+                                    lastCheckAt = java.text.SimpleDateFormat(
+                                        "yyyy-MM-dd HH:mm", java.util.Locale.CHINA
+                                    ).format(java.util.Date())
+                                    context.getSharedPreferences(
+                                        "tazai_ui", android.content.Context.MODE_PRIVATE
+                                    ).edit().putString("last_update_check_at", lastCheckAt)
+                                        .apply()
                                     if (info != null) {
                                         update = info
                                     } else {
@@ -1716,6 +2145,22 @@ fun UpdateScreen(
                     enabled = !checking,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
                 ) { Text(if (checking) "正在检查…" else "检查更新") }
+            }
+        }
+        item {
+            SettingsSectionCard(
+                "更新方式", "有新版本时提醒，不自动下载",
+            ) {
+                SwitchRow(
+                    "自动检查更新",
+                    "打开应用时查一轮，有新版才弹窗；关掉后只能手动检查",
+                    autoCheck,
+                ) { on ->
+                    autoCheck = on
+                    context.getSharedPreferences(
+                        "tazai_ui", android.content.Context.MODE_PRIVATE
+                    ).edit().putBoolean("auto_update_check", on).apply()
+                }
             }
             Spacer(Modifier.height(32.dp))
         }

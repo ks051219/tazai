@@ -13,6 +13,7 @@ object AppLock {
     private const val KEY_SALT = "pin_salt"
     private const val KEY_HASH = "pin_hash"
     private const val KEY_BIOMETRIC = "biometric_enabled"
+    private const val KEY_AUTO_LOCK_MINUTES = "auto_lock_minutes"
 
     /** PIN 规则：4–6 位纯数字。 */
     fun isValidPin(pin: String): Boolean =
@@ -50,6 +51,15 @@ object AppLock {
 
     fun isBiometricEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_BIOMETRIC, false)
+
+    /** 自动锁定（0.1.14）：离开应用多久后回来要重新解锁，0=立即，默认 5 分钟。 */
+    fun autoLockMinutes(context: Context): Int =
+        prefs(context).getInt(KEY_AUTO_LOCK_MINUTES, 5).coerceIn(0, 60)
+
+    fun setAutoLockMinutes(context: Context, minutes: Int) {
+        prefs(context).edit()
+            .putInt(KEY_AUTO_LOCK_MINUTES, minutes.coerceIn(0, 60)).apply()
+    }
 
     fun setBiometricEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_BIOMETRIC, enabled).apply()

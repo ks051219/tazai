@@ -709,6 +709,7 @@ CREATE TABLE IF NOT EXISTS model_profiles (
     is_fallback INTEGER NOT NULL DEFAULT 0,
     is_background INTEGER NOT NULL DEFAULT 0,
     thinking_mode TEXT NOT NULL DEFAULT 'off',
+    temperature REAL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -1100,6 +1101,13 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "model_profiles",
         "thinking_mode",
         "ALTER TABLE model_profiles ADD COLUMN thinking_mode TEXT NOT NULL DEFAULT 'off'",
+    )?;
+    // 0.1.14：回复温度只加法补列，NULL=不发送、用服务商默认。
+    ensure_column(
+        &conn,
+        "model_profiles",
+        "temperature",
+        "ALTER TABLE model_profiles ADD COLUMN temperature REAL",
     )?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS character_extensions (character_id INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE, package_id TEXT NOT NULL DEFAULT '', source_sha256 TEXT NOT NULL DEFAULT '', manifest_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\

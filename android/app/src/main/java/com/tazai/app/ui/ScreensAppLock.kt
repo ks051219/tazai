@@ -2,7 +2,9 @@ package com.tazai.app.ui
 
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -174,6 +176,7 @@ fun AppLockSettingsScreen(
     val context = LocalContext.current
     var hasPin by remember { mutableStateOf(AppLock.hasPin(context)) }
     var biometricOn by remember { mutableStateOf(AppLock.isBiometricEnabled(context)) }
+    var autoLockMinutes by remember { mutableStateOf(AppLock.autoLockMinutes(context)) }
     val fingerprint = remember { fingerprintState(context) }
 
     var oldPin by remember { mutableStateOf("") }
@@ -253,6 +256,29 @@ fun AppLockSettingsScreen(
                     AppLock.setBiometricEnabled(context, enabled)
                     biometricOn = enabled
                     showMessage(if (enabled) "指纹解锁打开了。" else "指纹解锁关掉了，只用密码。")
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            SettingsSectionCard(
+                "自动锁定", "离开应用后多久锁定，回来要重新解锁",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "立即", 1 to "1 分钟", 5 to "5 分钟").forEach { (mins, label) ->
+                        if (autoLockMinutes == mins) {
+                            Button(
+                                onClick = {},
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Palette.Accent),
+                            ) { Text(label) }
+                        } else {
+                            OutlinedButton(onClick = {
+                                autoLockMinutes = mins
+                                AppLock.setAutoLockMinutes(context, mins)
+                                showMessage("自动锁定设为$label。")
+                            }) { Text(label) }
+                        }
+                    }
                 }
             }
 
