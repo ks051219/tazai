@@ -44,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
@@ -66,7 +68,6 @@ private const val PAGE_SIZE = 60
 /** 聊天行：时间分隔或一条消息（倒序布局渲染，key 稳定防整表重组）。 */
 private data class ChatRow(val key: String, val timeLabel: String?, val msg: ChatMessage?)
 
-private val EMOJIS = listOf("😊", "🥺", "😳", "❤️", "🌙", "☕", "🍰", "🐱")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -177,7 +178,7 @@ fun ChatScreen(
             failedText = null
             failedBubbleId = null
         }
-        emojiOpen = false
+        // 0.1.13：发送后 emoji 面板不收起，可连发。
         // 0.1.1：点发送立即清空输入框、消息立即上屏；失败再回填。
         if (!retry) input = ""
         val bubbleId = -System.nanoTime()
@@ -394,6 +395,14 @@ fun ChatScreen(
             onInputChange = { input = it },
             onToggleEmoji = { emojiOpen = !emojiOpen },
             onAppendEmoji = { input += it },
+            onBackspace = {
+                // 按码点退格，组合 emoji 不劈一半（简化：删末尾码点）。
+                if (input.isNotEmpty()) {
+                    val end = input.offsetByCodePoints(input.length, -1)
+                    input = input.substring(0, end)
+                }
+            },
+            onInputFocused = { emojiOpen = false },
             failedText = failedText,
             sending = sending,
             onRetry = { send(retry = true) },
@@ -645,6 +654,8 @@ private fun ChatBottomBar(
     onInputChange: (String) -> Unit,
     onToggleEmoji: () -> Unit,
     onAppendEmoji: (String) -> Unit,
+    onBackspace: () -> Unit,
+    onInputFocused: () -> Unit,
     failedText: String?,
     sending: Boolean,
     onRetry: () -> Unit,
@@ -653,17 +664,7 @@ private fun ChatBottomBar(
     onSend: () -> Unit,
 ) {
     if (emojiOpen) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            EMOJIS.forEach { e ->
-                Text(
-                    e, style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.clickable { onAppendEmoji(e) },
-                )
-            }
-        }
+        EmojiPanel(onPick = onAppendEmoji, onBackspace = onBackspace)
     }
 
     if (failedText != null && !sending) {
@@ -709,15 +710,22 @@ private fun ChatBottomBar(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val keyboard = LocalSoftwareKeyboardController.current
         Text(
             "☺", style = MaterialTheme.typography.titleLarge, color = Palette.Muted,
-            modifier = Modifier.clickable { onToggleEmoji() }.padding(6.dp),
+            modifier = Modifier.clickable {
+                if (!emojiOpen) keyboard?.hide()
+                onToggleEmoji()
+            }.padding(6.dp),
         )
         Spacer(Modifier.width(6.dp))
         OutlinedTextField(
             value = input,
             onValueChange = { onInputChange(it) },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).onFocusChanged {
+                // 微信式：点输入框切回输入法，收起 emoji 面板。
+                if (it.isFocused) onInputFocused()
+            },
             placeholder = { Text("和${character.name}说点什么…", color = Palette.Muted) },
             shape = RoundedCornerShape(22.dp),
             maxLines = 4,
