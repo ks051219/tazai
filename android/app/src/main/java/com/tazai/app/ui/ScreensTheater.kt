@@ -148,6 +148,7 @@ fun TheaterScreen(
     var statusExpanded by remember(character.id) { mutableStateOf(false) }
     var input by remember(character.id) { mutableStateOf("") }
     var sending by remember(character.id) { mutableStateOf(false) }
+    var streamingText by remember(character.id) { mutableStateOf("") }
     var ending by remember(character.id) { mutableStateOf(false) }
     var afterglow by remember(character.id) { mutableStateOf<String?>(null) }
     // 上一句没接上时的原文和台词行 id：输入/选项保留，可一键重试且不重复台词。
@@ -219,7 +220,7 @@ fun TheaterScreen(
             }
         loadingScenes = false
     }
-    LaunchedEffect(lines.size, sending, session?.sessionId) {
+    LaunchedEffect(lines.size, sending, session?.sessionId, streamingText.length) {
         if (session == null) return@LaunchedEffect
         // 演出列表的真实 item 数：顶部留白 + 台词行 + （入戏提示）+ 底部留白。
         val itemCount = 2 + lines.size + if (sending) 1 else 0
@@ -455,12 +456,13 @@ fun TheaterScreen(
             }
         }
         sending = true
+        streamingText = ""
         scope.launch {
             runCatching {
                 Api.theaterChat(
                     character.id, s.sessionId, trimmed,
                     clientMsgId = clientMsgId, choicesEnabled = choicesOn,
-                )
+                ) { streamingText = it }
             }
                 .onSuccess { reply ->
                     if (reply.reply.isBlank() && reply.choices.isEmpty()) {
@@ -485,6 +487,9 @@ fun TheaterScreen(
                         if (reply.status.isNotEmpty()) statusFields = reply.status
                         // 成功才清空输入，且只清刚发出去的那句。
                         if (fromInput && input.trim() == trimmed) input = ""
+                        if (reply.streamTruncated) {
+                            showMessage("这一段中途断了，已保留出到的部分；可以接着演，或重发上一句。")
+                        }
                     }
                 }
                 .onFailure { e ->
@@ -500,6 +505,7 @@ fun TheaterScreen(
                     }
                 }
             sending = false
+            streamingText = ""
         }
     }
 
@@ -755,6 +761,7 @@ private fun TheaterStage(
             lines = lines,
             sending = sending,
             ending = ending,
+            streamingText = streamingText,
             listState = listState,
             modifier = Modifier.weight(1f),
         )
@@ -1016,6 +1023,7 @@ private fun TheaterStageLines(
     lines: List<TheaterLine>,
     sending: Boolean,
     ending: Boolean,
+    streamingText: String = "",
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
@@ -1059,8 +1067,12 @@ private fun TheaterStageLines(
         if (sending || ending) {
             item(key = "stage-sending") {
                 Text(
-                    if (ending) "正在落幕…" else "${character.pronoun}在入戏…",
-                    color = palette.text.copy(alpha = 0.6f),
+                    when {
+                        ending -> "正在落幕…"
+                        streamingText.isNotBlank() -> streamingText
+                        else -> "${character.pronoun}在入戏…"
+                    },
+                    color = palette.text.copy(alpha = if (streamingText.isBlank()) 0.6f else 1f),
                     fontFamily = FontFamily.Serif,
                     fontSize = 15.sp,
                 )
