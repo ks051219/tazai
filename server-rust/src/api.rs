@@ -4001,12 +4001,19 @@ fn upstream_error_detail(payload: Option<&Value>, api_key: &str) -> String {
     truncate_chars(&raw, 120)
 }
 
+/// 上游调用失败（0.2.2）：kind 分原因、tech 只进运行日志，
+/// 给用户看的人话由 model_test_failure_message(kind) 给，
+/// 不报错误码、不透传英文原文。
+struct UpstreamFailure {
+    kind: &'static str,
+    tech: String,
+}
+
 /// GET {base}/models 拉模型列表，解析 data[].id（去重保序）。
-/// 失败返回中文原因（不含密钥）。
 async fn fetch_upstream_models(
     state: &AppState,
     profile: &ModelProfile,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, UpstreamFailure> {
     let url = format!("{}/models", profile.base_url);
     let resp = state
         .http
@@ -4015,37 +4022,43 @@ async fn fetch_upstream_models(
         .timeout(Duration::from_secs(15))
         .send()
         .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                "连接超时，上游没有及时响应".to_string()
-            } else if e.is_builder() {
-                "接口地址不合法，请检查这条配置的接口地址".to_string()
-            } else {
-                "连不上模型服务，请检查网络和接口地址".to_string()
-            }
+        .map_err(|e| UpstreamFailure {
+            // 地址本身不合法=接口连不上；超时/连不上/DNS=网络问题。
+            kind: if e.is_builder() { "unreachable" } else { "network" },
+            tech: format!("GET {url} 失败：{e}"),
         })?;
     let status = resp.status();
-    let body_text = resp.text().await.map_err(|e| {
-        if e.is_timeout() {
-            "连接超时，读取上游响应失败".to_string()
-        } else {
-            "读取上游响应失败".to_string()
-        }
+    let body_text = resp.text().await.map_err(|e| UpstreamFailure {
+        kind: "network",
+        tech: format!("GET {url} 读响应失败：{e}"),
     })?;
     let payload: Option<Value> = serde_json::from_str(&body_text).ok();
     if !status.is_success() {
         let detail = upstream_error_detail(payload.as_ref(), &profile.api_key);
-        return Err(if detail.is_empty() {
-            format!("上游返回状态 {}", status.as_u16())
-        } else {
-            format!("上游返回状态 {}：{detail}", status.as_u16())
+        let code_text = payload
+            .as_ref()
+            .and_then(|v| {
+                v.pointer("/error/code")
+                    .or_else(|| v.get("code"))
+                    .map(value_to_text)
+            })
+            .unwrap_or_default();
+        return Err(UpstreamFailure {
+            kind: model_test_failure_kind(
+                status.as_u16(),
+                &format!("{code_text} {detail}"),
+            ),
+            tech: format!("GET {url} 上游状态 {}：{detail}", status.as_u16()),
         });
     }
     let data = payload
         .as_ref()
         .and_then(|v| v.get("data"))
         .and_then(|d| d.as_array())
-        .ok_or_else(|| "上游返回的模型列表格式不对（没有 data 数组）".to_string())?;
+        .ok_or_else(|| UpstreamFailure {
+            kind: "unknown",
+            tech: format!("GET {url} 返回的模型列表格式不对（没有 data 数组）"),
+        })?;
     let mut models: Vec<String> = Vec::new();
     for item in data {
         if let Some(id) = item.get("id").and_then(|x| x.as_str()) {
@@ -5292,25 +5305,27 @@ async fn delete_model_profile(
 ///   用户聊天才发现模型名写错）；
 /// - 列表为空：接口通了但没法核对，降级成功并说明；
 /// - 列表里有：成功。
-fn model_list_verdict(models: &[String], model_name: &str) -> (bool, String) {
+/// 返回 (ok, kind, 人话)。
+fn model_list_verdict(models: &[String], model_name: &str) -> (bool, &'static str, String) {
     let model_name = model_name.trim();
     if models.is_empty() {
-        return (true,
-            "连接成功，接口可用，但上游没有返回模型列表，没法核对模型名；             如果聊天时报模型不存在，请检查模型名。".to_string());
+        return (true, "ok",
+            "连接成功，接口可用，但服务商没有返回模型列表，没法核对模型名；\
+             如果聊天时说模型不存在，请检查模型名。".to_string());
     }
     if models.iter().any(|m| m == model_name) {
-        return (true, format!(
-            "连接成功，接口可用，模型「{model_name}」在上游列表里（共 {} 个模型）。",
-            models.len()));
+        return (true, "ok", format!(
+            "连接成功，模型「{model_name}」可用，可以开始聊天了。"));
     }
-    let shown: Vec<&str> = models.iter().take(5).map(|m| m.as_str()).collect();
-    (false, format!(
-        "连接成功，但上游模型列表里没有「{model_name}」（共 {} 个，如 {}）。         请检查模型名是不是写错了，改好后再测。",
-        models.len(), shown.join("、")))
+    (false, "model_not_found", format!(
+        "接口通了、密钥也没问题，但服务商那边没有「{model_name}」这个模型。\
+         检查模型名是不是写错了，改好后再测。"))
 }
 
 /// 测试连接：先调 GET {base}/models 并核对模型名，不通再发一条最小对话。
-/// 始终 200 返回 {ok, message}（配置不存在 404），message 中文、不含密钥。
+/// 始终 200 返回 {ok, kind, message}（配置不存在 404）：message 是
+/// 人话、按原因分（密钥不对/接口连不上/余额不足/网络问题…），
+/// 不报错误码；技术细节只写运行日志（0.2.2）。
 async fn test_model_profile(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
@@ -5319,34 +5334,41 @@ async fn test_model_profile(
         let conn = state.conn()?;
         load_model_profile(&conn, id).ok_or_else(|| not_found("模型配置不存在。"))?
     };
-    let (ok, message) = if profile.api_key.trim().is_empty() {
-        (
-            false,
-            "这条配置还没有填写 API Key，请先填写后再测试。".to_string(),
-        )
+    let (ok, kind, message) = if profile.api_key.trim().is_empty() {
+        (false, "no_key", model_test_failure_message("no_key").to_string())
     } else {
         match fetch_upstream_models(&state, &profile).await {
             Ok(models) => model_list_verdict(&models, &profile.model),
             Err(models_err) => {
                 let ping = vec![json!({"role": "user", "content": "ping"})];
                 match call_model(&state, &profile, ping).await {
-                    Ok(_) => (
-                        true,
-                        "连接成功，接口可用（模型列表接口不可用、没法核对模型名，但对话接口正常，说明所填模型能对话）。".to_string(),
-                    ),
-                    Err((code, _)) if code == "model_empty" => (
-                        true,
-                        "连接成功，接口可用（模型回复为空，但接口能通；模型列表不可用，没法核对模型名）。".to_string(),
-                    ),
-                    Err((_, msg)) => {
-                        let msg = msg.replace(profile.api_key.trim(), "****");
-                        (
-                            false,
-                            format!(
-                                "连接失败：{models_err}；对话测试也失败：{}。请检查接口地址、API Key 和模型名。",
-                                msg.trim().trim_end_matches('。')
-                            ),
-                        )
+                    Ok(_) => (true, "ok",
+                        "连接成功，可以开始聊天了。".to_string()),
+                    Err((code, _)) if code == "model_empty" => (true, "ok",
+                        "连接成功，可以开始聊天了。".to_string()),
+                    Err((code, msg)) => {
+                        // 对话测试的分类更准（余额/密钥/网络都分好了），
+                        // 人话按 kind 给；两边的技术细节都进日志。
+                        let kind = match code {
+                            "model_auth" => "auth",
+                            "model_insufficient_balance" => "balance",
+                            "model_network" | "model_timeout" => "network",
+                            "model_rate_limited" => "rate_limited",
+                            "model_service_error" => "service_error",
+                            "model_bad_request" => {
+                                if models_err.kind == "unreachable" {
+                                    "unreachable"
+                                } else {
+                                    "bad_request"
+                                }
+                            }
+                            _ => models_err.kind,
+                        };
+                        app_log(&state.db_path, "WARN", "model.test",
+                            &format!("配置「{}」测连接失败 kind={kind}；{}；对话测试：{}",
+                                profile.name, models_err.tech,
+                                msg.replace(profile.api_key.trim(), "****")));
+                        (false, kind, model_test_failure_message(kind).to_string())
                     }
                 }
             }
@@ -5354,6 +5376,7 @@ async fn test_model_profile(
     };
     Ok(ok_json(json!({
         "ok": ok,
+        "kind": kind,
         "message": message,
         "profile_id": profile.id,
         "model": profile.model,
@@ -5379,11 +5402,17 @@ async fn list_profile_models(
     }
     match fetch_upstream_models(&state, &profile).await {
         Ok(models) => Ok(ok_json(json!({"models": models}))),
-        Err(reason) => Err(err(
-            StatusCode::BAD_GATEWAY,
-            "model_error",
-            &format!("拉取模型列表失败：{reason}。请检查接口地址和 API Key 后重试。"),
-        )),
+        Err(failure) => {
+            app_log(&state.db_path, "WARN", "model.models",
+                &format!("配置「{}」拉模型列表失败 kind={}；{}",
+                    profile.name, failure.kind, failure.tech));
+            Err(err(
+                StatusCode::BAD_GATEWAY,
+                "model_error",
+                &format!("拉取模型列表失败：{}",
+                    model_test_failure_message(failure.kind)),
+            ))
+        }
     }
 }
 
@@ -15414,14 +15443,15 @@ mod tests {
         assert!(resolve_create_is_primary(None, false, true));
         assert!(!resolve_create_is_primary(None, false, false));
         // 测连接验模型名：列表里没有明确失败；为空降级成功并说明
-        let (ok, msg) = model_list_verdict(
+        let (ok, kind, msg) = model_list_verdict(
             &["model-a".to_string(), "model-b".to_string()], "model-x");
         assert!(!ok);
+        assert_eq!(kind, "model_not_found");
         assert!(msg.contains("没有「model-x」"), "{msg}");
-        let (ok, msg) = model_list_verdict(&[], "model-x");
+        let (ok, _, msg) = model_list_verdict(&[], "model-x");
         assert!(ok);
         assert!(msg.contains("没法核对模型名"), "{msg}");
-        let (ok, _) = model_list_verdict(&["model-x".to_string()], "model-x");
+        let (ok, _, _) = model_list_verdict(&["model-x".to_string()], "model-x");
         assert!(ok);
     }
 

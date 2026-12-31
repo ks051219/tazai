@@ -2502,36 +2502,86 @@ pub fn background_backoff_secs(fail_streak: u64) -> u64 {
     (30u64 << shift).min(300)
 }
 
-/// 上游非 2xx：按状态码分类并给中文原因（带状态码与上游 message
-/// 截断，不透传长报文）：429 限流、401/403 密钥、400 请求/模型名、
-/// 404 地址或模型名、5xx 服务故障。
+/// 上游报错文字里是否在说余额/额度不足（0.2.2）：DeepSeek 余额不足
+/// 回 402，OpenAI 额度用完回 429 夹 insufficient_quota，都要和
+/// 「密钥不对」「太频繁」分开，人话才对症。
+fn upstream_says_balance(detail: &str) -> bool {
+    let d = detail.to_lowercase();
+    [
+        "insufficient", "balance", "quota", "billing", "payment required",
+        "余额", "欠费", "充值", "额度不足",
+    ]
+    .iter()
+    .any(|k| d.contains(k))
+}
+
+/// 测连接失败分类（0.2.2）：kind 给前端/日志分原因，
+/// 人话由 model_test_failure_message 给，绝不带错误码与英文原文。
+pub fn model_test_failure_kind(status: u16, detail: &str) -> &'static str {
+    if status == 402 || upstream_says_balance(detail) {
+        return "balance";
+    }
+    match status {
+        401 | 403 => "auth",
+        404 => "unreachable",
+        400 => "bad_request",
+        429 => "rate_limited",
+        500..=599 => "service_error",
+        _ => "unknown",
+    }
+}
+
+/// 测连接失败的人话（0.2.2）：密钥不对/接口连不上/余额不足/网络问题
+/// 分开说清下一步；技术细节（状态码、上游原文）只进运行日志。
+pub fn model_test_failure_message(kind: &str) -> &'static str {
+    match kind {
+        "no_key" => "还没填密钥。把申请到的密钥粘贴进来，再点测试连接。",
+        "auth" => "密钥不对。检查一下是不是粘贴完整、有没有多带空格，            或者到服务商那边重新复制一把再试。",
+        "balance" => "余额不足。密钥本身没问题，是服务商账户里没钱了；            充一点小额（比如先充 10 元）再回来测。",
+        "unreachable" => "接口连不上。接口地址可能填错了，检查一下地址；            用推荐路线的话地址是自动填的，一般不用改。",
+        "network" => "网络没通。检查手机网络（Wi-Fi 或流量）后，再点一次测试连接。",
+        "model_not_found" => "接口通了，但这个模型名在服务商那边不存在。            检查模型名，或换回推荐路线自动填的模型。",
+        "bad_request" => "服务商拒绝了这次测试，多半是模型名不对。            检查模型名再试，或换回推荐路线。",
+        "rate_limited" => "请求太频繁，被服务商暂时限流了。等一会儿再点测试连接。",
+        "service_error" => "服务商那边暂时出问题了，不是你的设置问题。稍后再试。",
+        _ => "没连上。检查密钥和网络后再试一次；还不行就先跳过，用到时再补。",
+    }
+}
+
+/// 上游非 2xx：按状态码分类并给中文人话（0.2.2 起不带状态码与
+/// 上游英文原文，技术细节由调用方写运行日志）：
+/// 余额不足 / 429 限流 / 401·403 密钥 / 400 请求·模型名 /
+/// 404 地址或模型名 / 5xx 服务故障。
 pub fn classify_model_http_failure(status: u16, payload: Option<&Value>) -> ModelFailure {
     let detail = payload
         .and_then(|p| {
-            p.pointer("/error/message")
+            let code = p
+                .pointer("/error/code")
+                .or_else(|| p.get("code"))
+                .map(value_to_text)
+                .unwrap_or_default();
+            let msg = p
+                .pointer("/error/message")
                 .or_else(|| p.get("message"))
                 .map(value_to_text)
+                .unwrap_or_default();
+            Some(format!("{code} {msg}"))
         })
         .unwrap_or_default();
-    let detail = truncate_chars(detail.trim(), 160);
-    let tail = if detail.is_empty() {
-        format!("（上游状态 {status}）")
-    } else {
-        format!("（上游状态 {status}：{detail}）")
-    };
-    match status {
-        429 => ("model_rate_limited", format!(
-            "请求太频繁，被模型服务限流了，这次没有发成功。等一会儿再点重试吧。{tail}")),
-        401 | 403 => ("model_auth", format!(
-            "密钥不对或没有权限，这次没有发成功。请到模型设置里检查 API Key。{tail}")),
-        400 => ("model_bad_request", format!(
-            "模型服务拒绝了这次请求（可能是模型名或参数不对），这次没有发成功。请检查模型设置。{tail}")),
-        404 => ("model_bad_request", format!(
-            "接口地址或模型名不对，模型服务找不到这个地址，这次没有发成功。请检查接口地址和模型名。{tail}")),
-        500..=599 => ("model_service_error", format!(
-            "模型服务暂时故障，这次没有发成功。稍等一下再点重试吧。{tail}")),
-        _ => model_error_failure(&format!("上游状态 {status}{}",
-            if detail.is_empty() { String::new() } else { format!("：{detail}") })),
+    match model_test_failure_kind(status, &detail) {
+        "balance" => ("model_insufficient_balance",
+            "服务商账户余额不足，这次没有发成功。充一点小额再回来聊，             你的话还留着。".to_string()),
+        "rate_limited" => ("model_rate_limited",
+            "请求太频繁，被模型服务限流了，这次没有发成功。等一会儿再点重试吧。".to_string()),
+        "auth" => ("model_auth",
+            "密钥不对或没有权限，这次没有发成功。请到模型设置里检查密钥。".to_string()),
+        "bad_request" => ("model_bad_request",
+            "模型服务拒绝了这次请求（可能是模型名或参数不对），这次没有发成功。             请检查模型设置。".to_string()),
+        "unreachable" => ("model_bad_request",
+            "接口地址或模型名不对，模型服务找不到这个地址，这次没有发成功。             请检查接口地址和模型名。".to_string()),
+        "service_error" => ("model_service_error",
+            "模型服务暂时故障，这次没有发成功。稍等一下再点重试吧。".to_string()),
+        _ => model_error_failure(""),
     }
 }
 
@@ -4981,13 +5031,44 @@ mod tests {
         assert_eq!(model_timeout_failure().0, "model_timeout");
         assert!(model_timeout_failure().1.contains("重试"));
         assert_eq!(model_empty_failure().0, "model_empty");
-        // 非 2xx 按原因分类（0.1.9）：429 限流带状态码
+        // 非 2xx 按原因分类；0.2.2 起人话不报错误码（技术细节只进日志）
         let (code, msg) = classify_model_http_failure(
             429,
             Some(&json!({"error": {"message": "rate limited"}})),
         );
         assert_eq!(code, "model_rate_limited");
-        assert!(msg.contains("429") && msg.contains("限流"));
+        assert!(msg.contains("限流") && !msg.contains("429") && !msg.contains("rate limited"));
+        // 余额不足单列：402、以及 429 里夹的 insufficient_quota 都算余额问题
+        let (code, msg) = classify_model_http_failure(
+            402,
+            Some(&json!({"error": {"message": "Insufficient Balance"}})),
+        );
+        assert_eq!(code, "model_insufficient_balance");
+        assert!(msg.contains("余额") && !msg.contains("402"));
+        assert_eq!(
+            classify_model_http_failure(
+                429,
+                Some(&json!({"error": {"code": "insufficient_quota",
+                    "message": "You exceeded your current quota"}})),
+            ).0,
+            "model_insufficient_balance"
+        );
+        // 测连接失败分类（0.2.2）：四类人话分得清、不带错误码
+        for (status, detail, kind, needle) in [
+            (401u16, "invalid api key", "auth", "密钥"),
+            (402, "Insufficient Balance", "balance", "余额"),
+            (404, "not found", "unreachable", "接口"),
+            (429, "rate limited", "rate_limited", "太频繁"),
+            (503, "overloaded", "service_error", "服务商"),
+        ] {
+            assert_eq!(model_test_failure_kind(status, detail), kind, "{status}");
+            let human = model_test_failure_message(kind);
+            assert!(human.contains(needle), "{kind}: {human}");
+            assert!(!human.contains(&status.to_string()), "{kind}: {human}");
+        }
+        for kind in ["network", "no_key", "model_not_found", "unknown"] {
+            assert!(!model_test_failure_message(kind).is_empty(), "{kind}");
+        }
         assert_eq!(classify_model_http_failure(500, None).0, "model_service_error");
         assert_eq!(classify_model_http_failure(401, None).0, "model_auth");
         assert_eq!(classify_model_http_failure(403, None).0, "model_auth");

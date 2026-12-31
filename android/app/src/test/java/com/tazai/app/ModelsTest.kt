@@ -580,6 +580,39 @@ class ModelsTest {
     }
 
     @Test
+    fun modelTestFailureKindsAreHumanWithoutCodes() {
+        // 0.2.2：测连接失败按 kind 给人话，四类分得清、不报错误码。
+        val cases = mapOf(
+            "auth" to "密钥不对",
+            "balance" to "余额不足",
+            "unreachable" to "接口连不上",
+            "network" to "网络没通",
+            "no_key" to "还没填密钥",
+        )
+        for ((kind, needle) in cases) {
+            val r = parseModelTestResult(
+                "{\"ok\":false,\"kind\":\"$kind\"," +
+                    "\"message\":\"上游状态 401：invalid api key\"}"
+            )
+            assertFalse(r.ok)
+            assertTrue("$kind: ${r.message}", r.message.contains(needle))
+            assertFalse(r.message.contains("401"))
+            assertFalse(r.message.contains("invalid"))
+        }
+        // 余额优先于限流：429 夹 insufficient_quota 是余额问题不是太频繁。
+        assertTrue(
+            modelErrorChinese("429 insufficient_quota: exceeded your quota")
+                .contains("余额")
+        )
+        assertTrue(modelErrorChinese("402 Insufficient Balance").contains("余额"))
+        // 旧后端中文里夹的状态码括号剥掉，人话保留。
+        val stripped = modelErrorChinese("密钥不对，这次没有发成功。（上游状态 401：invalid）")
+        assertTrue(stripped.contains("密钥不对"))
+        assertFalse(stripped.contains("401"))
+        assertFalse(stripped.contains("invalid"))
+    }
+
+    @Test
     fun logTextIsSanitized() {
         // 密钥/令牌/密码形状一律抹掉，排查信息（事件、计数、id）保留。
         val raw = "backup_import_failed api_key=sk-abcdefgh12345678 " +

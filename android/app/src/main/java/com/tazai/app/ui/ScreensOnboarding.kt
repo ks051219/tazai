@@ -39,15 +39,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import com.tazai.app.data.Api
+import com.tazai.app.data.DEFAULT_BASE_URL
+import com.tazai.app.data.DEFAULT_MODEL_NAME
+import com.tazai.app.data.RECOMMENDED_PROVIDER_NAME
 import com.tazai.app.data.friendlyError
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
- * 首次安装引导（0.1.16，照已批准设计稿）：
- * 欢迎 → 添加大模型（预设/测连接，可跳过）→ 建第一个 TA 三选 → 完成。
- * 跳过模型后用到时在聊天页弹补配提醒（App.kt）。存量用户不进引导。
+ * 首次安装引导（0.1.16，0.2.2 配模型优化）：
+ * 欢迎 → 接大模型（只给一条推荐路线 DeepSeek，地址/模型自动填、
+ * 深度思考默认关，用户只粘贴密钥点测试连接；其他模型后置到
+ * 「用其他模型」）→ 建第一个 TA 三选 → 完成。
+ * 没密钥也能先导入角色、看手账、逛场景，进度与已填内容存草稿，
+ * 回来粘贴密钥继续不用重来；提醒只在真需要模型时出现（App.kt）。
+ * 存量用户不进引导。
  */
 
 /** 朝守暮候 Logo（方形满幅：暮色到晨光、星、日、正中灯），Canvas 复刻。 */
@@ -103,8 +111,21 @@ fun OnboardingScreen(
     onImportPackage: () -> Unit,
     showMessage: (String) -> Unit,
 ) {
-    var step by remember { mutableStateOf(0) }
-    var modelReady by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+    }
+    // 草稿（0.2.2）：中途退出/被杀进程，回来接着上一步，不用重来。
+    var step by remember {
+        mutableStateOf(prefs.getInt("onboarding_step", 0).coerceIn(0, 3))
+    }
+    var modelReady by remember {
+        mutableStateOf(prefs.getBoolean("onboarding_model_ready", false))
+    }
+    fun goStep(next: Int) {
+        step = next
+        prefs.edit().putInt("onboarding_step", next).apply()
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 28.dp),
@@ -124,17 +145,21 @@ fun OnboardingScreen(
         }
         Spacer(Modifier.height(28.dp))
         when (step) {
-            0 -> OnboardingWelcome { step = 1 }
+            0 -> OnboardingWelcome { goStep(1) }
             1 -> OnboardingModel(
-                onReady = { modelReady = true; step = 2 },
-                onSkip = { step = 2 },
+                onReady = {
+                    modelReady = true
+                    prefs.edit().putBoolean("onboarding_model_ready", true).apply()
+                    goStep(2)
+                },
+                onSkip = { goStep(2) },
                 showMessage = showMessage,
             )
             2 -> OnboardingCreate(
                 onCreate = onCreate,
                 onImportCard = onImportCard,
                 onImportPackage = onImportPackage,
-                onSkip = { step = 3 },
+                onSkip = { goStep(3) },
             )
             else -> OnboardingDone(modelReady) { onFinish(modelReady) }
         }
@@ -185,50 +210,130 @@ private fun OnboardingModel(
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var preset by remember { mutableStateOf("DeepSeek") }
-    var baseUrl by remember { mutableStateOf("https://api.deepseek.com/v1") }
-    var model by remember { mutableStateOf("deepseek-flash") }
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+    }
+    // 草稿（0.2.2）：已选路线/地址/模型/已保存配置 id 存下来，
+    // 中途去申请密钥或先跳过，回来接着填不用重来。密钥明文不进草稿，
+    // 测过连接的密钥已存在配置里，回来不用再粘贴。
+    var advanced by remember {
+        mutableStateOf(prefs.getBoolean("onboarding_model_advanced", false))
+    }
+    var preset by remember {
+        mutableStateOf(prefs.getString("onboarding_model_preset", RECOMMENDED_PROVIDER_NAME)
+            ?: RECOMMENDED_PROVIDER_NAME)
+    }
+    var baseUrl by remember {
+        mutableStateOf(prefs.getString("onboarding_model_base", DEFAULT_BASE_URL)
+            ?: DEFAULT_BASE_URL)
+    }
+    var model by remember {
+        mutableStateOf(prefs.getString("onboarding_model_name", DEFAULT_MODEL_NAME)
+            ?: DEFAULT_MODEL_NAME)
+    }
+    var thinking by remember {
+        mutableStateOf(prefs.getBoolean("onboarding_model_thinking", false))
+    }
     var apiKey by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
-    var thinking by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
-    var savedProfileId by remember { mutableStateOf(0L) }
+    var savedProfileId by remember {
+        mutableStateOf(prefs.getLong("onboarding_model_profile_id", 0L))
+    }
+    fun saveDraft() {
+        prefs.edit()
+            .putBoolean("onboarding_model_advanced", advanced)
+            .putString("onboarding_model_preset", preset)
+            .putString("onboarding_model_base", baseUrl)
+            .putString("onboarding_model_name", model)
+            .putBoolean("onboarding_model_thinking", thinking)
+            .putLong("onboarding_model_profile_id", savedProfileId)
+            .apply()
+    }
 
-    Text("先给 TA 接上大模型", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+    if (showGuide) {
+        ModelKeyGuideScreen(onBack = { showGuide = false })
+        return
+    }
+
+    Text("先给 TA 接上大模型", style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(8.dp))
     Text(
-        "TA 的回复由你自己的大模型服务生成。选一个服务商，填上密钥就能聊；也可以先跳过，用到时再补。",
+        "推荐用 DeepSeek：接口地址和模型名已经自动填好，深度思考默认关。" +
+            "你只要粘贴一把密钥，点测试连接就能聊。没有密钥也可以先跳过，" +
+            "先导入角色、看手账、逛逛场景，回来粘贴密钥接着来，不用重来。",
         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
     )
     Spacer(Modifier.height(16.dp))
-    ChoiceChips(listOf("DeepSeek", "OpenAI", "自定义"), preset) { picked ->
-        preset = picked
-        when (picked) {
-            "DeepSeek" -> { baseUrl = "https://api.deepseek.com/v1"; model = "deepseek-flash" }
-            "OpenAI" -> { baseUrl = "https://api.openai.com/v1"; model = "gpt-4o-mini" }
-            else -> { baseUrl = ""; model = "" }
+    ModelThreeThingsCard()
+    Spacer(Modifier.height(16.dp))
+
+    if (!advanced) {
+        PaperCard {
+            Text("推荐路线 · $RECOMMENDED_PROVIDER_NAME",
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "接口地址与模型 $DEFAULT_MODEL_NAME 已自动填好，深度思考默认关，不用你管。",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+            )
+            LabeledField("密钥", apiKey, { apiKey = it },
+                if (savedProfileId != 0L) "已保存过密钥，留空直接测连接"
+                else "粘贴申请到的密钥（sk- 开头）",
+                password = !showKey)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showKey = !showKey }) {
+                    Text(if (showKey) "隐藏密钥" else "显示密钥")
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { saveDraft(); showGuide = true }) {
+                    Text("没有密钥？看申请教程")
+                }
+            }
         }
-        result = null
-    }
-    LabeledField("接口地址", baseUrl, { baseUrl = it }, "https://…")
-    Text(
-        if (preset == "自定义") "填服务商给你的 OpenAI 兼容接口地址。"
-        else "已按 $preset 预填，一般不用改。",
-        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-    )
-    LabeledField("密钥 API Key", apiKey, { apiKey = it }, "粘贴你的密钥", password = !showKey)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { showKey = !showKey }) {
-            Text(if (showKey) "隐藏密钥" else "显示密钥")
+    } else {
+        Text("用其他模型", style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        ChoiceChips(listOf(RECOMMENDED_PROVIDER_NAME, "OpenAI", "自定义"), preset) { picked ->
+            preset = picked
+            when (picked) {
+                RECOMMENDED_PROVIDER_NAME -> {
+                    baseUrl = DEFAULT_BASE_URL; model = DEFAULT_MODEL_NAME
+                }
+                "OpenAI" -> { baseUrl = "https://api.openai.com/v1"; model = "gpt-4o-mini" }
+                else -> { baseUrl = ""; model = "" }
+            }
+            result = null
+            saveDraft()
         }
+        LabeledField("接口地址", baseUrl, { baseUrl = it }, "https://…")
+        Text(
+            if (preset == "自定义") "填服务商给你的 OpenAI 兼容接口地址。"
+            else "已按 $preset 预填，一般不用改。",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        )
+        LabeledField("密钥", apiKey, { apiKey = it }, "粘贴你的密钥", password = !showKey)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { showKey = !showKey }) {
+                Text(if (showKey) "隐藏密钥" else "显示密钥")
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { saveDraft(); showGuide = true }) {
+                Text("没有密钥？看申请教程")
+            }
+        }
+        LabeledField("模型名", model, { model = it }, "模型名")
+        SwitchRow(
+            "深度思考",
+            "默认关。打开后 TA 回复前会想得更久，适合复杂剧情；日常聊天关着更快。",
+            thinking,
+        ) { thinking = it; saveDraft() }
     }
-    LabeledField("模型名", model, { model = it }, "模型名")
-    SwitchRow(
-        "深度思考",
-        "默认关。打开后 TA 回复前会想得更久，适合复杂剧情；日常聊天关着更快。",
-        thinking,
-    ) { thinking = it }
     result?.let {
         Spacer(Modifier.height(6.dp))
         Text(it, style = MaterialTheme.typography.bodyMedium, color = Palette.Accent)
@@ -237,25 +342,30 @@ private fun OnboardingModel(
     Button(
         onClick = {
             if (busy) return@Button
+            // 推荐路线地址/模型恒为自动填的值，不受高级区改动影响。
+            val useBase = if (advanced) baseUrl.trim() else DEFAULT_BASE_URL
+            val useModel = if (advanced) model.trim() else DEFAULT_MODEL_NAME
+            val useName = if (advanced) preset else RECOMMENDED_PROVIDER_NAME
+            val useThinking = advanced && thinking
             when {
-                baseUrl.isBlank() || model.isBlank() ->
+                useBase.isBlank() || useModel.isBlank() ->
                     showMessage("接口地址和模型名都填一下。")
                 apiKey.isBlank() && savedProfileId == 0L ->
-                    showMessage("密钥还没填。没有密钥也可以先跳过这一步。")
+                    showMessage("密钥还没填。没有密钥也可以先跳过，回来再粘贴。")
                 else -> {
                     busy = true
                     result = "正在测连接…"
+                    saveDraft()
                     scope.launch {
                         // 先以非主用保存再测连接（0.1.17）：测不通不留坏主用，
-                        // 跳过后补配提醒还能再弹、去设置补好就能聊；
                         // 测通了才设为主用。is_primary=false 要显式传，
                         // 免得后端「第一套自动主用」的兜底把没测通的扶正。
                         runCatching {
                             val fields = JSONObject()
-                                .put("name", preset)
-                                .put("base_url", baseUrl.trim())
-                                .put("model", model.trim())
-                                .put("thinking_mode", if (thinking) "high" else "off")
+                                .put("name", useName)
+                                .put("base_url", useBase)
+                                .put("model", useModel)
+                                .put("thinking_mode", if (useThinking) "high" else "off")
                                 .put("is_primary", false)
                                 .put("is_fallback", false)
                             if (apiKey.isNotBlank()) fields.put("api_key", apiKey.trim())
@@ -264,31 +374,28 @@ private fun OnboardingModel(
                                     ?: Api.modelProfiles().maxByOrNull { it.id }
                             } else {
                                 Api.updateModelProfile(savedProfileId, fields)
-                                    ?: Api.modelProfiles().firstOrNull { it.id == savedProfileId }
+                                    ?: Api.modelProfiles()
+                                        .firstOrNull { it.id == savedProfileId }
                             }
                             val id = profile?.id ?: error("配置没保存上，再试一次。")
                             savedProfileId = id
+                            saveDraft()
                             val test = Api.testModelProfile(id)
                             if (test.ok) {
-                                // 测通才扶正主用；扶正失败如实报错停在这步，
-                                // 不假装就绪（配置已保存，改好再点一次即可）。
+                                // 测通才扶正主用；扶正失败如实报错停在这步。
                                 Api.updateModelProfile(
                                     id, JSONObject().put("is_primary", true),
                                 )
                             }
                             test
                         }.onSuccess { test ->
-                            result = if (test.ok) {
-                                test.message
-                            } else {
-                                // 如实显示后端测连接结果，并说明还没设为主用。
-                                test.message +
-                                    "还没设为主用，检查地址、模型名和密钥再试；" +
-                                    "也可以先跳过，用到时再补。"
-                            }
+                            result = if (test.ok) test.message
+                            else test.message +
+                                "还没设为主用，改好再点一次测试连接；" +
+                                "也可以先跳过，用到时再补，已填的都留着。"
                             if (test.ok) onReady()
                         }.onFailure {
-                            result = friendlyError(it, "连接没通，检查地址、模型名和密钥再试。")
+                            result = friendlyError(it, "没连上，检查密钥和网络后再试。")
                         }
                         busy = false
                     }
@@ -299,19 +406,30 @@ private fun OnboardingModel(
         modifier = Modifier.fillMaxWidth().height(52.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
         shape = RoundedCornerShape(14.dp),
-    ) { Text(if (busy) "正在测连接…" else "测连接并继续") }
+    ) { Text(if (busy) "正在测连接…" else "测试连接") }
     Spacer(Modifier.height(10.dp))
     OutlinedButton(
-        onClick = onSkip,
+        onClick = { saveDraft(); onSkip() },
         enabled = !busy,
         modifier = Modifier.fillMaxWidth().height(48.dp),
         shape = RoundedCornerShape(14.dp),
-    ) { Text("先跳过，用到时再补") }
-    Spacer(Modifier.height(12.dp))
-    Text(
-        "密钥只保存在这台手机上，请求直接发往你填写的服务商，不经过《朝守暮候》的服务器。",
-        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-    )
+    ) { Text("先跳过，先逛逛再回来填") }
+    Spacer(Modifier.height(6.dp))
+    TextButton(
+        onClick = {
+            advanced = !advanced
+            if (!advanced) {
+                preset = RECOMMENDED_PROVIDER_NAME
+                baseUrl = DEFAULT_BASE_URL
+                model = DEFAULT_MODEL_NAME
+                thinking = false
+            }
+            result = null
+            saveDraft()
+        },
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(if (advanced) "回到推荐路线" else "用其他模型（高级配置）") }
 }
 
 @Composable
@@ -372,7 +490,7 @@ private fun OnboardingDone(modelReady: Boolean, onFinish: () -> Unit) {
                 Text("大模型", fontWeight = FontWeight.SemiBold)
                 Text(
                     if (modelReady) "已添加，可以开始聊天。"
-                    else "还没添加，第一次聊天时会提醒你补上。",
+                    else "还没添加。先逛逛没问题，真要聊天时再提醒你补上，已导入的都在。",
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }

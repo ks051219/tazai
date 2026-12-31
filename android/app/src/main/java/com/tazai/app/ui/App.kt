@@ -105,11 +105,12 @@ fun TazaiApp() {
     }
     var proactiveChecked by remember { mutableStateOf(false) }
     // 0.1.16 首次引导：存量用户（已有角色或已配模型）直接标记完成不打扰；
-    // 全新安装走四步引导，跳过模型后进聊天弹补配提醒。
+    // 全新安装走四步引导。0.2.2：没密钥也能先导入/看手账/逛场景，
+    // 补配提醒只在真需要模型时（发送消息）出现，关掉后不再反复弹。
     var showOnboarding by remember { mutableStateOf(false) }
     var onboardingChecked by remember { mutableStateOf(false) }
     var modelReady by remember { mutableStateOf<Boolean?>(null) }
-    var modelPromptDismissedFor by remember { mutableStateOf<Long?>(null) }
+    var showModelPrompt by remember { mutableStateOf(false) }
 
     fun showMessage(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
@@ -365,8 +366,18 @@ fun TazaiApp() {
         }
         if (showOnboarding) {
             fun finishOnboarding() {
+                // 引导走完清草稿；角色/手账等数据都在库里，不受影响。
                 context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
-                    .edit().putBoolean("onboarding_done", true).apply()
+                    .edit().putBoolean("onboarding_done", true)
+                    .remove("onboarding_step")
+                    .remove("onboarding_model_ready")
+                    .remove("onboarding_model_advanced")
+                    .remove("onboarding_model_preset")
+                    .remove("onboarding_model_base")
+                    .remove("onboarding_model_name")
+                    .remove("onboarding_model_thinking")
+                    .remove("onboarding_model_profile_id")
+                    .apply()
                 showOnboarding = false
             }
             TimeBackdrop {
@@ -386,27 +397,34 @@ fun TazaiApp() {
             }
             return@FilePickerHost
         }
-        // 跳过模型补配提醒：进聊天且没配模型时弹一次（设计稿演示弹窗）。
-        val chatRoute = route as? Route.Chat
-        if (chatRoute != null && modelReady == false &&
-            modelPromptDismissedFor != chatRoute.character.id
-        ) {
+        // 补配提醒（0.2.2）：只在真需要模型时出现——用户发了消息、
+        // 后端报没密钥时才弹（见 ChatScreen onNeedModelSettings）。
+        // 进聊天、看手账、逛场景都不弹；点过「先看看」就记下来，
+        // 之后再发只给一句提示，不反复弹窗。
+        if (showModelPrompt) {
+            fun dismissModelPrompt() {
+                showModelPrompt = false
+                context.getSharedPreferences(
+                    "tazai_ui", android.content.Context.MODE_PRIVATE
+                ).edit().putBoolean("model_prompt_dismissed", true).apply()
+            }
             ThemedDialog(
                 title = "还差一步：添加大模型",
-                onDismiss = { modelPromptDismissedFor = chatRoute.character.id },
+                onDismiss = { dismissModelPrompt() },
                 content = {
                     Text(
-                        "TA 的回复需要大模型才能生成。花一分钟补上，就能开始聊了。" +
-                            "填好的密钥只保存在这台手机上。",
+                        "TA 的回复需要大模型才能生成，你的话还留着，没丢。" +
+                            "花一分钟粘贴密钥就能开始聊；先看看也行，" +
+                            "已导入的角色和手账都在，回来填不用重来。",
                     )
                 },
                 buttons = {
                     DialogButtons(
                         confirmLabel = "去添加",
                         dismissLabel = "先看看",
-                        onDismiss = { modelPromptDismissedFor = chatRoute.character.id },
+                        onDismiss = { dismissModelPrompt() },
                         onConfirm = {
-                            modelPromptDismissedFor = chatRoute.character.id
+                            dismissModelPrompt()
                             navigate(Route.Settings(SettingsPage.Model))
                         },
                     )
@@ -557,7 +575,11 @@ fun TazaiApp() {
                                 onOpenJournal = { navigate(Route.Journal(r.character)) },
                                 onOpenTheater = { navigate(Route.Theater(r.character)) },
                                 onNeedModelSettings = {
-                                    navigate(Route.Settings(SettingsPage.Model))
+                                    val dismissed = context.getSharedPreferences(
+                                        "tazai_ui",
+                                        android.content.Context.MODE_PRIVATE,
+                                    ).getBoolean("model_prompt_dismissed", false)
+                                    if (!dismissed) showModelPrompt = true
                                 },
                                 showMessage = ::showMessage,
                                 onOpenHeart = { navigate(Route.Heart(r.character)) },

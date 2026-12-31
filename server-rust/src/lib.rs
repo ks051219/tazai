@@ -1459,7 +1459,9 @@ mod integration_tests {
         );
         assert_eq!(status, 502, "{v}");
         assert_eq!(v["error"]["code"], "model_service_error");
-        assert!(v["error"]["message"].as_str().unwrap().contains("500"));
+        // 0.2.2：人话不报错误码
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("故障") && !msg.contains("500"), "{msg}");
         // 不落空助手消息
         let (_, msgs_after) = http("GET", &format!("/characters/{mid}/messages?kind=daily"), None);
         let assistants_after = msgs_after
@@ -1632,7 +1634,10 @@ mod integration_tests {
         let (status, v) = http("POST", &format!("/model-profiles/{bad_id}/test"), None);
         assert_eq!(status, 200, "{v}");
         assert_eq!(v["ok"], false);
-        assert!(v["message"].as_str().unwrap().contains("连接失败"));
+        // 0.2.2：测连接失败给 kind + 人话，不报错误码/英文原文
+        assert!(v["kind"].as_str().is_some_and(|k| !k.is_empty() && k != "ok"), "{v}");
+        let msg = v["message"].as_str().unwrap();
+        assert!(!msg.contains("上游") && !msg.contains("状态"), "{msg}");
         assert!(!v.to_string().contains("sk-bad-8888"));
         // 无密钥配置：测试/拉列表中文提示；不存在的配置 404
         let (_, nokey) = http(
@@ -1643,7 +1648,8 @@ mod integration_tests {
         let nokey_id = nokey["id"].as_i64().unwrap();
         let (_, v) = http("POST", &format!("/model-profiles/{nokey_id}/test"), None);
         assert_eq!(v["ok"], false);
-        assert!(v["message"].as_str().unwrap().contains("API Key"));
+        assert_eq!(v["kind"], "no_key");
+        assert!(v["message"].as_str().unwrap().contains("还没填密钥"));
         let (status, v) = http("GET", &format!("/model-profiles/{nokey_id}/models"), None);
         assert_eq!(status, 400);
         assert_eq!(v["error"]["code"], "no_api_key");

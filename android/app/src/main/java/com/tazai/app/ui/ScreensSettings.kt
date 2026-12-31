@@ -54,6 +54,7 @@ import com.tazai.app.data.CharacterPrefs
 import com.tazai.app.data.DEFAULT_BASE_URL
 import com.tazai.app.data.DEFAULT_MODEL_NAME
 import com.tazai.app.data.ModelProfile
+import com.tazai.app.data.RECOMMENDED_PROVIDER_NAME
 import com.tazai.app.data.PROACTIVE_OPTIONS
 import com.tazai.app.data.friendlyError
 import com.tazai.app.data.modelErrorChinese
@@ -563,6 +564,7 @@ fun ModelSettingsScreen(
     var editing by remember { mutableStateOf<ModelProfile?>(null) }
     var creating by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<ModelProfile?>(null) }
+    var showKeyGuide by remember { mutableStateOf(false) }
     val testResults = remember { mutableStateMapOf<Long, String>() }
     val testOk = remember { mutableStateMapOf<Long, Boolean>() }
     val scope = rememberCoroutineScope()
@@ -577,6 +579,10 @@ fun ModelSettingsScreen(
 
     LaunchedEffect(Unit) { refreshProfiles() }
 
+    if (showKeyGuide) {
+        ModelKeyGuideScreen(onBack = { showKeyGuide = false })
+        return
+    }
     if (creating || editing != null) {
         ModelProfileForm(
             initial = editing,
@@ -753,6 +759,33 @@ fun ModelSettingsScreen(
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(14.dp))
+            // 0.2.2：三件事 + 申请教程 + 没配好时的续填提示。
+            // 引导里跳过/测失败留下的配置就在下方列表，编辑粘贴密钥即可，
+            // 已导入的角色和手账都在，不用重来。
+            ModelThreeThingsCard()
+            Spacer(Modifier.height(12.dp))
+            if (profiles != null &&
+                profiles?.none { (it.isPrimary || it.isFallback) && it.apiKeySet } == true
+            ) {
+                PaperCard {
+                    Text("还差一把密钥就能聊天",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "先逛逛、导入角色、看手账都没问题，数据都留着。" +
+                            "回来把密钥粘贴进下方配置（或新增一套推荐路线），" +
+                            "点测试连接就能聊，不用重来。",
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            OutlinedButton(
+                onClick = { showKeyGuide = true },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("没有密钥？看申请教程（DeepSeek 为例）") }
+            Spacer(Modifier.height(12.dp))
             Button(
                 onClick = { creating = true },
                 enabled = busyAction == null,
@@ -1078,7 +1111,9 @@ private fun ModelProfileForm(
     onSaved: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
 ) {
-    var name by remember { mutableStateOf(initial?.name ?: "") }
+    // 新增默认推荐路线（0.2.2）：名称/地址/模型自动填、深度思考默认关，
+    // 用户只粘贴密钥就能保存；用别家改掉这几项即可。
+    var name by remember { mutableStateOf(initial?.name ?: RECOMMENDED_PROVIDER_NAME) }
     var baseUrl by remember {
         mutableStateOf(initial?.baseUrl?.ifBlank { DEFAULT_BASE_URL } ?: DEFAULT_BASE_URL)
     }

@@ -76,7 +76,8 @@ fun friendlyError(e: Throwable, fallback: String): String {
             )
             // 模型失败原因已在后端分好类并给中文说明，原样展示。
             "model_rate_limited", "model_service_error", "model_network",
-            "model_auth", "model_bad_request", "model_empty", "model_error" ->
+            "model_auth", "model_bad_request", "model_empty", "model_error",
+            "model_insufficient_balance" ->
                 return chineseErrorText(e.message, fallback)
         }
     }

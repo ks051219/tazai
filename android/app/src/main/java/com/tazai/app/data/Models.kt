@@ -455,6 +455,9 @@ const val DEFAULT_MODEL_NAME = "deepseek-flash"
 /** 默认接口地址：新建配置预填，用别家接口改掉即可。 */
 const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 
+/** 推荐路线服务商（0.2.2）：引导第二步只给这一条，地址/模型自动填、深度思考默认关。 */
+const val RECOMMENDED_PROVIDER_NAME = "DeepSeek"
+
 /**
  * 一套模型配置：名称 + OpenAI 兼容接口地址 + 模型名 + 密钥。
  * 密钥永远只拿到掩码（apiKeyMasked）和是否已填（apiKeySet），明文不进前端。
@@ -1316,9 +1319,21 @@ private fun String.hasChinese(): Boolean = any { it in '\u4e00'..'\u9fff' }
  */
 fun modelErrorChinese(raw: String?, code: String? = null): String {
     val message = raw?.trim().orEmpty()
-    if (message.hasChinese()) return message
+    if (message.hasChinese()) {
+        // 旧后端中文里可能夹「（上游状态 401：…）」：人话保留，错误码与英文剥掉。
+        return message
+            .replace(Regex("""（上游状态[^）]*）"""), "")
+            .replace(Regex("""\(上游状态[^)]*\)"""), "")
+            .trim()
+            .ifBlank { "没连上，检查密钥和网络后再试一次。" }
+    }
     val haystack = "${code.orEmpty()} $message".lowercase()
     return when {
+        // 余额优先：402、以及 429 夹 insufficient_quota 都是余额问题。
+        "insufficient" in haystack || "quota" in haystack ||
+            "balance" in haystack || "billing" in haystack ||
+            "402" in haystack ->
+            "余额不足。密钥本身没问题，是服务商账户里没钱了；充一点小额再回来试。"
         "coroutine" in haystack || "composition" in haystack ||
             "cancelled" in haystack || "canceled" in haystack ->
             "页面刚切换，刚才的操作没完成。再试一次。"
@@ -1336,9 +1351,6 @@ fun modelErrorChinese(raw: String?, code: String? = null): String {
         "429" in haystack || "rate limit" in haystack || "rate_limit" in haystack ||
             "too many requests" in haystack ->
             "请求太频繁被接口限流了，等一会儿再试。"
-        "insufficient" in haystack || "quota" in haystack || "balance" in haystack ||
-            "billing" in haystack ->
-            "接口那边余额或额度不足，充值或换一套配置再试。"
         "timeout" in haystack || "timed out" in haystack ->
             "等太久了，接口没回上。再试一次。"
         "connect" in haystack || "network" in haystack || "dns" in haystack ||
@@ -1352,9 +1364,32 @@ fun modelErrorChinese(raw: String?, code: String? = null): String {
 }
 
 /**
- * 测试连接结果解析：兼容 {ok|success, message|detail|error, code,
+ * 测连接失败 kind → 人话（0.2.2，与后端 model_test_failure_message 同口径）：
+ * 密钥不对/接口连不上/余额不足/网络问题分开说，不报错误码。
+ */
+fun modelTestFailureHuman(kind: String): String? = when (kind) {
+    "no_key" -> "还没填密钥。把申请到的密钥粘贴进来，再点测试连接。"
+    "auth" -> "密钥不对。检查一下是不是粘贴完整、有没有多带空格，" +
+        "或者到服务商那边重新复制一把再试。"
+    "balance" -> "余额不足。密钥本身没问题，是服务商账户里没钱了；" +
+        "充一点小额（比如先充 10 元）再回来测。"
+    "unreachable" -> "接口连不上。接口地址可能填错了，检查一下地址；" +
+        "用推荐路线的话地址是自动填的，一般不用改。"
+    "network" -> "网络没通。检查手机网络（Wi-Fi 或流量）后，再点一次测试连接。"
+    "model_not_found" -> "接口通了，但这个模型名在服务商那边不存在。" +
+        "检查模型名，或换回推荐路线自动填的模型。"
+    "bad_request" -> "服务商拒绝了这次测试，多半是模型名不对。" +
+        "检查模型名再试，或换回推荐路线。"
+    "rate_limited" -> "请求太频繁，被服务商暂时限流了。等一会儿再点测试连接。"
+    "service_error" -> "服务商那边暂时出问题了，不是你的设置问题。稍后再试。"
+    "unknown" -> "没连上。检查密钥和网络后再试一次；还不行就先跳过，用到时再补。"
+    else -> null
+}
+
+/**
+ * 测试连接结果解析：兼容 {ok|success, kind, message|detail|error, code,
  * latency_ms|elapsed_ms, model} 等形状，空体 200 视为连接正常。
- * 返回的 message 一律中文，可直接显示。
+ * 返回的 message 一律中文人话、不带错误码，可直接显示。
  */
 fun parseModelTestResult(text: String): ModelTestResult {
     val trimmed = text.trim()
@@ -1379,11 +1414,11 @@ fun parseModelTestResult(text: String): ModelTestResult {
         else -> true
     }
     if (!ok) {
-        val reason = modelErrorChinese(rawMessage, code)
-        return ModelTestResult(
-            false,
-            if (reason.startsWith("连接失败")) reason else "连接失败：$reason",
-        )
+        // 后端给了 kind 就按 kind 说人话（0.2.2）；没给才从原文归类。
+        val kind = o.optSafeText("kind").trim()
+        val reason = modelTestFailureHuman(kind)
+            ?: modelErrorChinese(rawMessage, code)
+        return ModelTestResult(false, reason)
     }
     if (rawMessage.hasChinese()) return ModelTestResult(true, rawMessage)
     val model = o.optSafeText("model").trim()
