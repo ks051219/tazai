@@ -35,6 +35,8 @@ data class CharacterItem(
     val gender: String = "",
     // 0.1.15 角色模式预设：long/light/oneshot，旧后端缺字段按长期养成。
     val mode: String = "long",
+    // 记性性格档位 key，旧后端缺字段按均衡。
+    val memoryTier: String = "balanced",
 ) {
     /** 第三人称代词：女→她，男→他，其他/未知→TA（未知不冒充「她」）。 */
     val pronoun: String get() = pronounForGender(gender)
@@ -147,6 +149,8 @@ data class CharacterDetail(
     // 0.1.15 角色模式预设与单项开关，旧后端缺字段按长期养成全开。
     val mode: String = "long",
     val modeSwitches: ModeSwitches = ModeSwitches(),
+    // 记性性格档位 key（只读展示），旧后端缺字段按均衡。
+    val memoryTier: String = "balanced",
 ) {
     val pronoun: String get() = pronounForGender(gender)
 }
@@ -331,6 +335,8 @@ data class ImportPreview(
     val theaterLevelEvidence: Int = 0,
     /** 卡里判出的性别（0.1.18）：女/男/其他，判不出为 ""，导入前须确认。 */
     val gender: String = "",
+    /** 记性性格档位：卡里没写为均衡默认，预览明示。 */
+    val memoryTier: String = "balanced",
 )
 
 fun parseImportPreview(o: JSONObject): ImportPreview {
@@ -363,6 +369,7 @@ fun parseImportPreview(o: JSONObject): ImportPreview {
         hasTheaterLevelContent = o.optFlexibleBoolean("has_theater_level_content", false),
         theaterLevelEvidence = o.optInt("theater_level_evidence").coerceAtLeast(0),
         gender = normalizeGender(o.optSafeText("gender")),
+        memoryTier = parseMemoryTier(o),
     )
 }
 
@@ -1069,6 +1076,7 @@ fun parseCharacterItem(o: JSONObject): CharacterItem {
         gender = normalizeGender(o.optSafeText("gender")),
         nextAnniversary = o.optSafeText("next_anniversary").trim(),
         mode = parseCharacterMode(o),
+        memoryTier = parseMemoryTier(o),
     )
 }
 
@@ -1134,6 +1142,7 @@ fun parseCharacterDetail(o: JSONObject): CharacterDetail {
             .map { it.ifBlank { "你" } },
         mode = parseCharacterMode(o),
         modeSwitches = parseModeSwitches(o.opt("mode_switches"), parseCharacterMode(o)),
+        memoryTier = parseMemoryTier(o),
     )
 }
 
@@ -2225,6 +2234,8 @@ data class CharacterExtensionPreview(
     val author: String = "",
     val signatureStatus: String = "",
     val initialMemories: List<InitialMemory> = emptyList(),
+    // 记性性格档位：manifest 没写为均衡，预览明示、入住落库。
+    val memoryTier: String = "balanced",
 )
 
 fun parseCharacterExtensionPreview(o: JSONObject): CharacterExtensionPreview {
@@ -2268,6 +2279,7 @@ fun parseCharacterExtensionPreview(o: JSONObject): CharacterExtensionPreview {
         author = parsePackageAuthor(o),
         signatureStatus = parseSignatureStatus(o),
         initialMemories = parseInitialMemories(o),
+        memoryTier = parseMemoryTier(o),
     )
 }
 

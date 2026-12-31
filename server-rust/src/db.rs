@@ -604,6 +604,7 @@ CREATE TABLE IF NOT EXISTS characters (
     city TEXT NOT NULL DEFAULT '',
     mode TEXT NOT NULL DEFAULT 'long',
     mode_switches TEXT NOT NULL DEFAULT '',
+    memory_tier TEXT NOT NULL DEFAULT 'balanced',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS relationships (
@@ -1250,6 +1251,14 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
     ] {
         ensure_column(&conn, table, column, ddl)?;
     }
+    // 记性性格档位：只加法补列，存量角色默认 balanced（均衡），
+    // 行为与升级前一致；新角色创建/入住时可选五档。
+    ensure_column(
+        &conn,
+        "characters",
+        "memory_tier",
+        "ALTER TABLE characters ADD COLUMN memory_tier TEXT NOT NULL DEFAULT 'balanced'",
+    )?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS plugin_attachments (plugin_id TEXT NOT NULL, path TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL, PRIMARY KEY (plugin_id, path));\
          CREATE TABLE IF NOT EXISTS serial_progress (character_id INTEGER NOT NULL, plugin_id TEXT NOT NULL, scene_id TEXT NOT NULL, chapter INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', completed INTEGER NOT NULL DEFAULT 0, key_choice TEXT NOT NULL DEFAULT '', ending TEXT NOT NULL DEFAULT '', flags_json TEXT NOT NULL DEFAULT '[]', completed_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (character_id, plugin_id, scene_id));\
@@ -2147,6 +2156,16 @@ mod tests {
         let closeness: f64 = conn.query_row(
             "SELECT closeness FROM relationships WHERE character_id=1", [], |r| r.get(0)).unwrap();
         assert!((closeness - 0.05).abs() < 1e-9);
+        // 记性档位只加法补列：存量角色默认均衡，重复启动不改。
+        let tier: String = conn.query_row(
+            "SELECT memory_tier FROM characters WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(tier, "balanced");
+        drop(conn);
+        init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        let tier: String = conn.query_row(
+            "SELECT memory_tier FROM characters WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(tier, "balanced");
     }
 
     #[test]

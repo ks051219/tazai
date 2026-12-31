@@ -43,6 +43,45 @@ fun characterModeHint(mode: String): String = when (normalizeCharacterMode(mode)
     else -> "守晨昏，候归来：记忆、日记、成长、主动联系都开着。"
 }
 
+// ---------- 记性性格档位（五档，默认均衡） ----------
+
+/** 五档记性性格：内部 key to 人话档名，顺序即选择器展示顺序。 */
+val MEMORY_TIERS: List<Pair<String, String>> = listOf(
+    "strong" to "记得牢",
+    "forgetful" to "容易忘",
+    "sweet" to "只记甜蜜",
+    "grudging" to "记仇",
+    "balanced" to "均衡",
+)
+
+/** 档位归一：认 key 与中文档名，不认识/为空一律均衡（旧后端默认）。 */
+fun normalizeMemoryTier(raw: String): String = when (raw.trim().lowercase()) {
+    "strong", "记得牢" -> "strong"
+    "forgetful", "容易忘", "健忘" -> "forgetful"
+    "sweet", "只记甜蜜" -> "sweet"
+    "grudging", "记仇", "有点记仇" -> "grudging"
+    else -> "balanced"
+}
+
+fun memoryTierLabel(tier: String): String =
+    MEMORY_TIERS.firstOrNull { it.first == normalizeMemoryTier(tier) }?.second ?: "均衡"
+
+/** 每档一句话人话说明（不露任何数字）。 */
+fun memoryTierHint(tier: String): String = when (normalizeMemoryTier(tier)) {
+    "strong" -> "说过的事都记得，小事也不容易忘。"
+    "forgetful" -> "小事转头就忘，不翻旧账，只有要紧事留得住。"
+    "sweet" -> "开心的事记得牢牢的，不愉快很快翻篇。"
+    "grudging" -> "受的委屈记得清清楚楚，哄好了才慢慢放下。"
+    else -> "重要的事记得住，小事慢慢淡去。"
+}
+
+/** 角色/预览对象里读 memory_tier（兼容 memory_personality 字段名）。 */
+fun parseMemoryTier(o: JSONObject): String {
+    val direct = o.optSafeText("memory_tier").trim()
+    if (direct.isNotEmpty()) return normalizeMemoryTier(direct)
+    return normalizeMemoryTier(o.optSafeText("memory_personality").trim())
+}
+
 /**
  * 模式单项开关（资料页可逐个改，改动不改变预设名）。
  * randomEvents / hearts / lifeEvents 三个开关互相独立（0.1.17 拆分）：

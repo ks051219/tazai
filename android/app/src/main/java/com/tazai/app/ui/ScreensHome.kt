@@ -97,10 +97,11 @@ fun CharacterListScreen(
     val displayCharacters = remember(characters, journalMode) {
         if (journalMode) characters else characters.withIndex()
             .sortedWith(
-                compareByDescending<IndexedValue<CharacterItem>>(
-                    nullsLast(),
-                ) { parseMessageTimeMillis(it.value.lastMessageAt) }
-                    .thenBy { it.index }
+                // 无消息/时间解析不了按最小值沉底（compareByDescending
+                // 配 nullsLast() 不但推不出类型，语义还会把空值顶到最前）。
+                compareByDescending<IndexedValue<CharacterItem>> {
+                    parseMessageTimeMillis(it.value.lastMessageAt) ?: Long.MIN_VALUE
+                }.thenBy { it.index }
             )
             .map { it.value }
     }
@@ -487,6 +488,8 @@ fun CreateCharacterScreen(
     var metDate by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("long") }
     var modeSwitches by remember { mutableStateOf(defaultModeSwitches("long")) }
+    // 记性性格档位：性格步可选五档，默认均衡。
+    var memoryTier by remember { mutableStateOf("balanced") }
     var saving by remember { mutableStateOf(false) }
     var templates by remember { mutableStateOf<List<PluginTemplateInfo>>(emptyList()) }
     val scope = rememberCoroutineScope()
@@ -509,6 +512,7 @@ fun CreateCharacterScreen(
                 Api.createCharacter(
                     name.trim(), ageInt, summary.trim(), description,
                     relationship.trim(), confirmedGender, metDate.trim(), mode, modeSwitches,
+                    memoryTier,
                 )
             }.onSuccess { onDone(it) }
                 .onFailure { showMessage(friendlyError(it, t("创建失败。"))) }
@@ -555,6 +559,9 @@ fun CreateCharacterScreen(
                 t("比如：清冷、嘴硬心软，熟了之后很粘人"),
                 singleLine = false, minLines = 2,
             )
+            Spacer(Modifier.height(10.dp))
+            MemoryTierPicker(memoryTier) { memoryTier = it }
+            Spacer(Modifier.height(10.dp))
             LabeledField(
                 t("有什么小习惯？"), habits, { habits = it },
                 t("比如：紧张时捏衣角，睡前要喝热牛奶"),
@@ -822,6 +829,9 @@ private fun ImportPreviewCard(
             t("这张卡没有世界书")
         }
         lines += "正则 ${preview.regexRules} 条（只在剧场生效）"
+        // 记性性格：卡里写了按卡的，没写显示均衡默认。
+        lines += t("记性性格：") + t(com.tazai.app.data.memoryTierLabel(preview.memoryTier)) +
+            if (preview.memoryTier == "balanced") t("（默认）") else ""
         // 状态栏识别结果写全（0.1.1 定版）。
         lines += when {
             preview.statusNote.isNotBlank() -> "状态栏：${preview.statusNote}"

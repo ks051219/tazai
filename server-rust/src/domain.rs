@@ -1868,6 +1868,91 @@ pub fn decayed_strength(strength: f64, importance: f64, days: f64) -> f64 {
     clamp01(decayed.max(floor))
 }
 
+// ---------- 记性性格档位（五档，角色自带） ----------
+//
+// 每位 TA 出生时定一档记性性格，存 characters.memory_tier，默认
+// balanced（均衡）。档位只给四项倍率（衰减/重要性/正面/负面），
+// 与扩展包 memory_traits 的同名倍率相乘后钳制 0..3（与扩展包
+// 倍率同口径），再进现有衰减/重要性公式；界面只露人话档名，
+// 不露数字。成长路线不读档位。
+
+/// 档位内部 key 全表（顺序即界面展示顺序，均衡居中默认）。
+pub const MEMORY_TIERS: [&str; 5] =
+    ["strong", "forgetful", "sweet", "grudging", "balanced"];
+
+/// 档位归一：认内部 key 与中文档名（角色包/酒馆卡兼容写法）；
+/// 不认识/为空一律 balanced（存量与旧备份默认均衡）。
+pub fn normalize_memory_tier(raw: &str) -> &'static str {
+    match raw.trim().to_lowercase().as_str() {
+        "strong" | "记得牢" => "strong",
+        "forgetful" | "容易忘" | "健忘" => "forgetful",
+        "sweet" | "只记甜蜜" => "sweet",
+        "grudging" | "记仇" | "有点记仇" => "grudging",
+        _ => "balanced",
+    }
+}
+
+/// 档位是否写对了（接口/备份校验用）：空串算没写（走默认），
+/// 写了就必须是五档 key 或中文档名之一。
+pub fn memory_tier_known(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_lowercase().as_str(),
+        "" | "strong" | "forgetful" | "sweet" | "grudging" | "balanced"
+            | "记得牢" | "容易忘" | "健忘" | "只记甜蜜" | "记仇" | "有点记仇" | "均衡"
+    )
+}
+
+/// 一档记性性格的四项倍率（1=现状默认行为）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MemoryTierWeights {
+    /// 衰减速度：越大忘得越快（乘进衰减天数）。
+    pub decay_rate: f64,
+    /// 重要性权重：新记忆落库重要度倍率。
+    pub importance_weight: f64,
+    /// 正面（甜蜜）记忆权重。
+    pub positive_weight: f64,
+    /// 负面记忆权重（记仇程度）。
+    pub negative_weight: f64,
+}
+
+/// 档位倍率表：温和取值，扩展包 memory_traits 还能在其上叠加。
+pub fn memory_tier_weights(tier: &str) -> MemoryTierWeights {
+    match normalize_memory_tier(tier) {
+        // 记得牢：衰减减半，要紧事与好坏都记得更重。
+        "strong" => MemoryTierWeights {
+            decay_rate: 0.5, importance_weight: 1.3,
+            positive_weight: 1.15, negative_weight: 1.15,
+        },
+        // 容易忘：衰减近乎翻倍，新记忆重要度打折，不翻旧账。
+        "forgetful" => MemoryTierWeights {
+            decay_rate: 1.8, importance_weight: 0.75,
+            positive_weight: 0.85, negative_weight: 0.85,
+        },
+        // 只记甜蜜：好事加倍记牢，不愉快很快翻篇。
+        "sweet" => MemoryTierWeights {
+            decay_rate: 0.85, importance_weight: 1.0,
+            positive_weight: 1.5, negative_weight: 0.4,
+        },
+        // 记仇：委屈记得重，好事反而记不牢，哄好了才放下。
+        "grudging" => MemoryTierWeights {
+            decay_rate: 0.85, importance_weight: 1.0,
+            positive_weight: 0.7, negative_weight: 1.6,
+        },
+        _ => MemoryTierWeights {
+            decay_rate: 1.0, importance_weight: 1.0,
+            positive_weight: 1.0, negative_weight: 1.0,
+        },
+    }
+}
+
+/// 档位倍率 × 扩展包倍率后钳制（0..3，与扩展包倍率同口径）；
+/// 非有限值按 1 处理，绝不让坏倍率把记忆公式带崩。
+pub fn combined_memory_weight(tier_weight: f64, trait_weight: f64) -> f64 {
+    let t = if tier_weight.is_finite() { tier_weight } else { 1.0 };
+    let p = if trait_weight.is_finite() { trait_weight } else { 1.0 };
+    (t * p).clamp(0.0, 3.0)
+}
+
 /// 两条记忆是否算同一条（去重用）：归一化相同/互含，或二元组重合度高。
 pub fn memory_similar(a: &str, b: &str) -> bool {
     let norm = |s: &str| -> String {
@@ -4579,6 +4664,49 @@ mod tests {
         // 缺省走 UTC+8 也能产出文本
         assert!(resolve_time_context(None).contains("现在是"));
         assert!(resolve_time_context(Some("2026-12-28 15:05")).contains("星期一"));
+    }
+
+    #[test]
+    fn memory_tier_mapping_and_weights() {
+        // 五档 key 与中文档名都认；不认识/为空回均衡默认。
+        for (raw, tier) in [
+            ("strong", "strong"), ("记得牢", "strong"),
+            ("forgetful", "forgetful"), ("容易忘", "forgetful"),
+            ("sweet", "sweet"), ("只记甜蜜", "sweet"),
+            ("grudging", "grudging"), ("记仇", "grudging"),
+            ("balanced", "balanced"), ("均衡", "balanced"),
+            ("", "balanced"), ("turbo", "balanced"), (" STRONG ", "strong"),
+        ] {
+            assert_eq!(normalize_memory_tier(raw), tier, "{raw}");
+        }
+        assert!(memory_tier_known("sweet") && memory_tier_known("记仇"));
+        assert!(memory_tier_known(""));
+        assert!(!memory_tier_known("turbo"));
+        // 均衡档全 1 = 现状行为；其余档方向正确。
+        let b = memory_tier_weights("balanced");
+        assert_eq!((b.decay_rate, b.importance_weight,
+                    b.positive_weight, b.negative_weight), (1.0, 1.0, 1.0, 1.0));
+        assert!(memory_tier_weights("strong").decay_rate < 1.0);
+        assert!(memory_tier_weights("strong").importance_weight > 1.0);
+        assert!(memory_tier_weights("forgetful").decay_rate > 1.0);
+        assert!(memory_tier_weights("forgetful").importance_weight < 1.0);
+        let sweet = memory_tier_weights("sweet");
+        assert!(sweet.positive_weight > 1.0 && sweet.negative_weight < 1.0);
+        let grudging = memory_tier_weights("grudging");
+        assert!(grudging.negative_weight > 1.0 && grudging.positive_weight < 1.0);
+        // 与扩展包倍率相乘钳制 0..3；坏值按 1。
+        assert_eq!(combined_memory_weight(1.5, 2.0), 3.0);
+        assert_eq!(combined_memory_weight(0.4, 0.5), 0.2);
+        assert_eq!(combined_memory_weight(f64::NAN, 2.0), 2.0);
+        assert_eq!(combined_memory_weight(1.0, f64::INFINITY), 1.0);
+        // 档位进衰减公式的方向：记得牢衰减慢、容易忘衰减快。
+        let days = 30.0;
+        let strong = decayed_strength(
+            0.8, 0.5, days * memory_tier_weights("strong").decay_rate);
+        let balanced = decayed_strength(0.8, 0.5, days);
+        let forgetful = decayed_strength(
+            0.8, 0.5, days * memory_tier_weights("forgetful").decay_rate);
+        assert!(strong > balanced && balanced > forgetful);
     }
 
     #[test]

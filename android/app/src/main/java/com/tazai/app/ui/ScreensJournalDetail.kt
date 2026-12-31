@@ -103,6 +103,8 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        Spacer(Modifier.height(10.dp))
+        MemoryTierLine(detail?.memoryTier ?: character.memoryTier)
         if (detail != null) {
             Spacer(Modifier.height(14.dp))
             Text(

@@ -363,6 +363,8 @@ object Api {
         // 0.1.15 模式预设：mode + mode_switches 随创建发送。
         mode: String = "long",
         modeSwitches: ModeSwitches = defaultModeSwitches(mode),
+        // 记性性格档位：五档 key，默认均衡。
+        memoryTier: String = "balanced",
     ): CharacterDetail = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("name", name)
@@ -373,6 +375,7 @@ object Api {
             .put("gender", gender)
             .put("mode", normalizeCharacterMode(mode))
             .put("mode_switches", modeSwitches.toJson())
+            .put("memory_tier", normalizeMemoryTier(memoryTier))
         if (age != null) body.put("age", age)
         return@withContext parseCharacterDetail(JSONObject(request("POST", "/characters", body)))
     }

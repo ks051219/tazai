@@ -654,6 +654,108 @@ fn write_mode(
     Ok(())
 }
 
+/// 接口 memory_tier 字段：缺省/null/空串=不带（默认均衡）；
+/// 写了必须是五档 key（中文档名也认），写错 400 整单拒绝，
+/// 不悄悄回均衡让用户以为选上了。
+fn parse_memory_tier_field(body: &Value) -> Result<Option<String>, Response> {
+    match body.get("memory_tier") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) if v.trim().is_empty() => Ok(None),
+        Some(Value::String(v)) if memory_tier_known(v) => {
+            Ok(Some(normalize_memory_tier(v).to_string()))
+        }
+        Some(_) => Err(bad_request(
+            "memory_tier 只能是 strong（记得牢）、forgetful（容易忘）、sweet（只记甜蜜）、grudging（记仇）或 balanced（均衡），这次没有保存。",
+        )),
+    }
+}
+
+fn write_memory_tier(
+    conn: &Connection,
+    id: i64,
+    tier: &Option<String>,
+) -> Result<(), Response> {
+    if let Some(tier) = tier {
+        conn.execute(
+            "UPDATE characters SET memory_tier=?1 WHERE id=?2",
+            params![tier, id],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// 从任意 JSON 对象里读记性档位（角色包 manifest / 酒馆卡兼容）：
+/// memory_tier 与 memory_personality 两个字段名都认，值可以是
+/// key/中文档名，或 {tier|id|value: ...} 对象；读不出回均衡。
+fn memory_tier_of(obj: &Value) -> &'static str {
+    for key in ["memory_tier", "memory_personality"] {
+        match obj.get(key) {
+            Some(Value::String(v)) if memory_tier_known(v) && !v.trim().is_empty() => {
+                return normalize_memory_tier(v);
+            }
+            Some(Value::Object(inner)) => {
+                for inner_key in ["tier", "id", "value", "name"] {
+                    if let Some(Value::String(v)) = inner.get(inner_key) {
+                        if memory_tier_known(v) && !v.trim().is_empty() {
+                            return normalize_memory_tier(v);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    "balanced"
+}
+
+/// 角色包 manifest 的记性档位：顶层与 character 子对象都认。
+fn manifest_memory_tier(m: &Value) -> &'static str {
+    let top = memory_tier_of(m);
+    if top != "balanced" {
+        return top;
+    }
+    // 顶层写了 balanced 与没写同义；再看 character 子对象，
+    // 子对象写了具体档位以它为准。
+    match m.get("character") {
+        Some(character) => memory_tier_of(character),
+        None => "balanced",
+    }
+}
+
+/// 酒馆卡的记性档位：data.extensions / extensions / 顶层都认，
+/// 卡里没写回均衡（预览明示均衡默认）。
+fn card_memory_tier(card: &Value) -> &'static str {
+    let data = card.get("data").unwrap_or(card);
+    for obj in [
+        data.get("extensions"),
+        card.get("extensions"),
+        Some(data),
+        Some(card),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let tier = memory_tier_of(obj);
+        if tier != "balanced" {
+            return tier;
+        }
+    }
+    "balanced"
+}
+
+/// 某角色当前记性档位（衰减/记忆写入公式用）：读不出按均衡，
+/// 绝不因为档位坏了拖死聊天。
+fn character_memory_tier(conn: &Connection, character_id: i64) -> String {
+    conn.query_row(
+        "SELECT COALESCE(CAST(memory_tier AS TEXT),'balanced') FROM characters WHERE id=?1",
+        [character_id],
+        |r| r.get::<_, String>(0),
+    )
+    .map(|v| normalize_memory_tier(&v).to_string())
+    .unwrap_or_else(|_| "balanced".to_string())
+}
+
 struct CharacterRow {
     id: i64,
     name: String,
@@ -692,12 +794,14 @@ struct CharacterRow {
     mode: String,
     /// 0.1.15 生效开关（预设+显式覆盖合并后）。
     switches: ModeSwitches,
+    /// 记性性格档位 key（已归一，存量默认 balanced）。
+    memory_tier: String,
 }
 
 fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Response> {
     conn.query_row(
         "SELECT c.id,COALESCE(CAST(c.name AS TEXT),''),CAST(c.age AS INTEGER),COALESCE(CAST(c.summary AS TEXT),''),COALESCE(CAST(c.description AS TEXT),''),COALESCE(CAST(c.avatar_path AS TEXT),''),COALESCE(CAST(c.relationship AS TEXT),'陌生人'),COALESCE(CAST(c.gender AS TEXT),''),COALESCE(CAST(c.source AS TEXT),'manual'),COALESCE(CAST(c.theater_opening AS TEXT),''),COALESCE(CAST(c.alternate_greetings AS TEXT),'[]'),COALESCE(CAST(c.created_at AS TEXT),''),\
-                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]'),COALESCE(CAST(c.mode AS TEXT),'long'),COALESCE(CAST(c.mode_switches AS TEXT),'') \
+                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]'),COALESCE(CAST(c.mode AS TEXT),'long'),COALESCE(CAST(c.mode_switches AS TEXT),''),COALESCE(CAST(c.memory_tier AS TEXT),'balanced') \
          FROM characters c LEFT JOIN relationships r ON r.character_id=c.id WHERE c.id=?1",
         [id],
         |row| {
@@ -763,6 +867,7 @@ fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Re
                 mode: normalize_mode(&row.get::<_, String>(31)?).to_string(),
                 switches: switches_from_stored(
                     &row.get::<_, String>(31)?, &row.get::<_, String>(32)?),
+                memory_tier: normalize_memory_tier(&row.get::<_, String>(33)?).to_string(),
             })
         },
     )
@@ -1080,6 +1185,7 @@ fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
         "next_anniversary": next_anniversary,
         "mode": c.mode,
         "mode_switches": c.switches.to_json(),
+        "memory_tier": c.memory_tier,
     })
 }
 
@@ -1193,6 +1299,7 @@ fn character_detail(c: &CharacterRow) -> Value {
         // 0.1.15：模式与生效开关（前端模式选择/单项开关直接读）。
         obj.insert("mode".into(), json!(c.mode));
         obj.insert("mode_switches".into(), c.switches.to_json());
+        obj.insert("memory_tier".into(), json!(c.memory_tier));
     }
     detail
 }
@@ -1343,6 +1450,8 @@ async fn create_character(
     check_age(age)?;
     // 0.1.15 模式预设：先校验，写错整单拒绝不建半个角色。
     let mode_input = mode_input_of(&body, None)?;
+    // 记性性格档位：可选五档，缺省均衡；写错整单拒绝。
+    let memory_tier = parse_memory_tier_field(&body)?;
     let conn = state.conn()?;
     let description = opt_str(&body, "description").unwrap_or_default();
     let summary = opt_str(&body, "summary").unwrap_or_default();
@@ -1369,6 +1478,7 @@ async fn create_character(
         }
     }
     write_mode(&conn, id, &mode_input)?;
+    write_memory_tier(&conn, id, &memory_tier)?;
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
     Ok((StatusCode::CREATED, Json(character_detail(&c))).into_response())
 }
@@ -1517,6 +1627,8 @@ async fn import_preview(
         } else {
             card_instruction_warnings(&parsed.post_history_instructions)
         },
+        // 记性性格档位：卡里写了按卡的，没写均衡默认（预览明示）。
+        "memory_tier": card_memory_tier(&card),
     })))
 }
 
@@ -1544,6 +1656,11 @@ async fn import_character(
     check_age(age)?;
     // 0.1.15 导入时可选模式（确认页选），先校验再开事务。
     let mode_input = mode_input_of(&body, None)?;
+    // 记性档位：确认页带了以确认页为准，没带读卡内声明，再没写均衡。
+    let memory_tier = match parse_memory_tier_field(&body)? {
+        Some(tier) => Some(tier),
+        None => Some(card_memory_tier(&card).to_string()),
+    };
     let relationship = opt_text(&body, "relationship")
         .filter(|r| !r.trim().is_empty())
         .unwrap_or_else(|| "陌生人".into());
@@ -1592,6 +1709,7 @@ async fn import_character(
             &theater_opening,
         )?;
         write_mode(&tx, id, &mode_input)?;
+        write_memory_tier(&tx, id, &memory_tier)?;
         tx.execute("UPDATE characters SET alternate_greetings=?1 WHERE id=?2", params![alternate_json, id]).map_err(db_err)?;
         // 卡内指令原文存档；系统提示词勾选才注入（原口径）。
         // PHI 默认填入该角色剧场提示词（只在剧场注入），确认页可取消；
@@ -4125,9 +4243,14 @@ fn days_since(iso: &str) -> f64 {
 
 /// 对该角色全部记忆施加遗忘衰减并落库（不刷新 last_touched，否则衰减永远重置）。
 fn apply_memory_decay(conn: &Connection, character_id: i64) {
-    // 记忆性格包（0.1.12）：decay_rate 倍率，健忘衰减快、记仇衰减慢。
-    let decay_rate = crate::plugins::memory_traits_for_character(conn, character_id)
-        .map(|t| t.decay_rate).unwrap_or(1.0);
+    // 衰减倍率 = 记性档位 × 记忆性格包（0.1.12）decay_rate，
+    // 相乘钳制 0..3；没装包时只剩档位倍率，均衡档即现状。
+    let tier = memory_tier_weights(&character_memory_tier(conn, character_id));
+    let decay_rate = combined_memory_weight(
+        tier.decay_rate,
+        crate::plugins::memory_traits_for_character(conn, character_id)
+            .map(|t| t.decay_rate).unwrap_or(1.0),
+    );
     let rows: Vec<(i64, f64, f64, String)> = conn
         .prepare("SELECT id,importance,strength,last_touched FROM memories WHERE character_id=?1")
         .and_then(|mut stmt| {
@@ -7698,6 +7821,9 @@ fn character_extension_preview_json(conn: &Connection, m: &Value) -> Value {
         } else {
             ext_str(m, "signature_author")
         },
+        // 记性性格档位：manifest 的 memory_tier/memory_personality
+        // 兼容读取，没写均衡（预览明示，入住落库）。
+        "memory_tier": manifest_memory_tier(m),
         "core_anchor_count": ext_arr(m, "core_anchors").len(),
         "coverage": report.get("coverage").cloned().unwrap_or(Value::Null),
         "dropped": report.get("dropped").cloned().unwrap_or(json!([])),
@@ -7866,6 +7992,11 @@ async fn character_extension_install(
         .unwrap_or_else(|| "陌生人".into());
     // 0.1.15 入住时可选模式，先校验再开事务。
     let mode_input = mode_input_of(&body, None)?;
+    // 记性档位随包入住（manifest 声明），确认页带了以确认页为准。
+    let memory_tier = match parse_memory_tier_field(&body)? {
+        Some(tier) => Some(tier),
+        None => Some(manifest_memory_tier(&m).to_string()),
+    };
     let enable_rules = opt_bool(&body, "enable_theater_rules").unwrap_or(false);
     let enable_status = opt_bool(&body, "enable_status_fields").unwrap_or(false);
     let enable_regex = opt_bool(&body, "enable_regex_rules").unwrap_or(false);
@@ -7891,6 +8022,7 @@ async fn character_extension_install(
         openings.first().map(|s| s.as_str()).unwrap_or(""),
     )?;
     write_mode(&tx, id, &mode_input)?;
+    write_memory_tier(&tx, id, &memory_tier)?;
     let alternates: Vec<String> = openings.iter().skip(1).cloned().collect();
     tx.execute(
         "UPDATE characters SET alternate_greetings=?1 WHERE id=?2",
@@ -9666,19 +9798,28 @@ fn upsert_memory(
     importance: f64,
     level: Level,
 ) -> Result<bool, Response> {
-    // 记忆性格包（0.1.12）：重要性倍率 + 正/负向权重（记仇/只记甜蜜）。
-    let importance = match crate::plugins::memory_traits_for_character(conn, character_id) {
-        Some(t) => {
-            const NEG: &[&str] = &["吵", "委屈", "生气", "失望", "难过", "哭", "冷战", "误会", "伤心", "讨厌"];
-            const POS: &[&str] = &["开心", "喜欢", "礼物", "惊喜", "甜", "笑", "抱", "亲", "幸福", "感动"];
-            let sentiment = if NEG.iter().any(|k| content.contains(k)) {
-                t.negative_weight
-            } else if POS.iter().any(|k| content.contains(k)) {
-                t.positive_weight
-            } else { 1.0 };
-            clamp01(importance * t.importance_weight * sentiment)
-        }
-        None => importance,
+    // 重要性倍率 = 记性档位 × 记忆性格包（0.1.12），正/负向权重
+    // 同样相乘钳制 0..3（记仇/只记甜蜜）；没装包只剩档位倍率，
+    // 均衡档即现状（原样落库）。
+    let importance = {
+        const NEG: &[&str] = &["吵", "委屈", "生气", "失望", "难过", "哭", "冷战", "误会", "伤心", "讨厌"];
+        const POS: &[&str] = &["开心", "喜欢", "礼物", "惊喜", "甜", "笑", "抱", "亲", "幸福", "感动"];
+        let tier = memory_tier_weights(&character_memory_tier(conn, character_id));
+        let traits = crate::plugins::memory_traits_for_character(conn, character_id);
+        let (trait_importance, trait_positive, trait_negative) = match &traits {
+            Some(t) => (t.importance_weight, t.positive_weight, t.negative_weight),
+            None => (1.0, 1.0, 1.0),
+        };
+        let sentiment = if NEG.iter().any(|k| content.contains(k)) {
+            combined_memory_weight(tier.negative_weight, trait_negative)
+        } else if POS.iter().any(|k| content.contains(k)) {
+            combined_memory_weight(tier.positive_weight, trait_positive)
+        } else { 1.0 };
+        clamp01(
+            importance
+                * combined_memory_weight(tier.importance_weight, trait_importance)
+                * sentiment,
+        )
     };
     let existing: Vec<(i64, String)> = conn
         .prepare("SELECT id,content FROM memories WHERE character_id=?1")
@@ -12052,6 +12193,7 @@ fn export_character_json(
     exported["shared_moments"] = json!(life_line_export(conn, id, "shared_moments"));
     exported["mode"] = json!(c.mode);
     exported["mode_switches"] = c.switches.to_json();
+    exported["memory_tier"] = json!(c.memory_tier);
     if let Some(image) = avatar_image {
         exported["avatar_image"] = image;
     }
@@ -12560,6 +12702,17 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
             Some(_) => {
                 return Err(bad_request(&format!(
                     "{ctx} 的 mode_switches 类型不对，备份文件可能损坏，已取消导入（原有数据未改动）。"
+                )))
+            }
+        }
+        // 记性档位：旧备份无字段容错（导入默认均衡）；写了必须是
+        // 五档 key/中文档名，坏了整份拒绝不悄悄改记性。
+        match ch.get("memory_tier") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(v)) if memory_tier_known(v) => {}
+            Some(_) => {
+                return Err(bad_request(&format!(
+                    "{ctx} 的 memory_tier 取值不对，备份文件可能损坏，已取消导入（原有数据未改动）。"
                 )))
             }
         }
@@ -13116,6 +13269,12 @@ fn import_backup_value_inner(
                 imported_mode,
                 imported_switches.map(|s| s.to_json().to_string()).unwrap_or_default(),
             )))?;
+        }
+        {
+            // 记性档位恢复：旧备份无字段默认均衡（列默认值），
+            // 带了按备份值归一落库。
+            let imported_tier = normalize_memory_tier(&v_str(ch, "memory_tier")).to_string();
+            write_memory_tier(&tx, new_id, &Some(imported_tier))?;
         }
         {
             // 多开场白：空条目与超过上限的计数丢弃，不静默截断。
@@ -15758,6 +15917,61 @@ mod tests {
             assert!(validate_backup_value(&bad, "merge").is_err(), "{bad}");
         }
     }
+    #[test]
+    fn memory_tier_backup_roundtrip_and_compat() {
+        // 接口字段：缺省不带、五档/中文认、写错拒绝。
+        assert_eq!(parse_memory_tier_field(&json!({})).unwrap(), None);
+        assert_eq!(parse_memory_tier_field(&json!({"memory_tier": "sweet"})).unwrap(),
+                   Some("sweet".to_string()));
+        assert_eq!(parse_memory_tier_field(&json!({"memory_tier": "记仇"})).unwrap(),
+                   Some("grudging".to_string()));
+        assert!(parse_memory_tier_field(&json!({"memory_tier": "turbo"})).is_err());
+        // 角色包 manifest 两字段名 + 顶层/character 子对象都认。
+        assert_eq!(manifest_memory_tier(&json!({"memory_tier": "strong"})), "strong");
+        assert_eq!(manifest_memory_tier(
+            &json!({"memory_personality": "只记甜蜜"})), "sweet");
+        assert_eq!(manifest_memory_tier(
+            &json!({"character": {"memory_tier": "forgetful"}})), "forgetful");
+        assert_eq!(manifest_memory_tier(&json!({"character": {}})), "balanced");
+        // 酒馆卡 extensions 声明认，没写均衡默认。
+        assert_eq!(card_memory_tier(&json!(
+            {"data": {"extensions": {"memory_personality": "grudging"}}})), "grudging");
+        assert_eq!(card_memory_tier(&json!({"data": {"name": "甲"}})), "balanced");
+        // 备份往返：导出带档位，导入恢复；旧备份无字段默认均衡；
+        // 坏档位整份拒绝。
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-memory-tier-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let mut conn = open_conn(&db).unwrap();
+        conn.execute(
+            "INSERT INTO characters(name,memory_tier,created_at) \
+             VALUES('阿渔','grudging','t')", []).unwrap();
+        let cid = conn.last_insert_rowid();
+        let (exported, _) = export_character_json(&conn, &db, cid).unwrap().unwrap();
+        assert_eq!(exported["memory_tier"], "grudging");
+        let backup = json!({"app": "tazai", "backup_version": 1,
+                            "characters": [exported]});
+        let (imported, _, _) =
+            import_backup_value(&mut conn, &backup, "merge", &db).unwrap();
+        let restored = load_character(&conn, imported[0]).unwrap().unwrap();
+        assert_eq!(restored.memory_tier, "grudging");
+        assert_eq!(character_detail(&restored)["memory_tier"], "grudging");
+        assert_eq!(character_list_item(&conn, &restored)["memory_tier"], "grudging");
+        let legacy = json!({"app": "tazai", "backup_version": 1,
+                            "characters": [{"name": "旧角色"}]});
+        let (imported, _, _) =
+            import_backup_value(&mut conn, &legacy, "merge", &db).unwrap();
+        assert_eq!(load_character(&conn, imported[0]).unwrap().unwrap().memory_tier,
+                   "balanced");
+        let bad = json!({"app": "tazai", "backup_version": 1,
+                         "characters": [{"name": "甲", "memory_tier": "turbo"}]});
+        assert!(validate_backup_value(&bad, "merge").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn character_markdown_signature_initial_020() {
         // 角色包混合格式：人设/世界书/初始记忆写 MD，manifest 引用；

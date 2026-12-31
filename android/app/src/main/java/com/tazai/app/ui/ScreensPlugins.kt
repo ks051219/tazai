@@ -941,6 +941,8 @@ private fun CharacterExtensionMeta(preview: CharacterExtensionPreview) {
         Spacer(Modifier.height(6.dp))
         Text(preview.summary, style = MaterialTheme.typography.bodyMedium)
 }
+Spacer(Modifier.height(6.dp))
+MemoryTierLine(preview.memoryTier)
 Spacer(Modifier.height(10.dp))
 Text(
     "包里有：日常人设 ${preview.personaChars} 字、TA 日常 ${preview.lifeChars} 字、" +

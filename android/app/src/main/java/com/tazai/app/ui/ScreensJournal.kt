@@ -1113,6 +1113,9 @@ fun ProfileScreen(
                             { m, sw -> mode = m; modeSwitches = sw },
                             showSwitches = true,
                         )
+                        Spacer(Modifier.height(14.dp))
+                        // 记性性格出生时定档，资料页只读展示。
+                        MemoryTierLine(detail?.memoryTier ?: character.memoryTier)
                     }
                     Spacer(Modifier.height(12.dp))
                 }

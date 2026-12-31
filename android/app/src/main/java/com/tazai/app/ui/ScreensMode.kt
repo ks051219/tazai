@@ -22,10 +22,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tazai.app.data.CHARACTER_MODES
+import com.tazai.app.data.MEMORY_TIERS
 import com.tazai.app.data.ModeSwitches
 import com.tazai.app.data.characterModeHint
 import com.tazai.app.data.defaultModeSwitches
+import com.tazai.app.data.memoryTierHint
+import com.tazai.app.data.memoryTierLabel
 import com.tazai.app.data.normalizeCharacterMode
+import com.tazai.app.data.normalizeMemoryTier
 
 /**
  * 角色模式预设前端（0.1.15）：创建/导入确认选三档，资料页可改 + 单项开关。
@@ -57,6 +61,41 @@ fun ModePicker(
             ModeSwitchList(current, switches, onChange)
         }
     }
+}
+
+/**
+ * 记性性格五档选择（捏角色性格步）：默认均衡，只露人话档名与
+ * 一句话说明，不露数字。档位随创建发送，之后只读展示。
+ */
+@Composable
+fun MemoryTierPicker(tier: String, onChange: (String) -> Unit) {
+    val current = normalizeMemoryTier(tier)
+    Column {
+        Text(
+            t("记性是什么性格？"),
+            style = MaterialTheme.typography.labelMedium, color = Palette.Muted,
+        )
+        Spacer(Modifier.height(8.dp))
+        MEMORY_TIERS.forEach { (value, label) ->
+            ModeOptionRow(
+                label = t(label),
+                hint = t(memoryTierHint(value)),
+                selected = value == current,
+            ) { onChange(value) }
+        }
+    }
+}
+
+/** 记性性格只读一行（手账关系卡/资料页/导入预览共用口径）。 */
+@Composable
+fun MemoryTierLine(tier: String, showHint: Boolean = true) {
+    val label = t(memoryTierLabel(tier))
+    Text(
+        t("记性性格：") + label +
+            if (showHint) " · " + t(memoryTierHint(tier)) else "",
+        style = MaterialTheme.typography.bodySmall,
+        color = Palette.Muted,
+    )
 }
 
 /** 模式单项开关组（从 ModePicker 拆出，纯 UI，防大方法寄存器溢出）。 */
