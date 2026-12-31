@@ -573,7 +573,7 @@ data class MemoryGroups(
             fading.isEmpty() && archived.isEmpty()
 }
 
-/** 小剧场预设幕。locked 时 lockReason 说明为什么还不能演。 */
+/** 小剧场预设场景。locked 时 lockReason 说明为什么还不能演。 */
 data class TheaterScene(
     val id: String,
     val title: String,
@@ -581,16 +581,16 @@ data class TheaterScene(
     val level: String,
     val locked: Boolean,
     val lockReason: String,
-    /** 导入卡开场白幕：选幕页置顶突出，预设幕折叠次要。 */
+    /** 导入卡开场白场景：选场景页置顶突出，预设场景折叠次要。 */
     val isCardOpening: Boolean = false,
     /** 0.0.18 解锁门槛与类别：preset 原有预设 / date 约会 / unlocked 新场景。 */
     val minStage: Int = 0,
     val category: String = "preset",
     /** 来源：preset 预设 / user 自建 / plugin 插件 / card 卡片开场。 */
     val source: String = "preset",
-    /** 场景设定（编辑幕时回填）。 */
+    /** 场景设定（编辑场景时回填）。 */
     val prompt: String = "",
-    /** 连载（0.1.9）：章节序，0 = 普通幕不参与顺序解锁。 */
+    /** 连载（0.1.9）：章节序，0 = 普通场景不参与顺序解锁。 */
     val chapter: Int = 0,
     val goal: String = "",
     val completed: Boolean = false,
@@ -599,7 +599,7 @@ data class TheaterScene(
     val imagePath: String = "",
 )
 
-/** 连载已完成章节（选幕页进度区）。 */
+/** 连载已完成章节（选场景页进度区）。 */
 data class SerialCompletedChapter(
     val chapter: Int,
     val title: String,
@@ -616,7 +616,7 @@ data class SerialProgress(
     val endings: List<String> = emptyList(),
 )
 
-/** 本幕结算（0.1.9）：完成、关键选择、下一幕解锁或结局。 */
+/** 本场景结算（0.1.9）：完成、关键选择、下一个场景解锁或结局。 */
 data class TheaterSettlement(
     val chapter: Int,
     val title: String,
@@ -700,7 +700,7 @@ data class TheaterPersona(
     val pronoun: String = "",
 )
 
-/** 身份对象容错解析（列表与选幕共用）：旧后端缺 gender/pronoun 时为空。 */
+/** 身份对象容错解析（列表与选场景共用）：旧后端缺 gender/pronoun 时为空。 */
 fun parseTheaterPersona(o: JSONObject): TheaterPersona = TheaterPersona(
     id = o.optLong("id"),
     name = o.optSafeText("name"),
@@ -712,7 +712,7 @@ fun parseTheaterPersona(o: JSONObject): TheaterPersona = TheaterPersona(
 )
 data class TheaterGreeting(val index: Int, val preview: String, val locked: Boolean = false)
 
-/** 解析选幕开场预览（B批）：locked 时 preview 后端已遮蔽，前端再兜底一层。 */
+/** 解析选场景开场预览（B批）：locked 时 preview 后端已遮蔽，前端再兜底一层。 */
 fun parseTheaterGreeting(o: JSONObject, fallbackIndex: Int): TheaterGreeting =
     TheaterGreeting(
         index = o.optInt("index", fallbackIndex),
@@ -722,7 +722,7 @@ fun parseTheaterGreeting(o: JSONObject, fallbackIndex: Int): TheaterGreeting =
 
 const val LOCKED_GREETING_PREVIEW = "含剧场级内容"
 
-/** 选幕预览大卡文案：跟随所选开场；锁定开场只显示遮蔽文案，不露原文。 */
+/** 选场景预览大卡文案：跟随所选开场；锁定开场只显示遮蔽文案，不露原文。 */
 fun greetingPreviewText(
     greetings: List<TheaterGreeting>,
     greetingIndex: Int,
@@ -780,14 +780,14 @@ data class TheaterActiveSession(
 )
 data class TheaterResumeLine(val id: Long, val role: String, val content: String)
 
-/** 幕单 + 已删预设幕数量 + 身份/多开场/续演（0.0.23）。 */
+/** 场景单 + 已删预设场景数量 + 身份/多开场/续演（0.0.23）。 */
 data class TheaterSceneList(
     val scenes: List<TheaterScene>,
     val hiddenPresetCount: Int = 0,
     val personas: List<TheaterPersona> = emptyList(),
     val greetings: List<TheaterGreeting> = emptyList(),
     val activeSession: TheaterActiveSession? = null,
-    /** 剧场级内容是否对该角色可用；不可用时自定义幕不给「只在剧场」选项。 */
+    /** 剧场级内容是否对该角色可用；不可用时自定义场景不给「只在剧场」选项。 */
     val theaterLevelAvailable: Boolean = false,
     /** 全局选项开关（演出页本场临时开关以此为初值）。 */
     val choicesEnabled: Boolean = true,
@@ -1677,7 +1677,7 @@ fun parseTheaterScene(o: JSONObject): TheaterScene {
         level = normalizeLevel(o.optSafeText("level")),
         locked = o.optFlexibleBoolean("locked", false),
         lockReason = if (lockReason.isBlank()) "" else {
-            chineseErrorText(lockReason, "这一幕还锁着，暂时演不了。")
+            chineseErrorText(lockReason, "这一个场景还锁着，暂时演不了。")
         },
         isCardOpening = o.optFlexibleBoolean(
             "is_card_opening", id == "card_opening",
@@ -2082,7 +2082,7 @@ fun pluginCountsText(
     randomEvents: Int = 0, themes: Int = 0,
 ): String {
     val parts = mutableListOf<String>()
-    if (scenes > 0) parts += "剧场幕 $scenes"
+    if (scenes > 0) parts += "剧场场景 $scenes"
     if (world > 0) parts += "世界书 $world 条"
     if (packs > 0) parts += "词包 $packs"
     if (personality > 0) parts += "性格模板 $personality"

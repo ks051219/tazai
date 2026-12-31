@@ -73,7 +73,7 @@ class PluginsTest {
         val preview = parsePluginPreview(JSONObject("""{"id":"a.b"}"""))
         assertEquals(0, preview.sceneCount)
         assertEquals(0, preview.instructions.size)
-        assertEquals("剧场幕 1 · 词包 2", pluginCountsText(1, 0, 2, 0, 0))
+        assertEquals("剧场场景 1 · 词包 2", pluginCountsText(1, 0, 2, 0, 0))
         assertEquals("没有内容", pluginCountsText(0, 0, 0, 0, 0))
     }
 

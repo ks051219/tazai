@@ -621,7 +621,7 @@ fun ImportCharacterScreen(
                     Text("选一张角色卡", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "人设、示例对话和世界书都会带进来。卡里的开场白不会进日常聊天，会放进小剧场，之后在剧场选幕里就能演。日常聊天从你的第一句话开始。",
+                        "人设、示例对话和世界书都会带进来。卡里的开场白不会进日常聊天，会放进小剧场，之后在剧场选场景里就能演。日常聊天从你的第一句话开始。",
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                     Spacer(Modifier.height(14.dp))

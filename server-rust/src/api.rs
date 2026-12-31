@@ -892,7 +892,7 @@ fn sync_stage(conn: &Connection, c: &CharacterRow) -> i64 {
 
 
 /// 有效开场白列表（C 批 S4 孤儿处理）：主开场非空时 [主]+备选；
-/// 存量孤儿（主空备选有）直接用备选，选幕/开演索引都按这个列表走，
+/// 存量孤儿（主空备选有）直接用备选，选场景/开演索引都按这个列表走，
 /// 不出现「能选开场但没卡可开演」。
 fn effective_greetings(c: &CharacterRow) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
@@ -1518,7 +1518,7 @@ async fn import_character(
     let first_mes = if parsed.first_mes.trim().is_empty() {
         parsed.alternate_greetings.first().cloned().unwrap_or_default()
     } else { parsed.first_mes.clone() };
-    // 多开场白存原文宏，选幕时按本场身份展开；主开场已展开存 theater_opening。
+    // 多开场白存原文宏，选场景时按本场身份展开；主开场已展开存 theater_opening。
     let alternate_json = serde_json::to_string(&parsed.alternate_greetings).unwrap_or_else(|_| "[]".into());
     let theater_opening = expand_macros(&first_mes, &user_name, &parsed.name)
         .trim()
@@ -1890,7 +1890,7 @@ async fn update_character(
     let mut c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
     // 孤儿规范化：主开场为空且备选非空时，第一条备选提升为主开场
     // 并从备选移除（只改备选/只改主开场/存量孤儿保存时都统一收口；
-    // 删光主+备选则保持全空，选幕页无卡片开场幕）。
+    // 删光主+备选则保持全空，选场景页无卡片开场场景）。
     if c.theater_opening.trim().is_empty() && !c.alternate_greetings.is_empty() {
         let promoted = c.alternate_greetings[0].clone();
         let rest: Vec<String> = c.alternate_greetings[1..].to_vec();
@@ -3123,7 +3123,7 @@ fn merge_and_apply_status(
         if let Some((_, new_value)) = parsed.iter().rev().find(|(label, v)| {
             label.trim().eq_ignore_ascii_case(f.label.trim()) && !v.trim().is_empty()
         }) {
-            // 新值本身超本幕分级（如日常幕心情字段被写成剧场级内容）不应用、
+            // 新值本身超本场景分级（如日常幕心情字段被写成剧场级内容）不应用、
             // 不落库，保留旧值，防借普通字段名把剧场级内容带上屏。
             if allowed(status_field_level(&f.label, new_value)) {
                 value = truncate_chars(new_value.trim(), STATUS_FIELD_VALUE_MAX);
@@ -3139,7 +3139,7 @@ fn merge_and_apply_status(
         .iter()
         .filter(|(label, value)| {
             // S2：模型自创字段（不在已存字段里）按 label+value 定级过滤，
-            // 超本幕分级不返回；同名已存字段已在 custom_pairs 里（允许的）
+            // 超本场景分级不返回；同名已存字段已在 custom_pairs 里（允许的）
             // 或应丢弃（禁用/重标后超分级）。
             allowed(status_field_level(label, value))
                 && (!all.iter()
@@ -4496,7 +4496,7 @@ fn random_event_context(
     ) else {
         return String::new();
     };
-    let where_text = if scope == "theater" { "这一幕里" } else { "接下来的聊天里" };
+    let where_text = if scope == "theater" { "这一个场景里" } else { "接下来的聊天里" };
     format!(
         "【随机事件】{}。这是刚刚真实发生的小插曲，在{where_text}自然带出来、让它影响接下来一小段就好，不要生硬播报、不要每句都提，也不要编造与之冲突的版本。\n",
         expand_macros(event.text.trim(), user_name, &c.name)
@@ -6395,12 +6395,12 @@ fn check_level_unlocked(
     }
 }
 
-/// 已删除预设幕的 settings 键：存 scene id 的 JSON 数组（全局，不分角色）。
+/// 已删除预设场景的 settings 键：存 scene id 的 JSON 数组（全局，不分角色）。
 /// 删掉不可恢复，升级/重启/导入备份都不复活。
 const HIDDEN_PRESETS_KEY: &str = "hidden_preset_scenes";
 
-/// 读已删除预设幕 id 列表；缺失按空表，损坏记 ERROR 日志后按空表，
-/// 绝不拖死选幕页，也不能静默当成「没删过」。
+/// 读已删除预设场景 id 列表；缺失按空表，损坏记 ERROR 日志后按空表，
+/// 绝不拖死选场景页，也不能静默当成「没删过」。
 fn hidden_preset_ids(conn: &Connection) -> Vec<String> {
     let raw = get_setting(conn, HIDDEN_PRESETS_KEY);
     if raw.trim().is_empty() {
@@ -6412,7 +6412,7 @@ fn hidden_preset_ids(conn: &Connection) -> Vec<String> {
             log_conn_error(
                 conn,
                 "theater.presets",
-                &format!("已删除预设幕清单不是合法 JSON 数组，已按空处理：{e}"),
+                &format!("已删除预设场景清单不是合法 JSON 数组，已按空处理：{e}"),
             );
             Vec::new()
         }
@@ -6425,7 +6425,7 @@ fn set_hidden_preset_ids(conn: &Connection, ids: &[String]) -> Result<(), Respon
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))
 }
 
-/// 自建/编辑幕（0.1.8）：override_key 非空表示编辑预设/插件幕的用户版本，
+/// 自建/编辑场景（0.1.8）：override_key 非空表示编辑预设/扩展包场景的用户版本，
 /// 原幕进 hidden 清单隐藏；删掉用户版本后原幕仍隐藏（不可恢复）。
 #[derive(Clone)]
 struct UserScene {
@@ -6447,7 +6447,7 @@ fn load_user_scenes(conn: &Connection) -> Vec<UserScene> {
     ) {
         Ok(s) => s,
         Err(e) => {
-            log_conn_error(conn, "theater_user_scenes.load", &format!("自建幕整表查询失败：{e}"));
+            log_conn_error(conn, "theater_user_scenes.load", &format!("自建场景整表查询失败：{e}"));
             return Vec::new();
         }
     };
@@ -6464,7 +6464,7 @@ fn load_user_scenes(conn: &Connection) -> Vec<UserScene> {
     }) {
         Ok(m) => m,
         Err(e) => {
-            log_conn_error(conn, "theater_user_scenes.load", &format!("自建幕整表查询失败：{e}"));
+            log_conn_error(conn, "theater_user_scenes.load", &format!("自建场景整表查询失败：{e}"));
             return Vec::new();
         }
     };
@@ -6477,7 +6477,7 @@ fn load_user_scenes(conn: &Connection) -> Vec<UserScene> {
         }
     }
     if skipped > 0 {
-        log_conn_error(conn, "theater_user_scenes.load", &format!("有 {skipped} 条自建幕读不出，已跳过"));
+        log_conn_error(conn, "theater_user_scenes.load", &format!("有 {skipped} 条自建场景读不出，已跳过"));
     }
     scenes
 }
@@ -6498,7 +6498,7 @@ fn save_user_scene(
             params![title, subtitle, scene_prompt, level.as_str(), now, existing_id],
         ).map_err(db_err)?;
         if changed == 0 {
-            return Err(not_found("这一幕不存在了。"));
+            return Err(not_found("这一场景不存在了。"));
         }
         existing_id
     } else if !override_key.trim().is_empty() {
@@ -6509,7 +6509,7 @@ fn save_user_scene(
             ).map_err(db_err)?;
             existing.id
         } else {
-            // 编辑预设/插件幕：保留原幕阶段门槛，用户版本不绕过解锁。
+            // 编辑预设/扩展包场景：保留原幕阶段门槛，用户版本不绕过解锁。
             let min_stage = find_scene(override_key).map(|sc| sc.min_stage).unwrap_or(0);
             conn.execute(
                 "INSERT INTO theater_user_scenes(override_key,title,subtitle,scene_prompt,level,min_stage,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
@@ -6550,7 +6550,7 @@ fn export_user_scenes(conn: &Connection) -> Vec<Value> {
     })).collect()
 }
 
-/// 保存自建/编辑幕。编辑插件幕口径：存为用户版本并隐藏插件原幕，
+/// 保存自建/编辑场景。编辑扩展包场景口径：存为用户版本并隐藏插件原场景，
 /// 插件包本身不动；卸载插件不影响用户版本，删用户版本原幕不恢复。
 async fn theater_user_scene_save(
     State(state): State<Arc<AppState>>,
@@ -6565,10 +6565,10 @@ async fn theater_user_scene_save(
     let subtitle = opt_str(&body, "subtitle").map(|v| v.trim().to_string()).unwrap_or_default();
     let prompt = opt_str(&body, "prompt").map(|v| v.trim().to_string()).unwrap_or_default();
     if title.is_empty() {
-        return Err(bad_request("先给这一幕起个名字。"));
+        return Err(bad_request("先给这一个场景起个名字。"));
     }
     if prompt.is_empty() {
-        return Err(bad_request("写一句场景设定，幕才能拉开。"));
+        return Err(bad_request("写一句场景设定，场景才能开始。"));
     }
     let level = match opt_str(&body, "level") {
         Some(l) if !l.trim().is_empty() => {
@@ -6582,11 +6582,11 @@ async fn theater_user_scene_save(
     } else if scene_id.is_empty() || scene_id == "card_opening" {
         (None, String::new())
     } else {
-        // 只许编辑预设幕与插件幕；约会/解锁幕保持原样。
+        // 只许编辑预设场景与扩展包场景；约会/解锁幕保持原样。
         let editable = scene_id.starts_with("plugin:")
             || find_scene(&scene_id).map(|sc| sc.category == "preset").unwrap_or(false);
         if !editable {
-            return Err(bad_request("这一幕不能编辑，约会和关系解锁的幕保持原样。"));
+            return Err(bad_request("这一个场景不能编辑，约会和关系解锁的场景保持原样。"));
         }
         (None, scene_id.clone())
     };
@@ -6666,7 +6666,7 @@ async fn theater_persona_update(
     Ok(ok_json(json!({"ok": true})))
 }
 
-/// 选幕页可见的幕：只过滤 category=preset 的已删幕，
+/// 选场景页可见的场景：只过滤 category=preset 的已删场景，
 /// 约会（date）与解锁（unlocked）场景永远不受删除影响。
 fn visible_theater_scenes(hidden: &[String]) -> Vec<crate::domain::TheaterScene> {
     theater_scenes()
@@ -6675,7 +6675,7 @@ fn visible_theater_scenes(hidden: &[String]) -> Vec<crate::domain::TheaterScene>
         .collect()
 }
 
-/// 删除一幕预设（0.0.19）：只许删 category=preset，约会/解锁幕拒绝。
+/// 删除一个场景预设（0.0.19）：只许删 category=preset，约会/解锁幕拒绝。
 async fn theater_preset_delete(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
@@ -6690,15 +6690,15 @@ async fn theater_preset_delete(
         if load_character(&conn, id)?.is_none() {
             return Err(not_found("角色不存在。"));
         }
-        let user_id: i64 = rest.parse().map_err(|_| bad_request("这一幕的标识不对。"))?;
+        let user_id: i64 = rest.parse().map_err(|_| bad_request("这一个场景的标识不对。"))?;
         delete_user_scene(&conn, user_id)?;
         return Ok(ok_json(json!({
             "ok": true,
             "hidden_preset_count": hidden_preset_ids(&conn).len(),
         })));
     }
-    // 预设幕与插件幕都可删（hidden 清单，升级/重装不复活）；
-    // 约会/解锁幕不可删。插件幕用完整 id，旧清单的幕内 id 兼容。
+    // 预设场景与扩展包场景都可删（hidden 清单，升级/重装不复活）；
+    // 约会/解锁幕不可删。扩展包场景用完整 id，旧清单的场景内 id 兼容。
     let plugin_scene = scene_id.starts_with("plugin:")
         && crate::plugins::parse_scene_full_id(&scene_id)
             .map(|(pid, key)| {
@@ -6713,10 +6713,10 @@ async fn theater_preset_delete(
             .unwrap_or(false);
     if !plugin_scene {
         let scene = find_scene(&scene_id)
-            .ok_or_else(|| bad_request("没有这一幕，换一幕试试。"))?;
+            .ok_or_else(|| bad_request("没有这一个场景，换一个场景试试。"))?;
         if scene.category != "preset" {
             return Err(bad_request(
-                "只有预设幕和插件幕可以删除，约会和关系解锁的幕不受影响。",
+                "只有预设场景和扩展包场景可以删除，约会和关系解锁的场景不受影响。",
             ));
         }
     }
@@ -6904,7 +6904,7 @@ fn ensure_default_status_fields(conn: &Connection, c: &CharacterRow, level: Leve
         .cloned()
         .collect();
     if theater_level_available && level == Level::L2 && card_fields.is_empty() && !existing.is_empty() {
-        // 装后进 L2 幕：按已装插件的剧场级状态模板补种缺失字段（已有不重复）。
+        // 装后进 L2 场景：按已装插件的剧场级状态模板补种缺失字段（已有不重复）。
         for plugin in crate::plugins::plugins_for_character(conn, c.id) {
             for template in crate::plugins::status_templates_of(&plugin) {
                 for (label, value, lv) in &template.fields {
@@ -6954,13 +6954,13 @@ fn ensure_default_status_fields(conn: &Connection, c: &CharacterRow, level: Leve
         else if c.description.contains("清冷") { "平静，带一点疏离" }
         else if stage >= 3 { "放松，在你面前不设防" } else { "有点紧张，又忍不住期待" };
     let closeness = format!("{}/100", (c.closeness * 100.0).round() as i64);
-    let scene = if title.trim().is_empty() { "这一幕的场景里".to_string() } else { format!("《{}》里", title.trim()) };
+    let scene = if title.trim().is_empty() { "这一个场景的场景里".to_string() } else { format!("《{}》里", title.trim()) };
     let emotion = match level { Level::L2 => "心跳很快，呼吸发烫", Level::L1 => "心跳漏了一拍", Level::L0 => "自在，话比平时多" };
     let mut fields: Vec<(String, String, Level)> = vec![
         ("心情".to_string(), mood.to_string(), Level::L0),
         ("亲近".to_string(), closeness, Level::L0),
         ("场景".to_string(), scene, Level::L0),
-        ("衣着".to_string(), "合身得体，和这一幕相衬".to_string(), Level::L0),
+        ("衣着".to_string(), "合身得体，和这一个场景相衬".to_string(), Level::L0),
         ("情绪".to_string(), emotion.to_string(), Level::L0),
     ];
     if level == Level::L2 && theater_level_available {
@@ -7140,7 +7140,7 @@ async fn refresh_theater_summary_model(state: &AppState, character_id: i64, sess
     }
 }
 
-/// 单个开场白的选幕预览（S6）：按原文内容定级，level_lock_reason_for
+/// 单个开场白的选场景预览（S6）：按原文内容定级，level_lock_reason_for
 /// 判定锁定时 preview 遮蔽为解锁提示并标 locked:true，否则明文预览
 /// （剥状态段、展开宏、截 60 字）locked:false。主开场与备选同理。
 #[allow(clippy::too_many_arguments)]
@@ -7175,7 +7175,7 @@ fn greeting_preview_value(
 
 
 /// 已勾选生效的插件词包注入文本：按词包声明的分级过滤，
-/// 与世界书同口径（L2 词包只进剧场级幕，日常永不注入）。
+/// 与世界书同口径（L2 词包只进剧场级场景，日常永不注入）。
 fn plugin_pack_context(
     conn: &Connection,
     character_id: i64,
@@ -8275,11 +8275,11 @@ async fn theater_scenes_list(
     let (tl_global, tl_char) = theater_level_flags(&conn, id);
     let theater_level_available = crate::plugins::theater_level_available_for(&conn, id);
     let mut scenes: Vec<Value> = Vec::new();
-    // 导入卡开场白作为一幕排在最前；分寸 level 按开场白内容定
-    // （剧场级 L2/暧昧 L1/其余 L0），L1/L2 与预设幕一样按三条件锁定，
+    // 导入卡开场白作为一个场景排在最前；分寸 level 按开场白内容定
+    // （剧场级 L2/暧昧 L1/其余 L0），L1/L2 与预设场景一样按三条件锁定，
     // 锁定时副标题不露开场白原文。
-    // C 批 S4：存量孤儿（主空备选有）也下发卡片开场幕，按第一条
-    // 有效开场定级/预览；主+备选删光则不下发这一幕。
+    // C 批 S4：存量孤儿（主空备选有）也下发卡片开场场景，按第一条
+    // 有效开场定级/预览；主+备选删光则不下发这一个场景。
     if let Some(first_greeting) = effective_greetings(&c).first().copied() {
         let opening_level = theater_opening_level(&c);
         // 没装剧场级插件时 L2 卡片开场幕整幕隐藏（不是显示点不进去）。
@@ -8323,12 +8323,12 @@ async fn theater_scenes_list(
     let hidden = hidden_preset_ids(&conn);
     scenes.extend(visible_theater_scenes(&hidden).iter().map(|scene| {
         // 阶段门槛（0.0.18）：约会剧情亲近起、新场景交心起、专属场景专属起；
-        // 未解锁给自然提示，不做商城式锁定墙。原有预设幕 min_stage=0 不上锁。
+        // 未解锁给自然提示，不做商城式锁定墙。原有预设场景 min_stage=0 不上锁。
         let stage_reason = if stage < scene.min_stage {
             Some(match scene.category {
                 "date" => with_pronoun("再亲近一点，她会愿意约你一起做点什么。", &c.gender),
                 _ if scene.min_stage >= 4 => {
-                    "等你们成了只属于彼此的人，这一幕自然就来了。".to_string()
+                    "等你们成了只属于彼此的人，这一个场景自然就来了。".to_string()
                 }
                 _ => with_pronoun("再交心一点，她会愿意带你去这样的地方。", &c.gender),
             })
@@ -8352,13 +8352,13 @@ async fn theater_scenes_list(
             "prompt": scene.scene_prompt,
         })
     }));
-    // 自建/编辑幕（0.1.8）：排在预设幕之后、插件幕之前；L2 没装剧场级时隐藏。
+    // 自建/编辑场景（0.1.8）：排在预设场景之后、扩展包场景之前；L2 没装剧场级时隐藏。
     for scene in load_user_scenes(&conn) {
         if !theater_level_available && scene.level == Level::L2 {
             continue;
         }
         let stage_reason = if stage < scene.min_stage {
-            Some("再亲近一点，这一幕自然就来了。".to_string())
+            Some("再亲近一点，这一个场景自然就来了。".to_string())
         } else {
             None
         };
@@ -8379,8 +8379,8 @@ async fn theater_scenes_list(
             "prompt": scene.scene_prompt,
         }));
     }
-    // 插件幕（地基批）：该角色启用的插件幕排在预设幕之后，
-    // 阶段/分级锁定与预设幕同口径，副标题标明来源插件。
+    // 扩展包场景（地基批）：该角色启用的扩展包场景排在预设场景之后，
+    // 阶段/分级锁定与预设场景同口径，副标题标明来源插件。
     for plugin in crate::plugins::plugins_for_character(&conn, id) {
         let plugin_scenes = crate::plugins::scenes_of(&plugin);
         let completed_ids = crate::plugins::completed_scene_ids(&conn, id, &plugin.id);
@@ -8390,7 +8390,7 @@ async fn theater_scenes_list(
             if !theater_level_available && scene.level == Level::L2 {
                 continue;
             }
-            // 已删插件幕不复活：hidden 存完整 id，旧清单存幕内 id 兼容。
+            // 已删扩展包场景不复活：hidden 存完整 id，旧清单存场景内 id 兼容。
             if hidden.iter().any(|h| {
                 h == &crate::plugins::scene_full_id(&scene.plugin_id, &scene.scene_id)
                     || h == &scene.scene_id
@@ -8398,7 +8398,7 @@ async fn theater_scenes_list(
                 continue;
             }
             let stage_reason = if stage < scene.min_stage {
-                Some("再亲近一点，这一幕自然就来了。".to_string())
+                Some("再亲近一点，这一个场景自然就来了。".to_string())
             } else {
                 None
             };
@@ -8432,7 +8432,7 @@ async fn theater_scenes_list(
             }));
         }
     }
-    // 0.0.23：身份列表、多开场白、未结束的存档（续演）一并下发选幕页。
+    // 0.0.23：身份列表、多开场白、未结束的存档（续演）一并下发选场景页。
     // S6 连带：每个开场（含主开场）按原文定级，锁定时 preview 遮蔽，
     // 不再明文下发绕过卡副标题的遮蔽。
     let user_name = user_name_of(&conn);
@@ -8463,13 +8463,13 @@ async fn theater_scenes_list(
         "active_session": active_session,
         // 全局选项开关（演出页本场临时开关以此为初值，离开恢复）。
         "choices_enabled": theater_choices_enabled(&conn),
-        // 连载进度与结局收集（选幕页可见）。
+        // 连载进度与结局收集（选场景页可见）。
         "serial_progress": crate::plugins::serial_progress_json(&conn, id),
     })))
 }
 
-/// 连载上下文（0.1.9）：本幕目标/结束条件/可记录旗标 + 之前章节
-/// 已记录的选择。普通预设幕/自建幕/卡片开场为 None，不受影响。
+/// 连载上下文（0.1.9）：本场景目标/结束条件/可记录旗标 + 之前章节
+/// 已记录的选择。普通预设场景/自建场景/卡片开场为 None，不受影响。
 #[derive(Clone, Default)]
 struct SerialContext {
     chapter: i64,
@@ -8505,7 +8505,7 @@ async fn supplement_theater_choices(
     }
     let _ = character_id;
     let system = "你是小剧场选项生成器。根据刚演完的这一段，给对方 3 个接下来可以说的话或动作：每个不超过 12 个字、一行说完；三个走向不同（一个追问、一个表态、一个动作推进）；贴合刚发生的剧情，禁止复述对方刚说的话。只输出一个 JSON 数组，如 [\"选项一\",\"选项二\",\"选项三\"]，不要输出其它文字。";
-    let user = format!("这一幕：《{}》\n刚演完的这一段：\n{}",
+    let user = format!("这一个场景：《{}》\n刚演完的这一段：\n{}",
         truncate_chars(title, 60), truncate_chars(reply, 900));
     let messages = assemble_prompt(system, &[("user".to_string(), user)]);
     match call_model_background(state, "theater.choices", &profiles, messages).await {
@@ -8595,10 +8595,10 @@ async fn theater_turn(
                      history.last().map(|(_, content)| content.as_str()).unwrap_or("")),
             &user_name));
         system.push_str(&with_pronoun(
-            "你就是她本人，沉浸在这一幕里，不要跳出角色，不要提自己是 AI 或模型。\n【长度与节奏】每轮 reply 写 300-600 字、4-8 个短段落：先一两句环境或动作旁白定场，再台词与动作交替推进，段落之间用空行分隔；不要一句话就停，也不要大段独白灌水，结尾留一个能让对方接的钩子（动作、问题或未说完的话）。\n【排版】旁白段以（开头、）结尾写动作神态与环境；台词段用「」包裹她说的话；旁白与台词分段交替，不要混在同一段。\n", &c.gender));
+            "你就是她本人，沉浸在这一个场景里，不要跳出角色，不要提自己是 AI 或模型。\n【长度与节奏】每轮 reply 写 300-600 字、4-8 个短段落：先一两句环境或动作旁白定场，再台词与动作交替推进，段落之间用空行分隔；不要一句话就停，也不要大段独白灌水，结尾留一个能让对方接的钩子（动作、问题或未说完的话）。\n【排版】旁白段以（开头、）结尾写动作神态与环境；台词段用「」包裹她说的话；旁白与台词分段交替，不要混在同一段。\n", &c.gender));
         system.push_str(&base_system_dynamic(c, local_time, false));
         if !persona.name.trim().is_empty() {
-            system.push_str(&format!("【本场身份】这一幕里对方是「{}」{}。只在这一幕里按这个身份演，日常关系不受影响。\n",
+            system.push_str(&format!("【本场身份】这一个场景里对方是「{}」{}。只在这一个场景里按这个身份演，日常关系不受影响。\n",
                 persona.name.trim(),
                 if persona.intro.trim().is_empty() { String::new() } else { format!("：{}", persona.intro.trim()) }));
         }
@@ -8606,7 +8606,7 @@ async fn theater_turn(
             system.push_str(&format!("【此前剧情摘要】{}\n顺着摘要与最近台词继续，不要重复已经演过的内容。\n", truncate_chars(summary.trim(), 2000)));
         }
         system.push_str(&format!(
-            "现在你们不在日常聊天，而是在演一幕小剧场：《{}》。\n【场景】{}\n",
+            "现在你们不在日常聊天，而是在演一个场景小剧场：《{}》。\n【场景】{}\n",
             expand_macros(title, &user_name, &c.name),
             expand_macros(scene_prompt, &user_name, &c.name)
         ));
@@ -8621,12 +8621,12 @@ async fn theater_turn(
                     labels.join("；")));
             }
             if !serial.goal.trim().is_empty() {
-                system.push_str(&format!("【本幕目标】{}\n",
+                system.push_str(&format!("【本场景目标】{}\n",
                     expand_macros(serial.goal.trim(), &user_name, &c.name)));
             }
             if !serial.end_condition.trim().is_empty() {
                 system.push_str(&format!(
-                    "【结束条件】{}\n朝着结束条件自然推进，不要提前收尾，也不要拖着不收。当这一轮 reply 里结束条件真的已经达成时，在 reply 正文最后另起一行只写【本幕完成】，再另起一行写【关键选择】一句话概括对方这一幕最关键的选择{}。没达成时绝不要写这些标记。\n",
+                    "【结束条件】{}\n朝着结束条件自然推进，不要提前收尾，也不要拖着不收。当这一轮 reply 里结束条件真的已经达成时，在 reply 正文最后另起一行只写【本场景完成】，再另起一行写【关键选择】一句话概括对方这一个场景最关键的选择{}。没达成时绝不要写这些标记。\n",
                     expand_macros(serial.end_condition.trim(), &user_name, &c.name),
                     if serial.flags.is_empty() { String::new() } else {
                         format!("；如果对方的选择命中了这些情况，再逐行写【旗标】id（可选 id：{}）",
@@ -8638,13 +8638,13 @@ async fn theater_turn(
         }
         match level {
             Level::L0 => system.push_str(
-                "这一幕是日常向的：保持日常分寸，温馨自然，不写超出日常分寸的内容。\n",
+                "这一个场景是日常向的：保持日常分寸，温馨自然，不写超出日常分寸的内容。\n",
             ),
             Level::L1 => system.push_str(
-                "这一幕是暧昧向的：可以亲昵、心跳、欲说还休，张力拉满；但不写剧场级细节，点到为止。\n",
+                "这一个场景是暧昧向的：可以亲昵、心跳、欲说还休，张力拉满；但不写剧场级细节，点到为止。\n",
             ),
             Level::L2 => {
-                system.push_str("这一幕是剧场级的：按这一幕的场景与双方关系自然推进。\n");
+                system.push_str("这一个场景是剧场级的：按这一个场景的场景与双方关系自然推进。\n");
             }
         }
         append_context(&mut system, &ctx);
@@ -8685,7 +8685,7 @@ async fn theater_turn(
     app_log(&state.db_path, "INFO", "theater.choices",
         &format!("source={} raw={} kept={} enabled={}",
             info.source.as_str(), info.raw_count, info.kept_count, choices_enabled));
-    // 连载标记先剥（只在连载幕认，普通幕标记当正文不结算）。
+    // 连载标记先剥（只在连载场景认，普通场景标记当正文不结算）。
     let (reply, markers) = if serial.as_ref()
         .map(|sc| !sc.end_condition.trim().is_empty()).unwrap_or(false) {
         parse_serial_markers(&reply)
@@ -8731,8 +8731,8 @@ async fn theater_turn(
     Ok(TheaterTurnOut { display, choices, status, markers, stream_truncated })
 }
 
-/// 开新幕前结束同角色旧 active 场（0.1.17）：以前多场 active 并存，
-/// 选幕页只下发最新一场，旧场成孤儿再也回不去。现在开新场自动
+/// 开新场景前结束同角色旧 active 场（0.1.17）：以前多场 active 并存，
+/// 选场景页只下发最新一场，旧场成孤儿再也回不去。现在开新场自动
 /// 结束旧场（台词保留、状态 ended），返回被结束的场次 id。
 fn end_active_theater_sessions(conn: &Connection, character_id: i64) -> Vec<i64> {
     let ids: Vec<i64> = conn
@@ -8778,26 +8778,26 @@ async fn theater_start(
             .unwrap_or_default();
         if is_card_opening && greeting_text.trim().is_empty() {
             return Err(bad_request(
-                "这张角色卡没有开场白，换一幕开始吧。",
+                "这张角色卡没有开场白，换一个场景开始吧。",
             ));
         }
-        // 预设幕打底，显式 title/prompt/level 可覆盖；无 scene_id 即自定义幕；
+        // 预设场景打底，显式 title/prompt/level 可覆盖；无 scene_id 即自定义场景；
         // card_opening 为卡片开场幕（L0 不锁，开场白本身即 opening）。
-        // 插件幕 id 形如 plugin:{plugin_id}:{scene_id}；插件没装/对该角色
-        // 已关闭/幕不存在都明确报错，不静默当自定义幕。
+        // 扩展包场景 id 形如 plugin:{plugin_id}:{scene_id}；插件没装/对该角色
+        // 已关闭/场景不存在都明确报错，不静默当自定义场景。
         let plugin_scene = match &scene_id {
             Some(sid) if sid.starts_with("plugin:") => {
                 let (plugin_id, scene_key) = crate::plugins::parse_scene_full_id(sid)
-                    .ok_or_else(|| bad_request("这一幕的标识不对，换一幕试试。"))?;
+                    .ok_or_else(|| bad_request("这一个场景的标识不对，换一个场景试试。"))?;
                 let plugin = crate::plugins::plugins_for_character(&conn, id)
                     .into_iter()
                     .find(|p| p.id == plugin_id)
-                    .ok_or_else(|| bad_request("这一幕来自的插件没有装，或已对这位角色关闭。"))?;
+                    .ok_or_else(|| bad_request("这一个场景来自的插件没有装，或已对这位角色关闭。"))?;
                 Some(
                     crate::plugins::scenes_of(&plugin)
                         .into_iter()
                         .find(|s| s.scene_id == scene_key)
-                        .ok_or_else(|| bad_request("插件里没有这一幕，换一幕试试。"))?,
+                        .ok_or_else(|| bad_request("插件里没有这一个场景，换一个场景试试。"))?,
                 )
             }
             _ => None,
@@ -8805,25 +8805,25 @@ async fn theater_start(
         let user_scene = match &scene_id {
             Some(sid) if sid.starts_with("user:") => {
                 let user_id: i64 = sid[5..].parse()
-                    .map_err(|_| bad_request("这一幕的标识不对，换一幕试试。"))?;
+                    .map_err(|_| bad_request("这一个场景的标识不对，换一个场景试试。"))?;
                 Some(load_user_scenes(&conn).into_iter().find(|sc| sc.id == user_id)
-                    .ok_or_else(|| bad_request("这一幕已经删掉了，换一幕试试。"))?)
+                    .ok_or_else(|| bad_request("这一场景已经删掉了，换一个场景试试。"))?)
             }
             _ => None,
         };
         let preset = match &scene_id {
             Some(sid) if sid != "card_opening" && plugin_scene.is_none() && user_scene.is_none() => Some(
-                find_scene(sid).ok_or_else(|| bad_request("没有这一幕，换一幕试试。"))?,
+                find_scene(sid).ok_or_else(|| bad_request("没有这一个场景，换一个场景试试。"))?,
             ),
             _ => None,
         };
-        // 已删除的预设幕不能开演（旧界面残留入口也拦住）。
+        // 已删除的预设场景不能开演（旧界面残留入口也拦住）。
         if let Some(p) = &preset {
             if p.category == "preset"
                 && hidden_preset_ids(&conn).iter().any(|h| h == p.id)
             {
                 return Err(bad_request(
-                    "这一幕预设已删除，不能恢复。",
+                    "这一个场景预设已删除，不能恢复。",
                 ));
             }
         }
@@ -8837,7 +8837,7 @@ async fn theater_start(
                 if is_card_opening {
                     "卡片开场".to_string()
                 } else {
-                    "即兴一幕".to_string()
+                    "即兴一个场景".to_string()
                 }
             });
         let scene_prompt = opt_str(&body, "prompt")
@@ -8857,7 +8857,7 @@ async fn theater_start(
                         &c.name,
                     ));
                     format!(
-                        "这一幕从角色卡的开场白开始，{}刚刚这样开口：{}。顺着这个场景和气氛继续演下去。",
+                        "这一个场景从角色卡的开场白开始，{}刚刚这样开口：{}。顺着这个场景和气氛继续演下去。",
                         pronoun_for_gender(&c.gender),
                         truncate_chars(clean.trim(), 1500)
                     )
@@ -8885,14 +8885,14 @@ async fn theater_start(
         } else {
             level
         };
-        // 已删的插件幕不能开演（hidden 清单继续生效，旧清单存幕内 id 兼容）。
+        // 已删的扩展包场景不能开演（hidden 清单继续生效，旧清单存场景内 id 兼容）。
         if let Some(p) = &plugin_scene {
             if hidden_preset_ids(&conn).iter().any(|h| {
                 h == &crate::plugins::scene_full_id(&p.plugin_id, &p.scene_id)
                     || h == &p.scene_id
             }) {
                 return Err(bad_request(
-                    "这一幕预设已删除，不能恢复。",
+                    "这一个场景预设已删除，不能恢复。",
                 ));
             }
         }
@@ -8906,7 +8906,7 @@ async fn theater_start(
                         match p.category {
                             "date" => "再亲近一点，她会愿意约你一起做点什么。",
                             _ if p.min_stage >= 4 => {
-                                "等你们成了只属于彼此的人，这一幕自然就来了。"
+                                "等你们成了只属于彼此的人，这一个场景自然就来了。"
                             }
                             _ => "再交心一点，她会愿意带你去这样的地方。",
                         },
@@ -8920,7 +8920,7 @@ async fn theater_start(
                 return Err(err(
                     StatusCode::FORBIDDEN,
                     "stage_locked",
-                    "再亲近一点，这一幕自然就来了。",
+                    "再亲近一点，这一个场景自然就来了。",
                 ));
             }
             // 连载顺序解锁（0.1.9）：未完成前一章不能跳章开演。
@@ -8939,7 +8939,7 @@ async fn theater_start(
                 return Err(err(
                     StatusCode::FORBIDDEN,
                     "stage_locked",
-                    "再亲近一点，这一幕自然就来了。",
+                    "再亲近一点，这一个场景自然就来了。",
                 ));
             }
         }
@@ -8947,7 +8947,7 @@ async fn theater_start(
         check_level_unlocked(&conn, &c, level)?;
         let persona = resolve_persona(&conn, &body);
         ensure_default_status_fields(&conn, &c, level, &title);
-        // 连载上下文与会话元数据（普通幕为空，不受影响）。
+        // 连载上下文与会话元数据（普通场景为空，不受影响）。
         let serial_ctx = plugin_scene.as_ref()
             .filter(|p| p.chapter >= 1 || !p.end_condition.trim().is_empty())
             .map(|p| SerialContext {
@@ -8987,7 +8987,7 @@ async fn theater_start(
         );
         let mut opening = apply_regex_rules(&clean, &regex_rules, 2, &user_name, &c.name);
         if opening.trim().is_empty() {
-            opening = with_pronoun("（她就在你面前，像是刚从那一幕里醒来，目光落在你身上。）", &c.gender);
+            opening = with_pronoun("（她就在你面前，像是刚从那一个场景里醒来，目光落在你身上。）", &c.gender);
         }
         let status = merge_and_apply_status(&conn, id, &parsed_status, &allowed);
         let choices = if choices_enabled_now {
@@ -8999,7 +8999,7 @@ async fn theater_start(
     } else {
         let history = vec![(
             "user".to_string(),
-            format!("（小剧场《{title}》开场，请你先开口，把我带进这一幕。）"),
+            format!("（小剧场《{title}》开场，请你先开口，把我带进这一个场景。）"),
         )];
         let out = theater_turn(
             &state,
@@ -9019,11 +9019,11 @@ async fn theater_start(
         (out.display, out.choices, out.status)
     };
     let conn = state.conn()?;
-    // 新幕开场已生成成功，这才结束旧 active 场；模型失败时旧场原样保留可续演。
+    // 新场景开场已生成成功，这才结束旧 active 场；模型失败时旧场原样保留可续演。
     let ended_previous = end_active_theater_sessions(&conn, id);
     if !ended_previous.is_empty() {
         app_log(&state.db_path, "INFO", "theater.start",
-            &format!("开新幕自动结束旧 active 场 character={id} sessions={ended_previous:?}"));
+            &format!("开新场景自动结束旧 active 场 character={id} sessions={ended_previous:?}"));
     }
     conn.execute(
         "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,persona_name,persona_desc,persona_gender,persona_pronoun,scene_id,plugin_id,chapter,goal,end_condition,flags_json,image_path,created_at,ended_at) \
@@ -9065,7 +9065,7 @@ async fn theater_start(
         "chapter": session_meta.2,
         "plugin_id": session_meta.1,
         "image_path": session_meta.6,
-        // 开新幕时被自动结束的旧场（前端可提示「上一幕已落幕」）。
+        // 开新场景时被自动结束的旧场（前端可提示「上一个场景已落幕」）。
         "ended_previous_session_ids": ended_previous,
     })))
 }
@@ -9131,7 +9131,7 @@ fn settlement_failure_value(chapter: i64, title: &str) -> Value {
         "title": title,
         "next_scene_id": Value::Null,
         "next_title": Value::Null,
-        "message": "这一幕演完了，但进度没能保存，下一章还没有解锁。请再发一句，或稍后重试。",
+        "message": "这一个场景演完了，但进度没能保存，下一章还没有解锁。请再发一句，或稍后重试。",
     })
 }
 
@@ -9163,7 +9163,7 @@ async fn theater_chat_core(
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
         let session = load_session(&conn, session_id)?
             .filter(|s| s.character_id == id)
-            .ok_or_else(|| not_found("这一幕不存在。"))?;
+            .ok_or_else(|| not_found("这一场景不存在。"))?;
         let settlement: Value = serde_json::from_str(&session.settlement_json)
             .unwrap_or(Value::Null);
         return Ok(ok_json(json!({
@@ -9182,9 +9182,9 @@ async fn theater_chat_core(
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
         let session = load_session(&conn, session_id)?
             .filter(|s| s.character_id == id)
-            .ok_or_else(|| not_found("这一幕不存在。"))?;
+            .ok_or_else(|| not_found("这一场景不存在。"))?;
         if session.status != "active" {
-            return Err(bad_request("这一幕已经结束了，重新开一幕吧。"));
+            return Err(bad_request("这一场景已经结束了，重新开一场景吧。"));
         }
         // 开关中途关掉也要拦：每轮复核分级。
         check_level_unlocked(&conn, &c, session.level)?;
@@ -9309,7 +9309,7 @@ async fn theater_chat_core(
         ],
     )
     .map_err(db_err)?;
-    // 连载结算（0.1.9）：模型标记 + 本幕有结束条件 + 未完成过，
+    // 连载结算（0.1.9）：模型标记 + 本场景有结束条件 + 未完成过，
     // 后端判定后记录进度/旗标/结局并解锁下一章。手动落幕不走这里。
     let mut settlement = Value::Null;
     let mut all_hit = hit_flags.clone();
@@ -9321,7 +9321,7 @@ async fn theater_chat_core(
         }
     }
     if markers.completed && !session.end_condition.trim().is_empty() && !session.completed {
-        // 下一章与结局名从已装插件幕里找（插件已卸则无下一章）。
+        // 下一章与结局名从已装扩展包场景里找（插件已卸则无下一章）。
         let (next_scene, ending) = crate::plugins::get_plugin(&conn, &session.plugin_id)
             .map(|plugin| {
                 let scenes = crate::plugins::scenes_of(&plugin);
@@ -9399,7 +9399,7 @@ async fn theater_chat_core(
             }
         }
     } else if all_hit.len() != hit_flags.len() {
-        // 旗标先累积在本场，结算时一并记录注入后续幕。
+        // 旗标先累积在本场，结算时一并记录注入后续场景。
         let _ = conn.execute(
             "UPDATE theater_sessions SET flags_json=?1 WHERE id=?2",
             params![session_flags_json(&declared_flags, &all_hit), session_id],
@@ -9439,9 +9439,9 @@ async fn theater_resume(
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
     let session = load_session(&conn, session_id)?
         .filter(|s| s.character_id == id)
-        .ok_or_else(|| not_found("这一幕不存在。"))?;
+        .ok_or_else(|| not_found("这一场景不存在。"))?;
     if session.status != "active" {
-        return Err(bad_request("这一幕已经结束了，重新开一幕吧。"));
+        return Err(bad_request("这一场景已经结束了，重新开一场景吧。"));
     }
     check_level_unlocked(&conn, &c, session.level)?;
     let lines: Vec<Value> = theater_lines(&conn, id, session_id).into_iter()
@@ -9500,7 +9500,7 @@ async fn theater_end(
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
     let session = load_session(&conn, session_id)?
         .filter(|s| s.character_id == id)
-        .ok_or_else(|| not_found("这一幕不存在。"))?;
+        .ok_or_else(|| not_found("这一场景不存在。"))?;
 
     let (tl_global, tl_char) = theater_level_flags(&conn, id);
     let l1_allowed = daily_level_allowed(Level::L1);
@@ -9514,17 +9514,17 @@ async fn theater_end(
         .map(|(_, _, content, _)| strip_status_bar(&content).0)
         .unwrap_or_default();
     let seed = (session_id.unsigned_abs() as usize + last_line.chars().count()) % 3;
-    let title_part = if session.title.trim().is_empty() { "刚才那一幕".to_string() }
+    let title_part = if session.title.trim().is_empty() { "刚才那一个场景".to_string() }
         else { format!("《{}》", session.title.trim()) };
     let afterglow = with_pronoun(&match (session.level, seed) {
         (Level::L2, 0) => format!("（她像是还没完全出戏，声音放得很轻）{title_part}……我还在回味呢。先陪我待一会儿，好不好？"),
         (Level::L2, 1) => format!("（她靠过来，呼吸还没平）{title_part}演完，我心里还烫着。别急着走。"),
-        (Level::L2, _) => format!("（她笑着躲开你的目光）{title_part}这一幕，我大概会记很久。"),
+        (Level::L2, _) => format!("（她笑着躲开你的目光）{title_part}这一个场景，我大概会记很久。"),
         (Level::L1, 0) => format!("（她脸还有点烫）{title_part}里那一下，我心跳还没平下来呢。"),
         (Level::L1, 1) => format!("（她抿着笑看你）{title_part}演得我有点入戏了，你呢？"),
         (Level::L1, _) => format!("（她轻轻呼了口气）{title_part}落幕了，可我还想和你多待会儿。"),
         (Level::L0, 0) => format!("{title_part}演得真开心，我还没出戏呢。接下来想聊点什么？"),
-        (Level::L0, 1) => format!("（她意犹未尽地笑）{title_part}这一幕，我喜欢。改天再续？"),
+        (Level::L0, 1) => format!("（她意犹未尽地笑）{title_part}这一个场景，我喜欢。改天再续？"),
         (Level::L0, _) => format!("{title_part}落幕啦。刚才有几处，我到现在还在想。"),
     }, &c.gender);
 
@@ -12337,7 +12337,7 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
                 }
             }
         }
-        // 已删预设幕清单：出现就必须是字符串数组。
+        // 已删预设场景清单：出现就必须是字符串数组。
         if let Some(v) = settings.get("hidden_preset_scenes").filter(|v| !v.is_null()) {
             let ok = v
                 .as_array()
@@ -12420,11 +12420,11 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
     };
     if user_scenes.len() > 500 {
         return Err(bad_request(
-            "备份里自建幕太多（超过 500 幕），已取消导入（原有数据未改动）。",
+            "备份里自建场景太多（超过 500 场景），已取消导入（原有数据未改动）。",
         ));
     }
     for (i, scene) in user_scenes.iter().enumerate() {
-        let ctx = format!("备份第 {} 幕自建幕", i + 1);
+        let ctx = format!("备份第 {} 个自建场景", i + 1);
         if !scene.is_object() {
             return Err(bad_request(&format!(
                 "{ctx} 数据不完整，文件可能损坏，已取消导入（原有数据未改动）。"
@@ -13966,8 +13966,8 @@ fn import_backup_value_inner(
             set_setting(&tx, "user_intro", &truncate_chars(v.trim(), 300))
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
         }
-        // 已删预设幕清单：只认现存 preset 幕 + 插件幕 id
-        // （拆分前已删的不能因主应用无此幕而丢弃、复活）；怪值忽略。
+        // 已删预设场景清单：只认现存 preset 幕 + 扩展包场景 id
+        // （拆分前已删的不能因主应用无此场景而丢弃、复活）；怪值忽略。
         if let Some(arr) = settings
             .get("hidden_preset_scenes")
             .and_then(|v| v.as_array())
@@ -13976,7 +13976,7 @@ fn import_backup_value_inner(
                 .iter()
                 .filter_map(|v| v.as_str())
                 .filter(|sid| {
-                    // 预设幕 id、插件幕完整 id，或旧清单的幕内 id（短 slug）。
+                    // 预设场景 id、扩展包场景完整 id，或旧清单的场景内 id（短 slug）。
                     find_scene(sid).map(|s| s.category == "preset").unwrap_or(false)
                         || (sid.starts_with("plugin:") && sid.len() <= 200)
                         || (!sid.is_empty()
@@ -14128,8 +14128,8 @@ fn import_backup_value_inner(
             }
         }
     }
-    // 自建幕导入：merge 按 override_key/标题+设定去重，replace 整表替换；
-    // override 的原幕同步进 hidden 清单，导入不复活已编辑掉的原幕。
+    // 自建场景导入：merge 按 override_key/标题+设定去重，replace 整表替换；
+    // override 的原幕同步进 hidden 清单，导入不复活已编辑掉的原场景。
     if let Some(scenes) = backup.get("theater_user_scenes").and_then(|v| v.as_array()) {
         if mode == "replace" {
             tx.execute("DELETE FROM theater_user_scenes", []).map_err(db_err)?;
@@ -14470,7 +14470,7 @@ mod tests {
             json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲"}],"model_profiles":{}}),
             json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","relationship_detail":[]}]}),
             // A 批补齐的校验清单：纪念日/关系事件/多开场白/情绪/身份/
-            // 已删预设幕/世界书深触发/摘要游标，类型坏了整份拒绝。
+            // 已删预设场景/世界书深触发/摘要游标，类型坏了整份拒绝。
             json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","anniversaries":"oops"}]}),
             json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","anniversaries":[{"title":"纪念日","month":{"x":1},"day":1}]}]}),
             json!({"app":"tazai","backup_version":1,"characters":[{"name":"甲","relationship_events":[42]}]}),
@@ -14610,7 +14610,7 @@ mod tests {
             "our_secret_base".to_string(),
         ];
         let visible = visible_theater_scenes(&hidden);
-        // 预设幕被删；约会与解锁幕即使误入清单也不受影响
+        // 预设场景被删；约会与解锁幕即使误入清单也不受影响
         assert!(!visible.iter().any(|s| s.id == "rainy_cafe"));
         assert!(visible.iter().any(|s| s.id == "date_cooking"));
         assert!(visible.iter().any(|s| s.id == "our_secret_base"));
@@ -14630,7 +14630,7 @@ mod tests {
         let id = save_user_scene(&conn, None, "", "天台晚风", "一起看晚霞", "在天台吹晚风。", Level::L0).unwrap();
         assert!(id > 0);
         assert_eq!(load_user_scenes(&conn).len(), 1);
-        // 编辑预设幕：存用户版本并隐藏原预设；再编辑更新同一行
+        // 编辑预设场景：存用户版本并隐藏原预设；再编辑更新同一行
         let oid = save_user_scene(&conn, None, "rainy_cafe", "雨天书店", "躲雨看书", "在书店躲雨。", Level::L1).unwrap();
         assert!(hidden_preset_ids(&conn).iter().any(|h| h == "rainy_cafe"));
         let oid2 = save_user_scene(&conn, None, "rainy_cafe", "雨天书店二", "躲雨看书", "在书店躲雨。", Level::L1).unwrap();
@@ -14643,7 +14643,7 @@ mod tests {
             "characters":[{"name":"甲"}], "theater_user_scenes": exported});
         import_backup_value(&mut conn, &backup, "merge", &db).unwrap();
         assert_eq!(load_user_scenes(&conn).len(), 2);
-        // 删除自建幕；删编辑版后原预设仍隐藏（不可恢复）
+        // 删除自建场景；删编辑版后原预设仍隐藏（不可恢复）
         assert!(delete_user_scene(&conn, id).unwrap());
         assert!(delete_user_scene(&conn, oid).unwrap());
         assert!(load_user_scenes(&conn).is_empty());
@@ -14828,7 +14828,7 @@ mod tests {
             "SELECT level FROM status_fields WHERE character_id=?1 AND label='性欲'", [cid], |r| r.get(0),
         ).unwrap();
         assert_eq!(stored, "L2");
-        // merge：L0 幕下模型自创剧场级字段不返回，同名已存剧场级字段不显示，
+        // merge：L0 场景下模型自创剧场级字段不返回，同名已存剧场级字段不显示，
         // 普通自创字段照常追加
         let parsed = vec![
             ("性欲".to_string(), "90".to_string()),
@@ -14843,7 +14843,7 @@ mod tests {
         let parsed2 = vec![("心情".to_string(), "满脑子精液".to_string())];
         let merged2 = merge_and_apply_status(&conn, cid, &parsed2, &|l| l == Level::L0);
         assert_eq!(merged2[0], ("心情".to_string(), "开心".to_string()));
-        // L2 幕下剧场级字段照常显示与更新
+        // L2 场景下剧场级字段照常显示与更新
         let merged3 = merge_and_apply_status(&conn, cid, &parsed, &|_| true);
         assert!(merged3.iter().any(|(l, v)| l == "性欲" && v == "90"), "{merged3:?}");
         assert!(merged3.iter().any(|(l, _)| l == "调教值"), "{merged3:?}");
@@ -15620,10 +15620,10 @@ mod tests {
         assert!(c.switches.random_events);
         assert!(random_event_context(
             &conn, &c, "chat", None, &|_| true, "seed", "我").contains("窗外下雨了"));
-        // 开新幕结束旧 active 场（只动同角色）
+        // 开新场景结束旧 active 场（只动同角色）
         conn.execute(
             "INSERT INTO theater_sessions(character_id,title,level,status,created_at) \
-             VALUES(?1,'旧幕','L0','active','t')", [cid]).unwrap();
+             VALUES(?1,'旧场景','L0','active','t')", [cid]).unwrap();
         let old_session = conn.last_insert_rowid();
         conn.execute(
             "INSERT INTO characters(name,created_at) VALUES('别人','t')", []).unwrap();

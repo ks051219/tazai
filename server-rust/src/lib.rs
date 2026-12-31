@@ -198,7 +198,7 @@ mod integration_tests {
                 "prompt_packs": [
                     {"id": "theater-instruction", "name": "剧场指令",
                      "kind": "instruction", "level": "L2",
-                     "content": "这一幕是剧场级的，沉浸演出，不跳出角色。"},
+                     "content": "这一个场景是剧场级的，沉浸演出，不跳出角色。"},
                     {"id": "main-pack", "name": "主词包", "kind": "jailbreak",
                      "level": "L2", "content": "【示例】剧场级指令示例，沉浸演出。"}
                 ],
@@ -307,7 +307,7 @@ mod integration_tests {
         let (status, msgs) = http("GET", &format!("/characters/{id}/messages?kind=daily"), None);
         assert_eq!(status, 200);
         assert_eq!(msgs.as_array().unwrap().len(), 0);
-        // 剧场幕列表第一幕是卡片开场，L0 不锁；无密钥也能开场（不调模型）
+        // 剧场场景列表第一个场景是卡片开场，L0 不锁；无密钥也能开场（不调模型）
         let (status, scenes) = http("GET", &format!("/characters/{id}/theater/scenes"), None);
         assert_eq!(status, 200);
         assert_eq!(scenes["scenes"][0]["id"], "card_opening");
@@ -421,17 +421,17 @@ mod integration_tests {
         assert_eq!(v["address_term"], "亲爱的");
         assert_eq!(v["closeness_text"], "亲密无间");
 
-        // 预设幕：L0/L1 不因分级锁，L2 双开关未开锁且有中文原因
+        // 预设场景：L0/L1 不因分级锁，L2 双开关未开锁且有中文原因
         let (status, scenes) = http("GET", &format!("/characters/{id}/theater/scenes"), None);
         assert_eq!(status, 200, "{scenes}");
         let scenes = scenes["scenes"].as_array().unwrap();
         assert!(scenes.iter().any(|s| s["level"] == "L0" && s["locked"] == false));
         assert!(scenes.iter().any(|s| s["level"] == "L1"));
-        // 去开关：剧场级幕不再因开关锁定（阶段锁定除外）。
+        // 去开关：剧场级场景不再因开关锁定（阶段锁定除外）。
         let l2 = scenes.iter().find(|s| s["level"] == "L2" && s["id"] != "night_market").unwrap().clone();
         assert_eq!(l2["locked"], false, "{l2}");
 
-        // 预设幕可删除（0.0.19）：删后幕单不再出现、开演被拦；不可恢复。
+        // 预设场景可删除（0.0.19）：删后场景单不再出现、开演被拦；不可恢复。
         // 约会/解锁幕不许删。
         let (status, v) = http(
             "POST",
@@ -470,7 +470,7 @@ mod integration_tests {
         assert!(!scenes2["scenes"].as_array().unwrap().iter()
             .any(|s| s["id"] == "night_market"));
 
-        // 去开关：L2 剧场级幕直接开演，无密钥停在 no_api_key，不再 403。
+        // 去开关：L2 剧场级场景直接开演，无密钥停在 no_api_key，不再 403。
         let (status, v) = http(
             "POST",
             &format!("/characters/{id}/theater/start"),
@@ -2073,7 +2073,7 @@ mod integration_tests {
     fn stage_unlock_events_and_backup() {
         let _guard = TEST_LOCK.lock().unwrap();
         // 朋友初始熟悉（阶段 1），手动改关系为恋人 -> 三维抬下限进交心，
-        // 手账留一条关系变化；约会幕解锁、专属幕仍锁。
+        // 手账留一条关系变化；约会场景解锁、专属幕仍锁。
         let (status, v) = http(
             "POST",
             "/characters",
@@ -2102,7 +2102,7 @@ mod integration_tests {
         assert_eq!(events[0]["from_stage"], 1);
         assert_eq!(events[0]["to_stage"], 3);
         assert!(events[0]["note"].as_str().unwrap().contains("交心"));
-        // 阶段锁的幕开演 -> 403 stage_locked（专属幕）
+        // 阶段锁的幕开演 -> 403 stage_locked（专属场景）
         let (_, scenes) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
         let exclusive = scenes["scenes"].as_array().unwrap().iter()
             .find(|x| x["min_stage"].as_i64().unwrap_or(0) >= 4).unwrap();
@@ -2333,7 +2333,7 @@ mod integration_tests {
         assert_eq!(detail["card_system_prompt_original"], "原版系统指令");
         assert_eq!(detail["met_date"], "2025-12-29");
         // 卡开场演出：状态栏用卡的，正文不混状态段，选项来自【选择】。
-        // S2：服从/兴奋按名定级 L2、亲密 L1，本幕 L0 只显示场景，
+        // S2：服从/兴奋按名定级 L2、亲密 L1，本场景 L0 只显示场景，
         // 剧场级字段不再整批按种入幕 L0 串进低分级场景。
         let (status, v) = http("POST", &format!("/characters/{cid}/theater/start"),
             Some(&json!({"scene_id": "card_opening"})));
@@ -3174,7 +3174,7 @@ mod integration_tests {
         assert_eq!(v["theater_opening"], "");
         assert_eq!(v["alternate_greetings"], json!([]));
         assert_eq!(v["has_theater_opening"], false);
-        // 删光：选幕页无卡片开场幕、无开场预览，开演被拒
+        // 删光：选场景页无卡片开场场景、无开场预览，开演被拒
         let (status, scenes) = http("GET", &format!("/characters/{id}/theater/scenes"), None);
         assert_eq!(status, 200);
         assert!(!scenes["scenes"]
@@ -3197,7 +3197,7 @@ mod integration_tests {
         assert_eq!(status, 200, "{v}");
         assert_eq!(v["theater_opening"], "新备选一");
         assert_eq!(v["alternate_greetings"], json!(["新备选二"]));
-        // 存量孤儿（主空备选有，备份导入进来）：选幕有卡、预览索引连续、能开演
+        // 存量孤儿（主空备选有，备份导入进来）：选场景有卡、预览索引连续、能开演
         let orphan_package = json!({
             "app": "tazai", "character_export_version": 1,
             "character": {
@@ -3326,12 +3326,12 @@ mod integration_tests {
             Some(&json!({"package": package, "enable_instructions": []})));
         assert_eq!(status, 201, "{v}");
         assert_eq!(v["enabled_instructions"].as_array().unwrap().len(), 0);
-        // 插件幕进选幕列表
+        // 扩展包场景进选场景列表
         let (status, scenes) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
         assert_eq!(status, 200);
         let scene = scenes["scenes"].as_array().unwrap().iter()
             .find(|s| s["id"] == "plugin:com.example.foundation:bookstore")
-            .expect("插件幕应出现在选幕页");
+            .expect("扩展包场景应出现在选场景页");
         assert_eq!(scene["category"], "plugin");
         assert_eq!(scene["locked"], false);
         // 状态字段模板应用
@@ -3342,7 +3342,7 @@ mod integration_tests {
         );
         assert_eq!(status, 200, "{v}");
         assert_eq!(v["added"], 1);
-        // 按角色关闭后选幕页不再出现，开演被拒
+        // 按角色关闭后选场景页不再出现，开演被拒
         let (status, _) = http(
             "PUT",
             &format!("/plugins/com.example.foundation/characters/{cid}"),
@@ -3431,7 +3431,7 @@ mod integration_tests {
         let (status, v) = http("POST", &format!("/characters/{cid}/chat"),
             Some(&json!({"text": "在吗"})));
         assert_eq!(status, 200, "{v}");
-        // 无开关：没装插件、没开任何开关，剧场级幕直接开演。
+        // 无开关：没装插件、没开任何开关，剧场级场景直接开演。
         let (status, v) = http("POST", &format!("/characters/{cid}/theater/start"),
             Some(&json!({"title": "甲幕", "prompt": "夜里长谈", "level": "L2"})));
         assert_eq!(status, 200, "{v}");
@@ -3552,7 +3552,7 @@ mod integration_tests {
         let cid = v["id"].as_i64().unwrap();
 
         // 没装剧场级插件：入口常驻，开关可写，自写词包默认空；
-        // 选幕无插件 L2 幕，界面文案无旧开关字样。
+        // 选场景无插件 L2 场景，界面文案无旧开关字样。
         let _ = http("PUT", "/settings", Some(&json!({
             "theater_level_global": false, "custom_prompt_pack": ""
         })));
@@ -3580,7 +3580,7 @@ mod integration_tests {
             &format!("/characters/{cid}/theater/start"),
             Some(&json!({"title":"自定义","prompt":"夜里","level":"L2"})),
         );
-        // 去开关：没装插件也能自己写剧场级幕开演（此处无模型密钥报 400，非开关拦截）。
+        // 去开关：没装插件也能自己写剧场级场景开演（此处无模型密钥报 400，非开关拦截）。
         assert_eq!(status, 400, "{v}");
         assert!(!v["error"]["message"].as_str().unwrap_or_default().contains("开关"), "{v}");
 
@@ -3610,7 +3610,7 @@ mod integration_tests {
             &format!("/status-fields/{}", field["id"].as_i64().unwrap()), None);
 
         // 装中性等价包（勾选两条词包，含旧 kind=jailbreak 兼容）：
-        // 开关、L2 幕、模板、词包编辑全通。
+        // 开关、L2 场景、模板、词包编辑全通。
         let (status, v) = http(
             "POST",
             "/plugins/install",
@@ -3625,7 +3625,7 @@ mod integration_tests {
         let (_, scenes) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
         let late = scenes["scenes"].as_array().unwrap().iter()
             .find(|s| s["id"] == "plugin:com.example.theater:late_talk")
-            .expect("装后应有剧场级幕");
+            .expect("装后应有剧场级场景");
         assert_eq!(late["locked"], false, "{late}");
         let (status, _) = http("PUT", "/settings", Some(&json!({"theater_level_global": true})));
         assert_eq!(status, 200);
@@ -3723,7 +3723,7 @@ mod integration_tests {
         install_theater_level_pack();
         let (_, v) = http("GET", "/settings", None);
         assert_eq!(v["theater_level_installed"], true, "{v}");
-        assert_eq!(v["prompt_pack"], "这一幕是剧场级的，沉浸演出，不跳出角色。", "{v}");
+        assert_eq!(v["prompt_pack"], "这一个场景是剧场级的，沉浸演出，不跳出角色。", "{v}");
         let (_, v) = http("GET", "/plugins", None);
         let theater_plugin = v["plugins"].as_array().unwrap().iter()
             .find(|p| p["id"] == "com.example.theater").unwrap();
@@ -3789,7 +3789,7 @@ mod integration_tests {
         assert_eq!(status, 200, "{v}");
         assert_eq!(v["mime"], "image/png");
 
-        // 选幕：第二章锁定、第一章带场景图与章节
+        // 选场景：第二章锁定、第一章带场景图与章节
         let (_, v) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
         let scenes = v["scenes"].as_array().unwrap();
         let ch1 = scenes.iter().find(|sc| sc["id"] == "plugin:com.example.serial:ch1").unwrap();
@@ -3802,7 +3802,7 @@ mod integration_tests {
         // 假模型：日常回复、开场、完成标记回复 + 后台任务的备用回复
         let ok = |content: &str| json!({"choices":[{"message":{"content": content}}]}).to_string();
         let opening = ok("{\"reply\":\"（她捏着信封）「花坛里埋着一样东西。」\",\"choices\":[\"现在就去\",\"明早再去\",\"先看信\"]}");
-        let done = ok("{\"reply\":\"（楼道灯灭了）「好，明早去。」\\n【本幕完成】\\n【关键选择】决定明早去花坛\\n【旗标】go_morning\",\"choices\":[\"回家吧\",\"再站会儿\",\"抱抱她\"]}");
+        let done = ok("{\"reply\":\"（楼道灯灭了）「好，明早去。」\\n【本场景完成】\\n【关键选择】决定明早去花坛\\n【旗标】go_morning\",\"choices\":[\"回家吧\",\"再站会儿\",\"抱抱她\"]}");
         let (port, _captured) = mock_model_server(vec![
             (200, ok("日常回复")), (200, opening.clone()), (200, done), (200, opening),
             (200, ok("{}")), (200, ok("{}")), (200, ok("{}")), (200, ok("{}")),
@@ -3848,7 +3848,7 @@ mod integration_tests {
         let (status, v) = http("POST", &format!("/characters/{cid}/theater/chat"),
             Some(&chat_body));
         assert_eq!(status, 200, "{v}");
-        assert!(!v["reply"].as_str().unwrap().contains("本幕完成"), "{v}");
+        assert!(!v["reply"].as_str().unwrap().contains("本场景完成"), "{v}");
         assert_eq!(v["settlement"]["completed"], true);
         assert_eq!(v["settlement"]["key_choice"], "决定明早去花坛");
         assert_eq!(v["settlement"]["next_scene_id"], "plugin:com.example.serial:ch2");
@@ -3858,7 +3858,7 @@ mod integration_tests {
         assert_eq!(status, 200, "{v}");
         assert_eq!(v["settlement"]["completed"], true);
 
-        // 选幕进度可见、第二章解锁
+        // 选场景进度可见、第二章解锁
         let (_, v) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
         let ch2 = v["scenes"].as_array().unwrap().iter()
             .find(|sc| sc["id"] == "plugin:com.example.serial:ch2").unwrap().clone();
@@ -4200,7 +4200,7 @@ mod integration_tests {
         let (_, v) = http("GET", "/settings", None);
         assert!(v.get("prompt_pack").is_some(), "全量 settings 不变");
 
-        // ---- 随机事件开关 + 开新幕结束旧 active 场 ----
+        // ---- 随机事件开关 + 开新场景结束旧 active 场 ----
         let card = json!({"name":"0117测试员","description":"开朗。",
             "first_mes":"（她推门进来）你来啦。"});
         let (status, v) = http("POST", "/characters/import",
@@ -4223,7 +4223,7 @@ mod integration_tests {
             Some(&json!({"scene_id":"card_opening"})));
         assert_eq!(status, 200, "{v2}");
         assert_eq!(v2["ended_previous_session_ids"], json!([first_session]),
-            "开新幕自动结束旧 active 场并在响应可知: {v2}");
+            "开新场景自动结束旧 active 场并在响应可知: {v2}");
         let (_, scenes) = http("GET", &format!("/characters/{cid}/theater/scenes"), None);
         assert_eq!(scenes["active_session"]["session_id"], v2["session_id"]);
         let _ = http("DELETE", &format!("/characters/{cid}"), None);

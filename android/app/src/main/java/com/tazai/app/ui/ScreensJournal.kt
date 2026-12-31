@@ -89,7 +89,7 @@ fun JournalScreen(
         // 点进手账即已读：更新提示/红点消失；同时后台检查自动日记。
         launch { runCatching { Api.journalSeen(character.id) } }
         launch { runCatching { Api.diariesAutoCheck() } }
-        // 0.1.0：后台预加载幕单，点进小剧场秒开。
+        // 0.1.0：后台预加载场景单，点进小剧场秒开。
         Api.prefetchTheaterScenes(character.id)
         runCatching { Api.character(character.id) }
             .onSuccess { detail = it }
@@ -161,7 +161,7 @@ fun JournalScreen(
                         )
                         add(JournalGridEntry(
                             "小剧场",
-                            if ((d?.stage ?: character.stage) >= 2) "一起演一幕" else "再亲近一点解锁",
+                            if ((d?.stage ?: character.stage) >= 2) "一起演一个场景" else "再亲近一点解锁",
                             onClick = onOpenTheater,
                         ))
                         add(JournalGridEntry("状态字段", "剧场状态栏", onClick = onOpenStatusFields))

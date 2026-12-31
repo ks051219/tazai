@@ -48,7 +48,7 @@ import com.tazai.app.data.TheaterScene
 import com.tazai.app.data.levelLabel
 
 /**
- * 选幕页重做（0.1.8，定稿设计稿）：第一步二选一「卡片开场 / 场景开场」，
+ * 选场景页重做（0.1.8，定稿设计稿）：第一步二选一「卡片开场 / 场景开场」，
  * 选完下面弹出左右滑卡；身份只留「我自己」+ 新增；底部固定摘要与开始。
  * 一屏内完成，滑卡居中、相邻露边、带计数。
  */
@@ -112,9 +112,9 @@ fun TheaterPickerScreen(
             Modifier.weight(1f).verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp),
         ) {
-            ScreenHeader("小剧场", "和${character.name}共同演出，日常之外的一幕", onBack)
+            ScreenHeader("小剧场", "和${character.name}共同演出，日常之外的一个场景", onBack)
             if (starting) LoadingRow("${character.pronoun}在入戏…")
-            else if (loadingScenes) LoadingRow("正在翻幕单…")
+            else if (loadingScenes) LoadingRow("正在翻场景单…")
 
             activeSession?.let { active ->
                 Row(
@@ -136,7 +136,7 @@ fun TheaterPickerScreen(
                             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                         )
                     }
-                    Text("继续这一幕 ›", color = Palette.Accent)
+                    Text("继续这一个场景 ›", color = Palette.Accent)
                 }
                 Spacer(Modifier.height(14.dp))
             }
@@ -152,7 +152,7 @@ fun TheaterPickerScreen(
                 ) { mode = "card" }
                 ModeCard(
                     title = "场景开场",
-                    hint = "挑一幕场景现编 · ${stageScenes.size} 幕",
+                    hint = "挑一个场景现编 · ${stageScenes.size} 个场景",
                     selected = mode == "scene",
                     modifier = Modifier.weight(1f),
                 ) { mode = "scene" }
@@ -257,11 +257,11 @@ fun TheaterPickerScreen(
     }
     sceneToDelete?.let { scene ->
         ConfirmDialog(
-            title = "删除这一幕？",
+            title = "删除这一个场景？",
             text = when (scene.source) {
-                "user" -> "「${scene.title}」是你自建的幕，删掉就没了，不能恢复。"
+                "user" -> "「${scene.title}」是你自建的场景，删掉就没了，不能恢复。"
                 "plugin" -> "「${scene.title}」来自插件，删掉后不再出现，不能恢复；插件包本身不动。"
-                else -> "「${scene.title}」将从幕单里移除，删了就没了，不能恢复。"
+                else -> "「${scene.title}」将从场景单里移除，删了就没了，不能恢复。"
             },
             confirmLabel = "删除",
             danger = true,
@@ -383,14 +383,14 @@ private fun ScenePager(
 ) {
     if (scenes.isEmpty()) {
         PaperCard {
-            Text("还没有场景幕", style = MaterialTheme.typography.titleMedium)
+            Text("还没有场景", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
             Text(
-                "可以自己新增一幕，写好场景设定就能开演。",
+                "可以自己新增一个场景，写好场景设定就能开演。",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = onAddScene) { Text("＋ 新增幕") }
+            OutlinedButton(onClick = onAddScene) { Text("＋ 新增场景") }
         }
         return
     }
@@ -413,7 +413,7 @@ private fun ScenePager(
                 .clip(RoundedCornerShape(18.dp)).background(Palette.Card)
                 .padding(18.dp),
         ) {
-            // 场景图（zip 附件）：选幕卡先看一眼这一幕的样子。
+            // 场景图（zip 附件）：选场景卡先看一眼这一个场景的样子。
             PluginSceneImage(
                 pluginId = scene.pluginId,
                 imagePath = scene.imagePath,
@@ -435,7 +435,7 @@ private fun ScenePager(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                scene.subtitle.ifBlank { "从这一幕演起" },
+                scene.subtitle.ifBlank { "从这一个场景演起" },
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 maxLines = 3, overflow = TextOverflow.Ellipsis,
             )
@@ -473,7 +473,7 @@ private fun ScenePager(
         }
     }
     PagerFooter(
-        current = pager.currentPage + 1, total = scenes.size, addLabel = "＋ 新增幕",
+        current = pager.currentPage + 1, total = scenes.size, addLabel = "＋ 新增场景",
         onAdd = onAddScene,
     )
 }
@@ -592,7 +592,7 @@ private fun PersonaChipRow(
     }
 }
 
-/** 新增/编辑一幕（0.1.8）：幕名、介绍、分寸三档（选中才显示说明）、场景设定。 */
+/** 新增/编辑一个场景（0.1.8）：场景名、介绍、分寸三档（选中才显示说明）、场景设定。 */
 @Composable
 private fun SceneEditorDialog(
     initial: TheaterScene?,
@@ -611,23 +611,23 @@ private fun SceneEditorDialog(
         if (theaterLevelAvailable || level == "L2") add("L2" to "只在剧场")
     }
     ThemedDialog(
-        title = if (initial == null) "新增一幕" else "编辑这一幕",
+        title = if (initial == null) "新增一个场景" else "编辑这一个场景",
         onDismiss = onDismiss,
         content = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             if (initial?.source == "plugin") {
                 Text(
-                    "这是插件幕：保存后会存成你的版本并隐藏插件原幕，插件包本身不动；" +
-                        "以后卸载插件，你的版本还在。删掉你的版本，原幕也不会恢复。",
+                    "这是扩展包场景：保存后会存成你的版本并隐藏插件原场景，插件包本身不动；" +
+                        "以后卸载插件，你的版本还在。删掉你的版本，原场景也不会恢复。",
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             } else if (initial != null && initial.source == "preset") {
                 Text(
-                    "这是预设幕：保存后会存成你的版本，原预设幕不再出现。",
+                    "这是预设场景：保存后会存成你的版本，原预设场景不再出现。",
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
-            LabeledField("幕名", title, { title = it }, "比如：雨夜便利店")
+            LabeledField("场景名", title, { title = it }, "比如：雨夜便利店")
             LabeledField("介绍（一句话）", subtitle, { subtitle = it }, "比如：躲雨时撞见对方")
             Spacer(Modifier.height(8.dp))
             Text("分寸", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
@@ -639,14 +639,14 @@ private fun SceneEditorDialog(
             Text(
                 when (level) {
                     "L1" -> "暧昧：心动和试探可以多一点，分寸跟着你们的关系走。"
-                    "L2" -> "只在剧场：这一幕的分寸只在小剧场里，日常不受影响。"
+                    "L2" -> "只在剧场：这一个场景的分寸只在小剧场里，日常不受影响。"
                     else -> "日常：轻松日常向，和平时聊天一样的分寸。"
                 },
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
             LabeledField(
                 "场景设定", prompt, { prompt = it },
-                "写清地点、时间、你们为什么在这里、这一幕想演什么",
+                "写清地点、时间、你们为什么在这里、这一个场景想演什么",
                 singleLine = false, minLines = 4,
             )
             error?.let {
@@ -660,8 +660,8 @@ private fun SceneEditorDialog(
                 onDismiss = onDismiss,
                 onConfirm = {
                     error = when {
-                        title.isBlank() -> "先给这一幕起个名字。"
-                        prompt.isBlank() -> "场景设定还没写，写一句幕才能拉开。"
+                        title.isBlank() -> "先给这一个场景起个名字。"
+                        prompt.isBlank() -> "场景设定还没写，写一句场景才能开始。"
                         else -> null
                     }
                     if (error == null) {

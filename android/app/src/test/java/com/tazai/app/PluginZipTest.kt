@@ -137,7 +137,7 @@ class PluginZipTest {
         val bytes = zipOf(
             listOf(
                 "manifest.json" to """{"id":"a.md","name":"MD包"}""".toByteArray(),
-                "content/第一幕.md" to "# 第一幕".toByteArray(),
+                "content/第一个场景.md" to "# 第一个场景".toByteArray(),
                 "content/日常.markdown" to "# 日常".toByteArray(),
                 "assets/cover.png" to png,
                 "notes.txt" to "说明".toByteArray(),
@@ -150,7 +150,7 @@ class PluginZipTest {
         assertEquals(2, result.markdownCount)
         // 后端 markdown_files 只认 .md：.markdown 收集时归一成 .md。
         assertEquals(
-            listOf("content/第一幕.md", "content/日常.md"),
+            listOf("content/第一个场景.md", "content/日常.md"),
             result.markdownFiles.map { it.path },
         )
         assertEquals(1, result.attachments.size)
@@ -159,8 +159,8 @@ class PluginZipTest {
         // attachments 的 base64 通道；attachments 只剩图片。
         val mdJson = result.markdownFilesJson()
         assertEquals(2, mdJson.length())
-        assertEquals("content/第一幕.md", mdJson.getJSONObject(0).getString("path"))
-        assertEquals("# 第一幕", mdJson.getJSONObject(0).getString("content"))
+        assertEquals("content/第一个场景.md", mdJson.getJSONObject(0).getString("path"))
+        assertEquals("# 第一个场景", mdJson.getJSONObject(0).getString("content"))
         assertFalse(mdJson.getJSONObject(0).has("data_base64"))
         val attJson = result.attachmentsJson()
         assertEquals(1, attJson.length())

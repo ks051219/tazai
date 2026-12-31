@@ -10,7 +10,7 @@
 //!   "contents": {
 //!     "scenes": [{"id","title","subtitle","level","min_stage","scene_prompt",
 //!                  // 连载规则层（0.1.9，选填）：chapter 章节序（0=非连载）、
-//!                  // goal 本幕目标、end_condition 结束条件、
+//!                  // goal 本场景目标、end_condition 结束条件、
 //!                  // flags 选择旗标 [{id,label}]、ending 结局名、
 //!                  // image 场景图附件路径（如 assets/cover.png，zip 包内）
 //!                  "chapter","goal","end_condition","flags","ending","image"}],
@@ -223,11 +223,11 @@ pub struct PluginScene {
     pub level: Level,
     pub min_stage: i64,
     pub scene_prompt: String,
-    /// 连载章节序（0.1.9）：0=非连载普通幕，>=1 按序解锁。
+    /// 连载章节序（0.1.9）：0=非连载普通场景，>=1 按序解锁。
     pub chapter: i64,
     pub goal: String,
     pub end_condition: String,
-    /// 选择旗标 (id, label)：模型标记命中后记录并注入后续幕。
+    /// 选择旗标 (id, label)：模型标记命中后记录并注入后续场景。
     pub flags: Vec<(String, String)>,
     pub ending: String,
     /// 场景图附件路径（zip 包内相对路径，空=无图）。
@@ -1560,12 +1560,12 @@ pub fn validate_package_with_markdown(
         }
     }
 
-    // 剧场幕
+    // 剧场场景
     let mut scenes = Vec::new();
     let mut seen = Vec::new();
     for (i, item) in arr(&contents, "scenes")?.into_iter().enumerate() {
         if scenes.len() >= MAX_SCENES {
-            return Err(format!("剧场幕太多（上限 {MAX_SCENES} 幕），整包拒绝。"));
+            return Err(format!("剧场场景太多（上限 {MAX_SCENES} 场景），整包拒绝。"));
         }
         if !item.is_object() {
             return Err("scenes 里有条目不是对象。".to_string());
@@ -1573,7 +1573,7 @@ pub fn validate_package_with_markdown(
         let title = truncate_chars(&s(item, "title"), 60);
         let prompt = truncate_chars(&s(item, "scene_prompt"), 4000);
         if title.is_empty() || prompt.is_empty() {
-            return Err("剧场幕必须有 title 和 scene_prompt。".to_string());
+            return Err("剧场场景必须有 title 和 scene_prompt。".to_string());
         }
         let level = parse_level(item, &format!("{title} {prompt}"))?;
         // 连载字段（0.1.9）：旧包没有这些字段时全为默认值，行为不变。
@@ -1599,7 +1599,7 @@ pub fn validate_package_with_markdown(
             match validate_attachment_path(&image_raw) {
                 Ok(path) => path,
                 Err(_) => {
-                    warnings.push(format!("幕「{title}」的场景图路径不合法，已忽略图片。"));
+                    warnings.push(format!("场景「{title}」的场景图路径不合法，已忽略图片。"));
                     String::new()
                 }
             }
@@ -3594,7 +3594,7 @@ pub fn status_templates_of(p: &InstalledPlugin) -> Vec<PluginStatusTemplate> {
         .collect()
 }
 
-/// 选幕页/开演用的插件幕全 id：plugin:{plugin_id}:{scene_id}。
+/// 选场景页/开演用的扩展包场景全 id：plugin:{plugin_id}:{scene_id}。
 pub fn scene_full_id(plugin_id: &str, scene_id: &str) -> String {
     format!("plugin:{plugin_id}:{scene_id}")
 }
@@ -3833,7 +3833,7 @@ fn export_attachments(conn: &Connection, plugin_id: &str) -> Vec<Value> {
 // ---------- 连载进度（0.1.9） ----------
 
 /// 章节锁定判定：chapter>=2 且同包更早章节有未完成的，锁定并说明
-/// 先演哪一章。普通幕（chapter=0）与第一章永不因连载锁定。
+/// 先演哪一章。普通场景（chapter=0）与第一章永不因连载锁定。
 pub fn serial_lock_reason(
     scenes: &[PluginScene],
     completed_scene_ids: &[String],
@@ -3866,7 +3866,7 @@ pub fn completed_scene_ids(conn: &Connection, character_id: i64, plugin_id: &str
     out
 }
 
-/// 记录一幕完成（结算）：进度、关键选择、结局、旗标一并落库；
+/// 记录一个场景完成（结算）：进度、关键选择、结局、旗标一并落库；
 /// 重演完成覆盖为最新一次。手动落幕不走这里，不算完成不解锁。
 #[allow(clippy::too_many_arguments)]
 pub fn record_serial_completion(
@@ -3892,7 +3892,7 @@ pub fn record_serial_completion(
     Ok(())
 }
 
-/// 某角色在某插件已记录的全部选择旗标 (id,label)，注入后续幕。
+/// 某角色在某插件已记录的全部选择旗标 (id,label)，注入后续场景。
 pub fn serial_flags_for(
     conn: &Connection,
     character_id: i64,
@@ -3920,7 +3920,7 @@ pub fn serial_flags_for(
     out
 }
 
-/// 选幕页进度总览：按插件分组的已完成章节/关键选择/结局/旗标。
+/// 选场景页进度总览：按插件分组的已完成章节/关键选择/结局/旗标。
 pub fn serial_progress_json(conn: &Connection, character_id: i64) -> Vec<Value> {
     let mut groups: Vec<Value> = Vec::new();
     let Ok(mut stmt) = conn.prepare(
@@ -3955,7 +3955,7 @@ pub fn serial_progress_json(conn: &Connection, character_id: i64) -> Vec<Value> 
             }
         }
     }
-    // 汇总旗标与结局，选幕页直接展示收集进度。
+    // 汇总旗标与结局，选场景页直接展示收集进度。
     for group in groups.iter_mut() {
         let mut flags: Vec<Value> = Vec::new();
         let mut endings: Vec<Value> = Vec::new();
@@ -4175,7 +4175,7 @@ mod tests {
         assert_eq!(scenes[0].chapter, 1);
         assert_eq!(scenes[0].flags, vec![("go".to_string(), "决定去".to_string())]);
         assert_eq!(scenes[2].chapter, 0);
-        // 未完成第一章锁第二章；完成後解锁；普通幕不锁
+        // 未完成第一章锁第二章；完成後解锁；普通场景不锁
         assert!(serial_lock_reason(&scenes, &[], &scenes[1]).is_some());
         assert!(serial_lock_reason(&scenes, &["ch1".into()], &scenes[1]).is_none());
         assert!(serial_lock_reason(&scenes, &[], &scenes[0]).is_none());
@@ -4440,7 +4440,7 @@ mod tests {
     #[test]
     fn rainy_letters_sample_v110_validates() {
         // 《雨季来信》v1.1.0 样本随仓库发布，必须能被现行校验通过，
-        // 五幕章节/目标/结束条件/旗标齐全，末幕有结局名。
+        // 五章章节/目标/结束条件/旗标齐全，末幕有结局名。
         let raw = include_str!("../../docs/plugins/雨季来信-示例剧情包-v1.1.0.json");
         let package: Value = serde_json::from_str(raw).unwrap();
         assert_eq!(package["version"], "1.1.0");

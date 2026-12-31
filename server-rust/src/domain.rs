@@ -110,7 +110,7 @@ pub fn user_identity_context(gender: &str, pronoun: &str, intro: &str) -> String
     out
 }
 
-/// 把模板文案里的「她」换成该角色代词（预设幕/提示词模板共用）。
+/// 把模板文案里的「她」换成该角色代词（预设场景/提示词模板共用）。
 pub fn with_pronoun(text: &str, gender: &str) -> String {
     let p = pronoun_for_gender(gender);
     if p == "她" { text.to_string() } else { text.replace('她', p) }
@@ -122,7 +122,7 @@ pub fn theater_level_unlocked(global: bool, character: bool) -> bool {
     global && character
 }
 
-/// 分级即门控（去开关定版）：剧场级幕选了即可开演，不再查任何开关；
+/// 分级即门控（去开关定版）：剧场级场景选了即可开演，不再查任何开关；
 /// 阶段锁定另行判定。参数保留兼容调用方，恒不锁。
 pub fn level_lock_reason_for(
     _level: Level,
@@ -221,7 +221,7 @@ pub fn classify_content_level(text: &str) -> Level {
 }
 
 /// 标注口径分级：强词判定 + 弱语境组合。只用于世界书条目标级与
-/// 整卡判定（标注诚实），不用于开场/幕的锁定判定——用户自己的卡
+/// 整卡判定（标注诚实），不用于开场/场景的锁定判定——用户自己的卡
 /// 不因含蓄设定被锁，开关关闭不拦截生成（用户定版）。
 pub fn classify_label_level(text: &str) -> Level {
     let base = classify_content_level(text);
@@ -343,7 +343,7 @@ pub fn assess_card_level(
 }
 
 /// 状态字段按字段名定级（S2）：卡自带状态栏的字段名本身就带分寸，
-/// 种入/存量重标/模型自创字段都按名定级，不再整批跟种入那一幕走。
+/// 种入/存量重标/模型自创字段都按名定级，不再整批跟种入那一个场景走。
 /// - L2：剧场级字段名；
 /// - L1：亲密/欲望/羞耻/身体/服装等暧昧字段名；
 /// - 其余 L0（心情/亲近/场景/衣着/情绪等日常字段）。
@@ -764,7 +764,7 @@ fn stage_unlock_text_raw(stage: i64) -> &'static str {
     match stage.clamp(0, 4) {
         0 => "礼貌克制的称呼，慢慢记住名字和喜好",
         1 => "称呼随意了些，她会主动分享日常小事",
-        2 => "专属称呼、主动约聊，解锁小剧场约会幕",
+        2 => "专属称呼、主动约聊，解锁小剧场约会场景",
         3 => "愿意说秘密和脆弱面，解锁剧场新场景",
         _ => "恋人称呼，连续约会与剧场专属场景",
     }
@@ -1458,7 +1458,7 @@ pub fn assemble_prompt_with_budget(
     out
 }
 
-// ---------- 小剧场预设幕 ----------
+// ---------- 小剧场预设场景 ----------
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TheaterScene {
@@ -1468,14 +1468,14 @@ pub struct TheaterScene {
     pub level: Level,
     /// 场景设定（只进 system，不下发前端）。
     pub scene_prompt: &'static str,
-    /// 解锁所需阶段（0.0.18）：0 不限（原有预设幕不突然上锁）；
+    /// 解锁所需阶段（0.0.18）：0 不限（原有预设场景不突然上锁）；
     /// 约会剧情 2 起、剧场新场景 3 起、专属场景 4。
     pub min_stage: i64,
     /// 幕类别：preset 原有预设 / date 日常约会 / unlocked 阶段新场景。
     pub category: &'static str,
 }
 
-/// 预设幕：L0 普通幕 / L1 暧昧幕（主应用不内置 L2 幕）。
+/// 预设场景：L0 普通场景 / L1 暧昧幕（主应用不内置 L2 场景）。
 pub fn theater_scenes() -> Vec<TheaterScene> {
     vec![
         TheaterScene {
@@ -1483,7 +1483,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "雨天咖啡馆",
             subtitle: "窗外下着雨，你们躲进同一家小店",
             level: Level::L0,
-            scene_prompt: "傍晚忽然下起大雨，你们躲进街角一家小咖啡馆，靠窗坐下，衣服上还带着雨气。店里放着轻音乐，老板在吧台后擦杯子。这一幕是日常向的：聊聊近况、雨声和热饮，气氛放松温暖。",
+            scene_prompt: "傍晚忽然下起大雨，你们躲进街角一家小咖啡馆，靠窗坐下，衣服上还带着雨气。店里放着轻音乐，老板在吧台后擦杯子。这一个场景是日常向的：聊聊近况、雨声和热饮，气氛放松温暖。",
             min_stage: 0,
             category: "preset",
         },
@@ -1492,7 +1492,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "海边散步",
             subtitle: "退潮后的沙滩，脚印一串串",
             level: Level::L0,
-            scene_prompt: "退潮后的海边，沙滩湿润平整，远处有渔船的灯。你们并肩慢慢走，偶尔停下来捡贝壳。这一幕是日常向的：海风、晚霞和闲聊，节奏慢而舒服。",
+            scene_prompt: "退潮后的海边，沙滩湿润平整，远处有渔船的灯。你们并肩慢慢走，偶尔停下来捡贝壳。这一个场景是日常向的：海风、晚霞和闲聊，节奏慢而舒服。",
             min_stage: 0,
             category: "preset",
         },
@@ -1501,7 +1501,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "夜市觅食",
             subtitle: "人声鼎沸，她拉着你往摊位钻",
             level: Level::L0,
-            scene_prompt: "热闹的夜市，烤串和糖水的香气混在一起，人挤人。你们边走边吃，分享手里的小吃，互相吐槽和推荐。这一幕是日常向的：烟火气十足，笑声不断。",
+            scene_prompt: "热闹的夜市，烤串和糖水的香气混在一起，人挤人。你们边走边吃，分享手里的小吃，互相吐槽和推荐。这一个场景是日常向的：烟火气十足，笑声不断。",
             min_stage: 0,
             category: "preset",
         },
@@ -1510,7 +1510,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "微醺的夜晚",
             subtitle: "两杯酒下肚，话比平时软",
             level: Level::L1,
-            scene_prompt: "夜里小酌之后，她有点微醺，脸颊发烫，话比平时软，眼神也比平时直白。你们靠得很近，气氛暧昧升温。这一幕可以亲昵暧昧、欲说还休，但不写剧场级细节，点到为止，把心跳留给想象。",
+            scene_prompt: "夜里小酌之后，她有点微醺，脸颊发烫，话比平时软，眼神也比平时直白。你们靠得很近，气氛暧昧升温。这一个场景可以亲昵暧昧、欲说还休，但不写剧场级细节，点到为止，把心跳留给想象。",
             min_stage: 0,
             category: "preset",
         },
@@ -1519,7 +1519,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "贴身慢舞",
             subtitle: "客厅里只开一盏灯，音乐很慢",
             level: Level::L1,
-            scene_prompt: "客厅只开一盏暖黄的灯，音响里放着慢歌。你们光脚踩在地毯上贴身慢舞，呼吸和心跳都听得见。这一幕暧昧亲昵、张力拉满，但不写剧场级细节。",
+            scene_prompt: "客厅只开一盏暖黄的灯，音响里放着慢歌。你们光脚踩在地毯上贴身慢舞，呼吸和心跳都听得见。这一个场景暧昧亲昵、张力拉满，但不写剧场级细节。",
             min_stage: 0,
             category: "preset",
         },
@@ -1528,7 +1528,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "雨夜留宿",
             subtitle: "雨太大，她说今晚别走了",
             level: Level::L1,
-            scene_prompt: "深夜暴雨，末班车已经没了。她站在玄关，手里攥着干毛巾，轻声说今晚别走了。屋里只有雨声和彼此的呼吸。这一幕暧昧拉扯、欲拒还迎，但不写剧场级细节。",
+            scene_prompt: "深夜暴雨，末班车已经没了。她站在玄关，手里攥着干毛巾，轻声说今晚别走了。屋里只有雨声和彼此的呼吸。这一个场景暧昧拉扯、欲拒还迎，但不写剧场级细节。",
             min_stage: 0,
             category: "preset",
         },
@@ -1537,7 +1537,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "一起做饭",
             subtitle: "厨房里手忙脚乱，香味先飘出来",
             level: Level::L0,
-            scene_prompt: "你们约好一起做一顿饭：买菜、洗菜、切菜，她在旁边偷吃刚出锅的，油烟和笑声混在一起。这一幕是日常约会向的：分工、拌嘴和投喂，烟火气里全是默契，不写超出日常分寸的内容。",
+            scene_prompt: "你们约好一起做一顿饭：买菜、洗菜、切菜，她在旁边偷吃刚出锅的，油烟和笑声混在一起。这一个场景是日常约会向的：分工、拌嘴和投喂，烟火气里全是默契，不写超出日常分寸的内容。",
             min_stage: 2,
             category: "date",
         },
@@ -1546,7 +1546,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "周末市集",
             subtitle: "她拉着你在摊位间慢慢逛",
             level: Level::L0,
-            scene_prompt: "周末的市集，旧书、花束和手作小摊排成一列。她拉着你慢慢逛，拿起小东西问你好不好看，又把看中的塞进你手里。这一幕是日常约会向的：闲逛、挑选和分享，不写超出日常分寸的内容。",
+            scene_prompt: "周末的市集，旧书、花束和手作小摊排成一列。她拉着你慢慢逛，拿起小东西问你好不好看，又把看中的塞进你手里。这一个场景是日常约会向的：闲逛、挑选和分享，不写超出日常分寸的内容。",
             min_stage: 2,
             category: "date",
         },
@@ -1555,7 +1555,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "天台看星星",
             subtitle: "城市灯火在脚下，她靠得很近",
             level: Level::L1,
-            scene_prompt: "深夜的天台，风有点凉，城市灯火在脚下铺开。她裹着外套靠在你身边，指着星星说些平时不会说的话。这一幕暧昧亲昵、心事与心跳一起，但不写剧场级细节。",
+            scene_prompt: "深夜的天台，风有点凉，城市灯火在脚下铺开。她裹着外套靠在你身边，指着星星说些平时不会说的话。这一个场景暧昧亲昵、心事与心跳一起，但不写剧场级细节。",
             min_stage: 3,
             category: "unlocked",
         },
@@ -1564,7 +1564,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "深夜长谈",
             subtitle: "关了灯，她把心事慢慢说给你听",
             level: Level::L0,
-            scene_prompt: "深夜关了灯，只剩窗外一点光。她侧躺着，声音很轻，把平时藏着的心事、脆弱和秘密慢慢说给你听。这一幕是交心向的：倾听、安慰和信任，不写超出日常分寸的内容。",
+            scene_prompt: "深夜关了灯，只剩窗外一点光。她侧躺着，声音很轻，把平时藏着的心事、脆弱和秘密慢慢说给你听。这一个场景是交心向的：倾听、安慰和信任，不写超出日常分寸的内容。",
             min_stage: 3,
             category: "unlocked",
         },
@@ -1573,7 +1573,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "我们的秘密基地",
             subtitle: "只有你们知道的地方",
             level: Level::L0,
-            scene_prompt: "这是只有你们两个人知道的地方，藏着一起攒下的小物件和回忆。她一进来就放松下来，翻出旧东西讲当时的事。这一幕是专属向的：共同记忆和只属于你们的默契，不写超出日常分寸的内容。",
+            scene_prompt: "这是只有你们两个人知道的地方，藏着一起攒下的小物件和回忆。她一进来就放松下来，翻出旧东西讲当时的事。这一个场景是专属向的：共同记忆和只属于你们的默契，不写超出日常分寸的内容。",
             min_stage: 4,
             category: "unlocked",
         },
@@ -1582,7 +1582,7 @@ pub fn theater_scenes() -> Vec<TheaterScene> {
             title: "纪念日晚餐",
             subtitle: "她认真准备了这一晚",
             level: Level::L1,
-            scene_prompt: "纪念日的晚上，她认真准备了晚餐和一点小惊喜，烛光里眼神比平时更柔软。你们聊起一路走来的事，气氛亲昵暧昧。这一幕可以亲昵心动，但不写剧场级细节，把心跳留给想象。",
+            scene_prompt: "纪念日的晚上，她认真准备了晚餐和一点小惊喜，烛光里眼神比平时更柔软。你们聊起一路走来的事，气氛亲昵暧昧。这一个场景可以亲昵心动，但不写剧场级细节，把心跳留给想象。",
             min_stage: 4,
             category: "unlocked",
         },
@@ -2398,9 +2398,9 @@ pub fn parse_supplement_choices(raw: &str, reply: &str) -> Vec<String> {
 
 // ---------- 连载规则层：完成标记（0.1.9） ----------
 
-/// 模型在 reply 末尾输出的连载标记：【本幕完成】/【关键选择】一句话/
+/// 模型在 reply 末尾输出的连载标记：【本场景完成】/【关键选择】一句话/
 /// 【旗标】flag_id。解析后从展示正文剥掉；是否真完成由后端结合
-/// 本幕结束条件判定（普通幕/自建幕不认标记）。
+/// 本场景结束条件判定（普通场景/自建场景不认标记）。
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SerialMarkers {
     pub completed: bool,
@@ -2413,7 +2413,7 @@ pub fn parse_serial_markers(reply: &str) -> (String, SerialMarkers) {
     let mut kept: Vec<&str> = Vec::new();
     for line in reply.lines() {
         let t = line.trim();
-        if t == "【本幕完成】" || t == "[本幕完成]" {
+        if t == "【本场景完成】" || t == "[本场景完成]" {
             markers.completed = true;
         } else if let Some(rest) = t.strip_prefix("【关键选择】").or_else(|| t.strip_prefix("[关键选择]")) {
             let v = rest.trim().trim_matches(['：', ':', ' ']);
@@ -4081,7 +4081,7 @@ pub fn stream_display_text(raw: &str, theater: bool) -> String {
         return extract_json_reply_prefix(trimmed).unwrap_or_default();
     }
     let mut text = raw.to_string();
-    for marker in ["【本幕完成】", "【关键选择】", "【旗标】", "【选择】"] {
+    for marker in ["【本场景完成】", "【关键选择】", "【旗标】", "【选择】"] {
         if let Some(pos) = text.find(marker) {
             text.truncate(pos);
         }
@@ -4133,7 +4133,7 @@ fn extract_json_reply_prefix(raw: &str) -> Option<String> {
         }
         // reply 内的结算/选项标记同样不闪现。
         let mut text = out;
-        for marker in ["【本幕完成】", "【关键选择】", "【旗标】", "【选择】"] {
+        for marker in ["【本场景完成】", "【关键选择】", "【旗标】", "【选择】"] {
             if let Some(pos) = text.find(marker) { text.truncate(pos); }
         }
         return Some(text.trim_end().to_string());
@@ -4174,7 +4174,7 @@ mod tests {
         assert_eq!(stream_display_text("{\"reply\":\"演到一半", true), "演到一半");
         assert_eq!(stream_display_text("{\"rep", true), "");
         assert_eq!(
-            stream_display_text("正文到这里。\n【本幕完成】\n【关键选择】留下", true),
+            stream_display_text("正文到这里。\n【本场景完成】\n【关键选择】留下", true),
             "正文到这里。");
         assert_eq!(
             stream_display_text("正文。\n【选择】\n1. 走\n2. 留", true),
@@ -4546,7 +4546,7 @@ mod tests {
         let scenes = theater_scenes();
         assert!(scenes.iter().any(|s| s.level == Level::L0));
         assert!(scenes.iter().any(|s| s.level == Level::L1));
-        assert!(scenes.iter().all(|s| s.level != Level::L2), "主应用预设幕不带 L2");
+        assert!(scenes.iter().all(|s| s.level != Level::L2), "主应用预设场景不带 L2");
         // 去开关：分级即门控，任何分级都不因开关锁（阶段锁定另判）。
         assert!(level_lock_reason_for(Level::L0, false, false, false).is_none());
         assert!(level_lock_reason_for(Level::L1, false, false, false).is_none());
@@ -4721,7 +4721,7 @@ mod tests {
     #[test]
     fn serial_markers_019() {
         let (clean, m) = parse_serial_markers(
-            "（楼道灯灭了）「明早去吧。」\n【本幕完成】\n【关键选择】决定明早去花坛\n【旗标】go_morning\n【旗标】坏 旗标！");
+            "（楼道灯灭了）「明早去吧。」\n【本场景完成】\n【关键选择】决定明早去花坛\n【旗标】go_morning\n【旗标】坏 旗标！");
         assert_eq!(clean, "（楼道灯灭了）「明早去吧。」");
         assert!(m.completed);
         assert_eq!(m.key_choice, "决定明早去花坛");

@@ -142,7 +142,7 @@ private class TheaterStageGate {
 }
 
 /**
- * 小剧场：先选幕（预设幕 + 自定义幕），再进入全屏深色演出页。
+ * 小剧场：先选场景（预设场景 + 自定义场景），再进入全屏深色演出页。
  * 结束演出后显示余韵，确认后经 onBack 回到日常聊天。
  */
 @Composable
@@ -160,7 +160,7 @@ fun TheaterScreen(
     var newPersonaDesc by remember(character.id) { mutableStateOf("") }
     var greetingIndex by remember(character.id) { mutableStateOf(0) }
     var hiddenPresetCount by remember(character.id) { mutableStateOf(0) }
-    // 选幕页开场编辑/删除（0.1.7）：全文从资料详情取，保存后刷新幕单。
+    // 选场景页开场编辑/删除（0.1.7）：全文从资料详情取，保存后刷新场景单。
     var openingsFull by remember(character.id) { mutableStateOf<List<String>>(emptyList()) }
     var editingGreeting by remember(character.id) { mutableStateOf<Int?>(null) }
     var deletingGreeting by remember(character.id) { mutableStateOf<Int?>(null) }
@@ -202,7 +202,7 @@ fun TheaterScreen(
                 .getBoolean("theater_warm_paper", false)
         )
     }
-    // 0.1.1 选幕先跳转演出页再加载：pending 为占位幕，加载态在演出页内显示。
+    // 0.1.1 选场景先跳转演出页再加载：pending 为占位场景，加载态在演出页内显示。
     var stageLoading by remember(character.id) { mutableStateOf(false) }
     var pendingStage by remember(character.id) { mutableStateOf<TheaterStart?>(null) }
     var startCancelled by remember(character.id) { mutableStateOf(false) }
@@ -214,7 +214,7 @@ fun TheaterScreen(
     val listState = rememberLazyListState()
 
     LaunchedEffect(character.id) {
-        // 0.1.0：先用预加载缓存秒开选幕页，再后台刷新最新幕单。
+        // 0.1.0：先用预加载缓存秒开选场景页，再后台刷新最新场景单。
         Api.cachedTheaterScenes(character.id)?.let { cached ->
             scenes = cached.scenes
             hiddenPresetCount = cached.hiddenPresetCount
@@ -238,15 +238,15 @@ fun TheaterScreen(
                 serialProgress = it.serialProgress
                 Api.logEventAsync(
                     "theater_enter",
-                    "进入小剧场，幕单 ${it.scenes.size} 幕，已删预设 ${it.hiddenPresetCount} 幕。",
+                    "进入小剧场，场景单 ${it.scenes.size} 场景，已删预设 ${it.hiddenPresetCount} 场景。",
                 )
             }
             .onFailure {
                 Api.logEventAsync(
                     "theater_enter_failed",
-                    "幕单加载失败：${it.javaClass.simpleName} ${it.message?.take(200)}",
+                    "场景单加载失败：${it.javaClass.simpleName} ${it.message?.take(200)}",
                 )
-                showMessage(friendlyError(it, "幕单加载失败，退出重进再试。"))
+                showMessage(friendlyError(it, "场景单加载失败，退出重进再试。"))
             }
         loadingScenes = false
     }
@@ -318,7 +318,7 @@ fun TheaterScreen(
 
     fun enterSession(start: TheaterStart) {
         if (startCancelled) {
-            // 加载中先离开：不强行跳回演出页，这一幕已建好可续演。
+            // 加载中先离开：不强行跳回演出页，这一个场景已建好可续演。
             startCancelled = false
             stageLoading = false
             pendingStage = null
@@ -352,7 +352,7 @@ fun TheaterScreen(
         pendingStage = null
         session = start
         if (start.opening.isBlank()) {
-            showMessage("幕拉开了，${character.pronoun}还没开口，你先来一句。")
+            showMessage("场景开始了，${character.pronoun}还没开口，你先来一句。")
         }
     }
 
@@ -363,13 +363,13 @@ fun TheaterScreen(
             showMessage(
                 chineseErrorText(
                     e.message,
-                    "这一幕的分寸当前不可用。",
+                    "这一个场景的分寸当前不可用。",
                 )
             )
         } else if (e is ApiException && e.code == "no_api_key") {
-            showMessage("还没填模型密钥，先去「我」里填一下。写好的幕还留着。")
+            showMessage("还没填模型密钥，先去「我」里填一下。写好的场景还留着。")
         } else {
-            // 开演失败不清空自定义幕表单，改完或直接再点一次即可。
+            // 开演失败不清空自定义场景表单，改完或直接再点一次即可。
             showMessage(friendlyError(e, "没能开演，再试一次。"))
         }
     }
@@ -386,7 +386,7 @@ fun TheaterScreen(
         if (starting || !personaReady()) return
         if (scene.locked) {
             showMessage(
-                chineseErrorText(scene.lockReason, "这一幕还锁着，暂时演不了。")
+                chineseErrorText(scene.lockReason, "这一个场景还锁着，暂时演不了。")
             )
             return
         }
@@ -415,14 +415,14 @@ fun TheaterScreen(
         }
     }
 
-    /** 结算卡「进入下一幕」：直接开演下一章，身份与本场选项开关延续。 */
+    /** 结算卡「进入下一个场景」：直接开演下一章，身份与本场选项开关延续。 */
     fun startNextChapter(next: TheaterSettlement) {
         if (starting || next.nextSceneId.isBlank()) return
         starting = true
         startCancelled = false
         val generation = ++stageGate.generation
         // 下一章开演成功前不动结算卡与台词（0.1.17）：失败就原样留在
-        // 本章结算卡上，点「进入下一幕」可重试，也可先休息；
+        // 本章结算卡上，点「进入下一个场景」可重试，也可先休息；
         // 加载期间本章舞台照常显示，stageLoading 只禁用落幕/发送。
         pendingStage = TheaterStart(0, next.nextTitle, session?.level ?: "L0", "", emptyList())
         stageLoading = true
@@ -443,7 +443,7 @@ fun TheaterScreen(
         }
     }
 
-    /** 结算卡「先休息」：回选幕页并刷新幕单/进度。 */
+    /** 结算卡「先休息」：回选场景页并刷新场景单/进度。 */
     fun restAfterSettlement() {
         stageGate.generation++
         settlement = null
@@ -552,7 +552,7 @@ fun TheaterScreen(
                         choices = reply.choices
                         pendingClientMsgId = ""
                         pendingClientMsgText = ""
-                        // 连载结算：本幕完成，弹结算卡（进入下一幕/先休息）。
+                        // 连载结算：本场景完成，弹结算卡（进入下一个场景/先休息）。
                         if (reply.settlement != null) settlement = reply.settlement
                         // 有新状态就刷新面板；这轮没产出状态时保留上一轮的，不闪没。
                         if (reply.status.isNotEmpty()) statusFields = reply.status
@@ -594,12 +594,12 @@ fun TheaterScreen(
             runCatching { Api.theaterEnd(character.id, s.sessionId, carryToDaily) }
                 .onSuccess { glow ->
                     if (stillCurrent()) {
-                        afterglow = glow.ifBlank { "这一幕落下了，余韵还在心里慢慢散。" }
+                        afterglow = glow.ifBlank { "这一个场景落下了，余韵还在心里慢慢散。" }
                     }
                 }
                 .onFailure {
                     if (stillCurrent()) {
-                        showMessage(friendlyError(it, "落幕没成功，再点一次落幕。"))
+                        showMessage(friendlyError(it, "落幕没成功，再点一次落场景。"))
                     }
                 }
             if (stillCurrent()) ending = false
@@ -607,7 +607,7 @@ fun TheaterScreen(
     }
 
 
-    // 0.0.22：选幕/演出/弹窗拆为独立 Composable。原 TheaterScreen 一个方法
+    // 0.0.22：选场景/演出/弹窗拆为独立 Composable。原 TheaterScreen 一个方法
     // 260 寄存器、9371 条 dex 指令，荣耀机 ART 验证器直接拒绝（VerifyError
     // 进剧场闪退）。状态与逻辑仍全在这里，子函数只收参数与回调，行为不变。
     val current = session ?: pendingStage
@@ -656,7 +656,7 @@ fun TheaterScreen(
                         theaterLevelAvailable = result.theaterLevelAvailable
                         globalChoicesEnabled = result.choicesEnabled
                         serialProgress = result.serialProgress
-                        showMessage("这一幕保存好了。")
+                        showMessage("这一个场景保存好了。")
                     }.onFailure { showMessage(friendlyError(it, "保存没成功，再试一次。")) }
                 }
             },
@@ -735,7 +735,7 @@ fun TheaterScreen(
                         serialProgress = it.serialProgress
                     }
                 }
-                showMessage("这一幕先留着，回来点「继续这一幕」就能续演。")
+                showMessage("这一个场景先留着，回来点「继续这一个场景」就能续演。")
             },
             onSend = { send(it) },
             onRetry = { send("", retry = true) },
@@ -938,7 +938,7 @@ private fun TheaterDialogs(
             dark = true,
             content = {
                 Text(
-                    "落幕后这一幕就收尾了。余韵可以带回日常，也可以就留在剧场、日常不提。误触的话，继续演就好。",
+                    "落场景后这一个场景就收尾了。余韵可以带回日常，也可以就留在剧场、日常不提。误触的话，继续演就好。",
                     color = Palette.TheaterText.copy(alpha = 0.75f),
                     fontSize = 15.sp,
                     lineHeight = 23.sp,
@@ -1029,7 +1029,7 @@ private fun TheaterStageHeader(
                 color = palette.text.copy(alpha = 0.6f),
             )
         }
-        // 顶部只留「离开 / 落幕」：离开保留续演，落幕走确认。
+        // 顶部只留「离开 / 落幕」：离开保留续演，落场景走确认。
         TextButton(onClick = { onLeave() }, enabled = !ending) {
             Text("离开", color = palette.text.copy(alpha = 0.7f))
         }
@@ -1238,7 +1238,7 @@ private fun TheaterLineItem(
     prevAtMillis: Long?,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // 时间分隔（0.0.19）：与聊天同一规则，看清这一幕几点开始。
+        // 时间分隔（0.0.19）：与聊天同一规则，看清这一个场景几点开始。
         val timeLabel = timeSeparatorLabel(
             prevAtMillis,
             line.atMillis,

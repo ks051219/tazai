@@ -1103,7 +1103,7 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS life_events (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, event_date TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', used_in TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
          CREATE INDEX IF NOT EXISTS idx_life_events_char_date ON life_events(character_id, event_date, id);",
     ).map_err(|e| e.to_string())?;
-    // 0.1.8：后台模型标记只加法补列；自建/编辑幕新表 SCHEMA 已补建，
+    // 0.1.8：后台模型标记只加法补列；自建/编辑场景新表 SCHEMA 已补建，
     // 旧库再显式建一次防 SCHEMA 顺序问题。
     ensure_column(
         &conn,

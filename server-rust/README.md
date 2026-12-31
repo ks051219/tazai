@@ -46,7 +46,7 @@ axum + tokio + rusqlite(bundled) 本地服务，SQLite 单库 `rootDir/tazai.db`
 - 内容分级 L0 日常 / L1 暧昧 / L2 剧场级（只进剧场）。去开关定版：
   分级即门控，不再有全局/按角色开关与年龄门槛；日常注入只放 L0/L1，
   L2 永不进日常（历史消息、世界书、记忆、状态字段同口径过滤）；
-  剧场级幕选了即可开演（阶段锁定保留）。每角色「剧场提示词」
+  剧场级场景选了即可开演（阶段锁定保留）。每角色「剧场提示词」
   （`characters.theater_prompt`，自写或导入卡 PHI 填入）只在该角色
   剧场演出时历史后注入，日常不读；插件包词包勾选后按分级叠加注入。
   `theater_level_global`/`theater_level_enabled` 为兼容保留字段，

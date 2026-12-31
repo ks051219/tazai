@@ -356,7 +356,7 @@ fun UnlockScreen(
     val stages = listOf(
         StageInfo("初识", "礼貌克制的称呼，慢慢记住名字和喜好"),
         StageInfo("熟悉", "称呼随意了些，${pronoun}会主动分享日常小事"),
-        StageInfo("亲近", "专属称呼、主动约聊，解锁小剧场约会幕"),
+        StageInfo("亲近", "专属称呼、主动约聊，解锁小剧场约会场景"),
         StageInfo("交心", "愿意说秘密和脆弱面，解锁剧场新场景"),
         StageInfo("专属", "恋人称呼，连续约会与剧场专属场景"),
     )

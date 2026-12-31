@@ -266,7 +266,7 @@ fun PluginsScreen(
                 Text("扩展包是什么", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "扩展包分四类：角色扩展（导入后一位新 TA 入住，不覆盖已养成的 TA）、剧情扩展（剧场幕与连载）、" +
+                    "扩展包分四类：角色扩展（导入后一位新 TA 入住，不覆盖已养成的 TA）、剧情扩展（剧场场景与连载）、" +
                         "生活扩展（世界书、生活事件与模板）、功能扩展；规则包单独一类。都不带可执行代码，" +
                         "内容也可以是 Markdown 文档（打包在 zip 里，包说明仍是 JSON）。导入前先给你看包里有什么、" +
                         "给谁用，你确认了才装；指令类内容默认不生效，你勾选了才开。角色扩展入住后不在下面列表里，" +
@@ -326,7 +326,7 @@ fun PluginsScreen(
                 }
             }
             plugins.isEmpty() -> item {
-                EmptyState("还没装扩展包", "导入剧情或生活扩展后，它的幕会出现在小剧场选幕页，世界书会参与对话；角色扩展导入后直接入住成新 TA。")
+                EmptyState("还没装扩展包", "导入剧情或生活扩展后，它的场景会出现在小剧场选场景页，世界书会参与对话；角色扩展导入后直接入住成新 TA。")
             }
             plugins.none { it.inPluginCategory(typeFilter) } -> item {
                 EmptyState(
@@ -512,7 +512,7 @@ fun PluginsScreen(
     uninstallTarget?.let { target ->
         ConfirmDialog(
             title = "卸载「${target.name}」？",
-            text = "这个包带进来的幕、世界书、词包、模板、场景图附件和连载进度会被全部删除。" +
+            text = "这个包带进来的场景、世界书、词包、模板、场景图附件和连载进度会被全部删除。" +
                 "已经应用到角色身上的状态字段会保留（剧场级字段没装时不再显示）。" +
                 "聊天和剧场记录不会删，你自己建的内容和角色卡内容不受影响。",
             confirmLabel = "卸载并删除",

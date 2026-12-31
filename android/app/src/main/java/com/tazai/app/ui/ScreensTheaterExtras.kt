@@ -35,7 +35,7 @@ import com.tazai.app.data.TheaterSettlement
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 选幕页开场编辑/删除弹窗（0.1.7）：复用资料页编辑器与确认文案。 */
+/** 选场景页开场编辑/删除弹窗（0.1.7）：复用资料页编辑器与确认文案。 */
 @Composable
 fun GreetingEditDeleteDialogs(
     openings: List<String>,
@@ -64,11 +64,11 @@ fun GreetingEditDeleteDialogs(
             text = when {
                 deleting == 0 && openings.size > 1 ->
                     "这是主开场。删掉后下一条开场白会自动顶上成为主开场，" +
-                        "选幕时就没有这一条了，不能恢复。"
+                        "选场景时就没有这一条了，不能恢复。"
                 openings.size == 1 ->
-                    "这是最后一条开场白。删掉后选幕时不会再出现卡片开场，不能恢复。"
+                    "这是最后一条开场白。删掉后选场景时不会再出现卡片开场，不能恢复。"
                 else ->
-                    "删掉后选幕时就没有这一条开场白了，不能恢复。"
+                    "删掉后选场景时就没有这一条开场白了，不能恢复。"
             },
             confirmLabel = if (saving) "删除中…" else "删除",
             danger = true,
@@ -85,7 +85,7 @@ private val sceneImageCache = BitmapLruCache(12)
 /**
  * 场景图（0.1.9 zip 附件）：异步取图解码，失败就不显示，不挡演出。
  * 0.1.17：降采样到长边约 1080（原图可能是几千像素，整图解码
- * 又慢又占内存）+ 进程内缓存（选幕↔演出往返不重复取图）+
+ * 又慢又占内存）+ 进程内缓存（选场景↔演出往返不重复取图）+
  * 加载中先占住调用方给的固定高度，图到不跳高；真失败才收起。
  */
 @Composable
@@ -153,7 +153,7 @@ fun TheaterSmallButton(
     }
 }
 
-/** 连载结算卡（0.1.9）：本幕完成、关键选择、下一幕解锁/结局。 */
+/** 连载结算卡（0.1.9）：本场景完成、关键选择、下一个场景解锁/结局。 */
 @Composable
 fun TheaterSettlementCard(
     settlement: TheaterSettlement,
@@ -176,11 +176,11 @@ fun TheaterSettlementCard(
         }
         Text(
             if (settlement.failedMessage.isNotBlank()) {
-                "本幕结算没保存上"
+                "本场景结算没保存上"
             } else if (settlement.chapter > 0) {
                 "第${settlement.chapter}章完成 · ${settlement.title}"
             } else {
-                "本幕完成 · ${settlement.title}"
+                "本场景完成 · ${settlement.title}"
             },
             color = Palette.Accent,
             style = MaterialTheme.typography.titleMedium,
@@ -203,7 +203,7 @@ fun TheaterSettlementCard(
         }
         when {
             settlement.nextSceneId.isNotBlank() -> Text(
-                "下一幕已解锁：${settlement.nextTitle}",
+                "下一个场景已解锁：${settlement.nextTitle}",
                 color = textColor.copy(alpha = 0.85f),
                 fontSize = 14.sp,
                 modifier = Modifier.padding(top = 6.dp),
@@ -228,7 +228,7 @@ fun TheaterSettlementCard(
                         containerColor = Palette.Accent,
                         contentColor = Color.White,
                     ),
-                ) { Text("进入下一幕") }
+                ) { Text("进入下一个场景") }
             }
             OutlinedButton(
                 onClick = onRest,
@@ -240,7 +240,7 @@ fun TheaterSettlementCard(
     }
 }
 
-/** 连载进度区（选幕页）：已完成章节、关键选择、旗标与结局收集。 */
+/** 连载进度区（选场景页）：已完成章节、关键选择、旗标与结局收集。 */
 @Composable
 fun SerialProgressSection(progress: List<SerialProgress>) {
     if (progress.isEmpty()) return

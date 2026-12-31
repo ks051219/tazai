@@ -134,14 +134,14 @@ fun OpeningsSection(
     }
     Spacer(Modifier.height(4.dp))
     Text(
-        "进小剧场选幕时可以选的开场。点「编辑」看全文、改全文；删掉的选幕时就不会再出现。",
+        "进小剧场选场景时可以选的开场。点「编辑」看全文、改全文；删掉的选场景时就不会再出现。",
         style = MaterialTheme.typography.bodySmall,
         color = Palette.Muted,
     )
     Spacer(Modifier.height(10.dp))
     if (openings.isEmpty()) {
         Text(
-            "还没有开场白，选幕时不会出现卡片开场。",
+            "还没有开场白，选场景时不会出现卡片开场。",
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -234,11 +234,11 @@ fun OpeningsSection(
             text = when {
                 deleting == 0 && openings.size > 1 ->
                     "这是主开场。删掉后下一条开场白会自动顶上成为主开场，" +
-                        "选幕时就没有这一条了，不能恢复。"
+                        "选场景时就没有这一条了，不能恢复。"
                 openings.size == 1 ->
-                    "这是最后一条开场白。删掉后选幕时不会再出现卡片开场，不能恢复。"
+                    "这是最后一条开场白。删掉后选场景时不会再出现卡片开场，不能恢复。"
                 else ->
-                    "删掉后选幕时就没有这一条开场白了，不能恢复。"
+                    "删掉后选场景时就没有这一条开场白了，不能恢复。"
             },
             confirmLabel = if (saving) "删除中…" else "删除",
             danger = true,
@@ -269,7 +269,7 @@ fun OpeningEditorDialog(
         content = {
             Column {
                 Text(
-                    "这是开场白全文，可以直接改。保存后选幕时用的就是这一版。",
+                    "这是开场白全文，可以直接改。保存后选场景时用的就是这一版。",
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                 )
@@ -320,7 +320,7 @@ fun TheaterPromptField(value: String, sourceLabel: String, onChange: (String) ->
     Text(
         "写下你希望 TA 在小剧场演出时遵循的说话方式。默认是空的，没有任何预置；" +
             "只在这位角色的剧场演出时生效，日常聊天不读，清空就不再注入。" +
-            "剧场级幕由你自己写或从插件包导入。",
+            "剧场级场景由你自己写或从插件包导入。",
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
     LabeledField(

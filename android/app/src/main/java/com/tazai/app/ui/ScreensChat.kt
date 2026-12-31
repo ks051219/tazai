@@ -193,7 +193,7 @@ fun ChatScreen(
         loadMessages()
         // 进对话也检查自动日记（后端保证每天最多一篇、失败不重试），静默后台跑。
         launch { runCatching { Api.diariesAutoCheck() } }
-        // 0.1.0：后台预加载幕单，点进小剧场秒开。
+        // 0.1.0：后台预加载场景单，点进小剧场秒开。
         Api.prefetchTheaterScenes(character.id)
     }
     // 倒序布局下 index 越大越靠上（越旧）：滑到接近最旧处就预取上一页。

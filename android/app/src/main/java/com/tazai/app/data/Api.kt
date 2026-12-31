@@ -69,7 +69,7 @@ fun friendlyError(e: Throwable, fallback: String): String {
             "timeout", "model_timeout" -> return "等太久了，模型没回上。你的话还留着，再试一次。"
             "network" -> return "连不上本地服务。你的话还留着，稍后再试一次。"
             "theater_level_locked" -> return chineseErrorText(
-                e.message, "这一幕的分寸当前不可用。",
+                e.message, "这一个场景的分寸当前不可用。",
             )
             "serial_locked" -> return chineseErrorText(
                 e.message, "先把前面的章节演完，这一章才会解锁。",
@@ -558,10 +558,10 @@ object Api {
 
     // ---- 小剧场 ----
 
-    /** 幕单 + 已删预设幕数量（恢复入口据此显示）。兼容旧版纯数组形状。 */
+    /** 场景单 + 已删预设场景数量（恢复入口据此显示）。兼容旧版纯数组形状。 */
     /**
-     * 幕单逐项容错（0.0.21）：一项坏/重复 id 只跳过那一项，
-     * 不拖死整张幕单，更不让进剧场闪退。
+     * 场景单逐项容错（0.0.21）：一项坏/重复 id 只跳过那一项，
+     * 不拖死整张场景单，更不让进剧场闪退。
      */
     private fun parseTheaterScenes(arr: JSONArray): List<TheaterScene> {
         val seen = mutableSetOf<String>()
@@ -575,7 +575,7 @@ object Api {
         return out
     }
 
-    // 0.1.0 进剧场延迟修复：幕单缓存。进聊天/手账时后台预加载，
+    // 0.1.0 进剧场延迟修复：场景单缓存。进聊天/手账时后台预加载，
     // 点进小剧场先用缓存秒开、再后台刷新；缓存只存最近一位角色。
     @Volatile private var theaterCacheId: Long = -1L
     @Volatile private var theaterCache: TheaterSceneList? = null
@@ -583,13 +583,13 @@ object Api {
     fun cachedTheaterScenes(id: Long): TheaterSceneList? =
         if (theaterCacheId == id) theaterCache else null
 
-    /** 插件装/卸/开关变化后幕单口径变了，清缓存防选幕页先闪旧状态。 */
+    /** 插件装/卸/开关变化后场景单口径变了，清缓存防选场景页先闪旧状态。 */
     fun invalidateTheaterCache() {
         theaterCacheId = -1L
         theaterCache = null
     }
 
-    /** 后台预加载幕单（失败静默，进剧场时正常加载兜底）。 */
+    /** 后台预加载场景单（失败静默，进剧场时正常加载兜底）。 */
     fun prefetchTheaterScenes(id: Long) {
         if (cachedTheaterScenes(id) != null) return
         logScope.launch { runCatching { theaterScenes(id) } }
@@ -643,8 +643,8 @@ object Api {
         }
     }
 
-    /** 保存自建/编辑幕（0.1.8）；sceneId 为空=新增，user:{id}=改自建，
-     *  预设/插件 id=存用户版本并隐藏原幕。 */
+    /** 保存自建/编辑场景（0.1.8）；sceneId 为空=新增，user:{id}=改自建，
+     *  预设/插件 id=存用户版本并隐藏原场景。 */
     suspend fun saveUserScene(
         id: Long, sceneId: String, title: String, subtitle: String,
         prompt: String, level: String,
@@ -694,7 +694,7 @@ object Api {
         invalidateTheaterCache()
     }
 
-    /** 删除一幕（预设/插件进 hidden 清单，自建幕删行）；返回已删总数。 */
+    /** 删除一个场景（预设/插件进 hidden 清单，自建场景删行）；返回已删总数。 */
     suspend fun deletePresetScene(id: Long, sceneId: String): Int = withContext(Dispatchers.IO) {
         val body = JSONObject().put("scene_id", sceneId)
         return@withContext JSONObject(request("POST", "/characters/$id/theater/presets/delete", body))
@@ -702,7 +702,7 @@ object Api {
     }
 
     /**
-     * 开演。预设幕传 sceneId；自定义幕传 title/prompt/level（L0/L1/L2）。
+     * 开演。预设场景传 sceneId；自定义场景传 title/prompt/level（L0/L1/L2）。
      * 分级不满足时后端返回 403，code=theater_level_locked。
      */
     suspend fun theaterStart(
@@ -1208,7 +1208,7 @@ object Api {
         invalidateTheaterCache()
     }
 
-    /** 场景图附件字节（选幕/演出显示）；失败返回 null，界面不显示图即可。 */
+    /** 场景图附件字节（选场景/演出显示）；失败返回 null，界面不显示图即可。 */
     suspend fun pluginAttachment(pluginId: String, path: String): ByteArray? = withContext(Dispatchers.IO) {
         if (pluginId.isBlank() || path.isBlank()) return@withContext null
         val encodedId = java.net.URLEncoder.encode(pluginId, "UTF-8")
