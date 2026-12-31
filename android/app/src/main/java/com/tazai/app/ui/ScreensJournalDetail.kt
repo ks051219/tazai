@@ -119,18 +119,18 @@ fun JournalGrowthCard(detail: CharacterDetail) {
     Spacer(Modifier.height(16.dp))
     PaperCard {
         Text(
-            "你们现在" + if (detail.stageName.isNotBlank()) " · ${detail.stageName}" else "",
+            t("你们现在") + if (detail.stageName.isNotBlank()) " · ${detail.stageName}" else "",
             style = MaterialTheme.typography.bodySmall,
             color = Palette.Muted,
         )
         Spacer(Modifier.height(8.dp))
-        GrowthBarLine("亲近", detail.closeness, detail.closenessText)
-        GrowthBarLine("信任", detail.trust, detail.trustText)
-        GrowthBarLine("主动", detail.initiative, detail.initiativeText)
+        GrowthBarLine(t("亲近"), detail.closeness, detail.closenessText)
+        GrowthBarLine(t("信任"), detail.trust, detail.trustText)
+        GrowthBarLine(t("主动"), detail.initiative, detail.initiativeText)
         if (detail.emotionText.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
-                "现在的心情：" + detail.emotionText +
+                t("现在的心情：") + detail.emotionText +
                     if (detail.emotionReason.isNotBlank()) "（${detail.emotionReason}）" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = Palette.Accent,
@@ -347,23 +347,23 @@ fun UnlockScreen(
     LaunchedEffect(character.id) {
         runCatching { Api.character(character.id) }
             .onSuccess { detail = it }
-            .onFailure { showMessage("解锁页加载失败。") }
+            .onFailure { showMessage(t("解锁页加载失败。")) }
         runCatching { Api.relationshipEvents(character.id) }
             .onSuccess { relEvents = it }
         loading = false
     }
     val pronoun = character.pronoun
     val stages = listOf(
-        StageInfo("初识", "礼貌克制的称呼，慢慢记住名字和喜好"),
-        StageInfo("熟悉", "称呼随意了些，${pronoun}会主动分享日常小事"),
-        StageInfo("亲近", "专属称呼、主动约聊，解锁小剧场约会场景"),
-        StageInfo("交心", "愿意说秘密和脆弱面，解锁剧场新场景"),
-        StageInfo("专属", "恋人称呼，连续约会与剧场专属场景"),
+        StageInfo(t("初识"), t("礼貌克制的称呼，慢慢记住名字和喜好")),
+        StageInfo(t("熟悉"), "称呼随意了些，${pronoun}会主动分享日常小事"),
+        StageInfo(t("亲近"), t("专属称呼、主动约聊，解锁小剧场约会场景")),
+        StageInfo(t("交心"), t("愿意说秘密和脆弱面，解锁剧场新场景")),
+        StageInfo(t("专属"), t("恋人称呼，连续约会与剧场专属场景")),
     )
     val current = detail?.stage ?: character.stage
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
-            ScreenHeader("关系里解锁的新事", "和${character.name}走到哪一步了", onBack)
+            ScreenHeader(t("关系里解锁的新事"), "和${character.name}走到哪一步了", onBack)
             if (loading) {
                 LoadingRow()
             } else {
@@ -383,7 +383,7 @@ fun UnlockScreen(
                     )
                 }
                 if (relEvents.isNotEmpty()) {
-                    SectionTitle("关系变化")
+                    SectionTitle(t("关系变化"))
                     PaperCard {
                         relEvents.take(10).forEachIndexed { index, event ->
                             if (index > 0) Spacer(Modifier.height(10.dp))
@@ -409,9 +409,9 @@ fun UnlockScreen(
 private fun UnlockStageRow(stage: StageInfo, index: Int, current: Int) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         val state = when {
-            index < current -> "已解锁"
-            index == current -> "进行中"
-            else -> "未解锁"
+            index < current -> t("已解锁")
+            index == current -> t("进行中")
+            else -> t("未解锁")
         }
         Column(Modifier.weight(1f)) {
             Text(

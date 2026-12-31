@@ -101,12 +101,12 @@ fun TheaterPickerScreen(
         else -> false
     }
     val summary = when {
-        mode == null -> "先选一种开场方式"
+        mode == null -> t("先选一种开场方式")
         mode == "card" && currentGreeting != null ->
             "卡片开场 · 开场 ${currentGreeting.index + 1} · 身份：${personaSummary(selectedPersonaId, personas, newPersonaName)}"
         mode == "scene" && currentScene != null ->
             "场景开场 · ${currentScene.title} · ${levelLabel(currentScene.level)} · 身份：${personaSummary(selectedPersonaId, personas, newPersonaName)}"
-        else -> "还没有可选的开场"
+        else -> t("还没有可选的开场")
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -114,9 +114,9 @@ fun TheaterPickerScreen(
             Modifier.weight(1f).verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp),
         ) {
-            ScreenHeader("小剧场", "和${character.name}共同演出，日常之外的一个场景", onBack)
+            ScreenHeader(t("小剧场"), "和${character.name}共同演出，日常之外的一个场景", onBack)
             if (starting) LoadingRow("${character.pronoun}在入戏…")
-            else if (loadingScenes) LoadingRow("正在翻场景单…")
+            else if (loadingScenes) LoadingRow(t("正在翻场景单…"))
 
             activeSession?.let { active ->
                 Row(
@@ -128,7 +128,7 @@ fun TheaterPickerScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "还没演完 · ${active.title.ifBlank { "小剧场" }}",
+                            "还没演完 · ${active.title.ifBlank { t("小剧场") }}",
                             style = MaterialTheme.typography.bodyLarge, color = Palette.Ink,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
@@ -138,12 +138,12 @@ fun TheaterPickerScreen(
                             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                         )
                     }
-                    Text("继续这一个场景 ›", color = Palette.Accent)
+                    Text(t("继续这一个场景 ›"), color = Palette.Accent)
                 }
                 Spacer(Modifier.height(14.dp))
             }
 
-            Text("第一步 · 怎么开场", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+            Text(t("第一步 · 怎么开场"), style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
             Spacer(Modifier.height(8.dp))
             // 两卡等高（IntrinsicSize.Max + fillMaxHeight），条数另起一行，
             // 不再因换行把卡片撑得一高一低错位。
@@ -152,15 +152,15 @@ fun TheaterPickerScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 ModeCard(
-                    title = "卡片开场",
-                    hint = "角色卡自带的开场白",
+                    title = t("卡片开场"),
+                    hint = t("角色卡自带的开场白"),
                     count = "${greetings.size} 条开场",
                     selected = mode == "card",
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) { mode = "card" }
                 ModeCard(
-                    title = "场景开场",
-                    hint = "挑一个场景现编",
+                    title = t("场景开场"),
+                    hint = t("挑一个场景现编"),
                     count = "${stageScenes.size} 个场景",
                     selected = mode == "scene",
                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -176,7 +176,7 @@ fun TheaterPickerScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "选上面一种开场方式，这里会弹出可以左右滑的卡片。",
+                        t("选上面一种开场方式，这里会弹出可以左右滑的卡片。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                 }
@@ -203,7 +203,7 @@ fun TheaterPickerScreen(
                 SerialProgressSection(serialProgress)
             }
             Spacer(Modifier.height(16.dp))
-            Text("这场你是谁", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+            Text(t("这场你是谁"), style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
             Spacer(Modifier.height(8.dp))
             PersonaChips(
                 // 三类身份：我自己 / 我的身份（绑定当前角色+未绑定，下拉选；
@@ -216,13 +216,13 @@ fun TheaterPickerScreen(
                 onSelect = onSelectPersona,
             )
             if (selectedPersonaId == -1L) {
-                LabeledField("名字", newPersonaName, onNewPersonaNameChange, "比如：陈主管")
+                LabeledField(t("名字"), newPersonaName, onNewPersonaNameChange, t("比如：陈主管"))
                 LabeledField(
-                    "一句话身份（选填）", newPersonaDesc, onNewPersonaDescChange,
-                    "比如：对方的部门主管", singleLine = false, minLines = 2,
+                    t("一句话身份（选填）"), newPersonaDesc, onNewPersonaDescChange,
+                    t("比如：对方的部门主管"), singleLine = false, minLines = 2,
                 )
                 Text(
-                    "临时身份只用这一场，演完不保留、不进身份列表。长期身份在「我」页用户信息里管理。",
+                    t("临时身份只用这一场，演完不保留、不进身份列表。长期身份在「我」页用户信息里管理。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
@@ -248,7 +248,7 @@ fun TheaterPickerScreen(
                 enabled = startEnabled,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-            ) { Text(if (starting) "正在入戏…" else "开始演出") }
+            ) { Text(if (starting) t("正在入戏…") else t("开始演出")) }
         }
     }
 
@@ -266,13 +266,13 @@ fun TheaterPickerScreen(
     }
     sceneToDelete?.let { scene ->
         ConfirmDialog(
-            title = "删除这一个场景？",
+            title = t("删除这一个场景？"),
             text = when (scene.source) {
                 "user" -> "「${scene.title}」是你自建的场景，删掉就没了，不能恢复。"
                 "plugin" -> "「${scene.title}」来自插件，删掉后不再出现，不能恢复；插件包本身不动。"
                 else -> "「${scene.title}」将从场景单里移除，删了就没了，不能恢复。"
             },
-            confirmLabel = "删除",
+            confirmLabel = t("删除"),
             danger = true,
             onDismiss = { sceneToDelete = null },
             onConfirm = { sceneToDelete = null; onDeleteScene(scene) },
@@ -285,9 +285,9 @@ private fun personaSummary(
     personas: List<TheaterPersona>,
     newName: String,
 ): String = when {
-    selectedId == -1L -> newName.ifBlank { "临时身份" }
-    selectedId > 0 -> personas.firstOrNull { it.id == selectedId }?.name ?: "我自己"
-    else -> "我自己"
+    selectedId == -1L -> newName.ifBlank { t("临时身份") }
+    selectedId > 0 -> personas.firstOrNull { it.id == selectedId }?.name ?: t("我自己")
+    else -> t("我自己")
 }
 
 @Composable
@@ -314,7 +314,7 @@ private fun ModeCard(
         Spacer(Modifier.height(2.dp))
         Text(count, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 1)
         Spacer(Modifier.height(6.dp))
-        Text(if (selected) "● 已选" else "○ 点选", color = Palette.Accent,
+        Text(if (selected) t("● 已选") else t("○ 点选"), color = Palette.Accent,
             style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -330,14 +330,14 @@ private fun GreetingPager(
 ) {
     if (greetings.isEmpty()) {
         PaperCard {
-            Text("还没有卡片开场", style = MaterialTheme.typography.titleMedium)
+            Text(t("还没有卡片开场"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
             Text(
-                "这个角色还没有开场白，可以新增一条，或者改用场景开场。",
+                t("这个角色还没有开场白，可以新增一条，或者改用场景开场。"),
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = onAddGreeting) { Text("＋ 新增开场") }
+            OutlinedButton(onClick = onAddGreeting) { Text(t("＋ 新增开场")) }
         }
         return
     }
@@ -360,26 +360,26 @@ private fun GreetingPager(
                 .padding(18.dp),
         ) {
             Text(
-                if (g.index == 0) "开场 1 · 主开场" else "开场 ${g.index + 1}",
+                if (g.index == 0) t("开场 1 · 主开场") else "开场 ${g.index + 1}",
                 style = MaterialTheme.typography.titleMedium, color = Palette.Ink,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                if (g.locked) LOCKED_GREETING_PREVIEW else g.preview.ifBlank { "从这个开场演起" },
+                if (g.locked) LOCKED_GREETING_PREVIEW else g.preview.ifBlank { t("从这个开场演起") },
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 maxLines = 4, overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(10.dp))
             Row {
-                TextButton(onClick = { onEditGreeting(g.index) }) { Text("编辑") }
+                TextButton(onClick = { onEditGreeting(g.index) }) { Text(t("编辑")) }
                 TextButton(onClick = { onDeleteGreeting(g.index) }) {
-                    Text("删除", color = Palette.Danger)
+                    Text(t("删除"), color = Palette.Danger)
                 }
             }
         }
     }
     PagerFooter(
-        current = pager.currentPage + 1, total = greetings.size, addLabel = "＋ 新增开场",
+        current = pager.currentPage + 1, total = greetings.size, addLabel = t("＋ 新增开场"),
         onAdd = onAddGreeting,
     )
 }
@@ -395,14 +395,14 @@ private fun ScenePager(
 ) {
     if (scenes.isEmpty()) {
         PaperCard {
-            Text("还没有场景", style = MaterialTheme.typography.titleMedium)
+            Text(t("还没有场景"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
             Text(
-                "可以自己新增一个场景，写好场景设定就能开演。",
+                t("可以自己新增一个场景，写好场景设定就能开演。"),
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = onAddScene) { Text("＋ 新增场景") }
+            OutlinedButton(onClick = onAddScene) { Text(t("＋ 新增场景")) }
         }
         return
     }
@@ -440,14 +440,14 @@ private fun ScenePager(
                 Text(
                     levelLabel(scene.level) +
                         if (scene.chapter > 0) " · 第${scene.chapter}章" else "" +
-                        if (scene.completed) " · 已完成" else "",
+                        if (scene.completed) t(" · 已完成") else "",
                     color = Palette.Accent,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                scene.subtitle.ifBlank { "从这一个场景演起" },
+                scene.subtitle.ifBlank { t("从这一个场景演起") },
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 maxLines = 3, overflow = TextOverflow.Ellipsis,
             )
@@ -467,25 +467,25 @@ private fun ScenePager(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when (scene.source) {
-                        "user" -> "自建"
-                        "plugin" -> "插件"
-                        "card" -> "卡片"
-                        else -> "预设"
+                        "user" -> t("自建")
+                        "plugin" -> t("插件")
+                        "card" -> t("卡片")
+                        else -> t("预设")
                     },
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     modifier = Modifier.weight(1f),
                 )
                 if (editable) {
-                    TextButton(onClick = { onEditScene(scene) }) { Text("编辑") }
+                    TextButton(onClick = { onEditScene(scene) }) { Text(t("编辑")) }
                     TextButton(onClick = { onDeleteScene(scene) }) {
-                        Text("删除", color = Palette.Danger)
+                        Text(t("删除"), color = Palette.Danger)
                     }
                 }
             }
         }
     }
     PagerFooter(
-        current = pager.currentPage + 1, total = scenes.size, addLabel = "＋ 新增场景",
+        current = pager.currentPage + 1, total = scenes.size, addLabel = t("＋ 新增场景"),
         onAdd = onAddScene,
     )
 }
@@ -496,7 +496,7 @@ private fun PagerFooter(current: Int, total: Int, addLabel: String, onAdd: () ->
         Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("‹ 左右滑 ›", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        Text(t("‹ 左右滑 ›"), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         Spacer(Modifier.width(10.dp))
         Text("$current / $total", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         Spacer(Modifier.weight(1f))
@@ -514,7 +514,7 @@ private fun PersonaChips(
     var dropdownOpen by remember { mutableStateOf(false) }
     val selected = personas.firstOrNull { it.id == selectedId }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PersonaChipRow("我自己", selectedId == 0L, null) { onSelect(0L) }
+        PersonaChipRow(t("我自己"), selectedId == 0L, null) { onSelect(0L) }
         // 我的身份：下拉菜单一行，身份再多不撑长页面。
         Box {
             Row(
@@ -526,14 +526,14 @@ private fun PersonaChips(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        selected?.name ?: "我的身份",
+                        selected?.name ?: t("我的身份"),
                         style = MaterialTheme.typography.bodyLarge, color = Palette.Ink,
                     )
                     Text(
                         when {
-                            selected == null -> "点开选择（绑定当前角色的会默认选中）"
-                            selected.boundCharacterId == characterId -> "已绑定当前角色"
-                            else -> "未绑定"
+                            selected == null -> t("点开选择（绑定当前角色的会默认选中）")
+                            selected.boundCharacterId == characterId -> t("已绑定当前角色")
+                            else -> t("未绑定")
                         },
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -548,7 +548,7 @@ private fun PersonaChips(
             ) {
                 if (personas.isEmpty()) {
                     androidx.compose.material3.DropdownMenuItem(
-                        text = { Text("还没有身份，去「我」页添加") },
+                        text = { Text(t("还没有身份，去「我」页添加")) },
                         onClick = { dropdownOpen = false },
                     )
                 }
@@ -559,9 +559,9 @@ private fun PersonaChips(
                                 Text(persona.name)
                                 Text(
                                     when {
-                                        persona.boundCharacterId == characterId -> "已绑定当前角色"
+                                        persona.boundCharacterId == characterId -> t("已绑定当前角色")
                                         persona.description.isNotBlank() -> persona.description
-                                        else -> "未绑定"
+                                        else -> t("未绑定")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Palette.Muted,
@@ -573,7 +573,7 @@ private fun PersonaChips(
                 }
             }
         }
-        PersonaChipRow("＋ 临时身份（只用这一场）", selectedId == -1L, null) { onSelect(-1L) }
+        PersonaChipRow(t("＋ 临时身份（只用这一场）"), selectedId == -1L, null) { onSelect(-1L) }
     }
 }
 
@@ -618,31 +618,31 @@ private fun SceneEditorDialog(
     var level by remember(initial?.id) { mutableStateOf(initial?.level ?: "L0") }
     var error by remember { mutableStateOf<String?>(null) }
     val levelOptions = buildList {
-        add("L0" to "日常")
-        add("L1" to "暧昧")
-        if (theaterLevelAvailable || level == "L2") add("L2" to "只在剧场")
+        add("L0" to t("日常"))
+        add("L1" to t("暧昧"))
+        if (theaterLevelAvailable || level == "L2") add("L2" to t("只在剧场"))
     }
     ThemedDialog(
-        title = if (initial == null) "新增一个场景" else "编辑这一个场景",
+        title = if (initial == null) t("新增一个场景") else t("编辑这一个场景"),
         onDismiss = onDismiss,
         content = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             if (initial?.source == "plugin") {
                 Text(
-                    "这是扩展包场景：保存后会存成你的版本并隐藏插件原场景，插件包本身不动；" +
-                        "以后卸载插件，你的版本还在。删掉你的版本，原场景也不会恢复。",
+                    t("这是扩展包场景：保存后会存成你的版本并隐藏插件原场景，插件包本身不动；") +
+                        t("以后卸载插件，你的版本还在。删掉你的版本，原场景也不会恢复。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             } else if (initial != null && initial.source == "preset") {
                 Text(
-                    "这是预设场景：保存后会存成你的版本，原预设场景不再出现。",
+                    t("这是预设场景：保存后会存成你的版本，原预设场景不再出现。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
-            LabeledField("场景名", title, { title = it }, "比如：雨夜便利店")
-            LabeledField("介绍（一句话）", subtitle, { subtitle = it }, "比如：躲雨时撞见对方")
+            LabeledField(t("场景名"), title, { title = it }, t("比如：雨夜便利店"))
+            LabeledField(t("介绍（一句话）"), subtitle, { subtitle = it }, t("比如：躲雨时撞见对方"))
             Spacer(Modifier.height(8.dp))
-            Text("分寸", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+            Text(t("分寸"), style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
             Spacer(Modifier.height(6.dp))
             ChoiceChips(levelOptions.map { it.second }, levelLabel(level)) { choice ->
                 level = levelOptions.firstOrNull { it.second == choice }?.first ?: "L0"
@@ -650,15 +650,15 @@ private fun SceneEditorDialog(
             Spacer(Modifier.height(6.dp))
             Text(
                 when (level) {
-                    "L1" -> "暧昧：心动和试探可以多一点，分寸跟着你们的关系走。"
-                    "L2" -> "只在剧场：这一个场景的分寸只在小剧场里，日常不受影响。"
-                    else -> "日常：轻松日常向，和平时聊天一样的分寸。"
+                    "L1" -> t("暧昧：心动和试探可以多一点，分寸跟着你们的关系走。")
+                    "L2" -> t("只在剧场：这一个场景的分寸只在小剧场里，日常不受影响。")
+                    else -> t("日常：轻松日常向，和平时聊天一样的分寸。")
                 },
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
             LabeledField(
-                "场景设定", prompt, { prompt = it },
-                "写清地点、时间、你们为什么在这里、这一个场景想演什么",
+                t("场景设定"), prompt, { prompt = it },
+                t("写清地点、时间、你们为什么在这里、这一个场景想演什么"),
                 singleLine = false, minLines = 4,
             )
             error?.let {
@@ -668,12 +668,12 @@ private fun SceneEditorDialog(
         },
         buttons = {
             DialogButtons(
-                confirmLabel = "保存",
+                confirmLabel = t("保存"),
                 onDismiss = onDismiss,
                 onConfirm = {
                     error = when {
-                        title.isBlank() -> "先给这一个场景起个名字。"
-                        prompt.isBlank() -> "场景设定还没写，写一句场景才能开始。"
+                        title.isBlank() -> t("先给这一个场景起个名字。")
+                        prompt.isBlank() -> t("场景设定还没写，写一句场景才能开始。")
                         else -> null
                     }
                     if (error == null) {

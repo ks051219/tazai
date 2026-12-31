@@ -93,7 +93,7 @@ fun JournalScreen(
         Api.prefetchTheaterScenes(character.id)
         runCatching { Api.character(character.id) }
             .onSuccess { detail = it }
-            .onFailure { showMessage(friendlyError(it, "手账加载失败。")) }
+            .onFailure { showMessage(friendlyError(it, t("手账加载失败。"))) }
         loading = false
     }
     val heartsVisible = (detail?.modeSwitches
@@ -135,38 +135,38 @@ fun JournalScreen(
                     buildList {
                         if (switches.diary) add(
                             JournalGridEntry(
-                                "日记", "${character.pronoun}写下的日子",
+                                t("日记"), "${character.pronoun}写下的日子",
                                 showDot = character.journalUpdate.contains("日记"),
                                 onClick = onOpenDiary,
                             )
                         )
                         if (switches.memory) add(
-                            JournalGridEntry("记忆", "记得与淡忘", onClick = onOpenMemory)
+                            JournalGridEntry(t("记忆"), t("记得与淡忘"), onClick = onOpenMemory)
                         )
-                        add(JournalGridEntry("解锁", "关系的新事", onClick = onOpenUnlock))
+                        add(JournalGridEntry(t("解锁"), t("关系的新事"), onClick = onOpenUnlock))
                         add(JournalGridEntry(
-                            "世界书", "${character.pronoun}的设定集", onClick = onOpenWorld,
+                            t("世界书"), "${character.pronoun}的设定集", onClick = onOpenWorld,
                         ))
                         if (switches.hearts) add(
                             JournalGridEntry(
-                                "心事", "心愿与抱怨",
+                                t("心事"), t("心愿与抱怨"),
                                 badgeCount = heartOpenCount,
                                 onClick = onOpenHeart,
                             )
                         )
                         if (!oneshot) add(
                             JournalGridEntry(
-                                "纪念日", "你们的日子", onClick = onOpenAnniversaries,
+                                t("纪念日"), t("你们的日子"), onClick = onOpenAnniversaries,
                             )
                         )
                         add(JournalGridEntry(
-                            "小剧场",
-                            if ((d?.stage ?: character.stage) >= 2) "一起演一个场景" else "再亲近一点解锁",
+                            t("小剧场"),
+                            if ((d?.stage ?: character.stage) >= 2) t("一起演一个场景") else t("再亲近一点解锁"),
                             onClick = onOpenTheater,
                         ))
-                        add(JournalGridEntry("状态字段", "剧场状态栏", onClick = onOpenStatusFields))
-                        add(JournalGridEntry("正则", "只在剧场生效", onClick = onOpenRegex))
-                        add(JournalGridEntry("角色资料", "名字年龄关系", onClick = onOpenProfile))
+                        add(JournalGridEntry(t("状态字段"), t("剧场状态栏"), onClick = onOpenStatusFields))
+                        add(JournalGridEntry(t("正则"), t("只在剧场生效"), onClick = onOpenRegex))
+                        add(JournalGridEntry(t("角色资料"), t("名字年龄关系"), onClick = onOpenProfile))
                     },
                 )
                 Spacer(Modifier.height(22.dp))
@@ -191,7 +191,7 @@ fun AnniversaryScreen(
 ) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
-            ScreenHeader("纪念日", "和" + character.name + "一起记着", onBack)
+            ScreenHeader(t("纪念日"), t("和") + character.name + t("一起记着"), onBack)
             AnniversaryCard(character, showMessage)
             Spacer(Modifier.height(32.dp))
         }
@@ -217,7 +217,7 @@ private fun AnniversaryCard(character: CharacterItem, showMessage: (String) -> U
         scope.launch {
             runCatching { Api.anniversaries(character.id) }
                 .onSuccess { info = it }
-                .onFailure { showMessage(friendlyError(it, "纪念日加载失败。")) }
+                .onFailure { showMessage(friendlyError(it, t("纪念日加载失败。"))) }
         }
     }
     LaunchedEffect(character.id) { reload() }
@@ -238,7 +238,7 @@ private fun AnniversaryCard(character: CharacterItem, showMessage: (String) -> U
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        a.title + if (a.isToday) " · 就是今天" else "",
+                        a.title + if (a.isToday) t(" · 就是今天") else "",
                         style = MaterialTheme.typography.bodyLarge,
                         color = if (a.isToday) Palette.Accent else Palette.Ink,
                     )
@@ -253,28 +253,28 @@ private fun AnniversaryCard(character: CharacterItem, showMessage: (String) -> U
                         busy = true
                         scope.launch {
                             runCatching { Api.deleteAnniversary(a.id) }
-                                .onSuccess { showMessage("这个日子删掉了。"); reload() }
-                                .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                                .onSuccess { showMessage(t("这个日子删掉了。")); reload() }
+                                .onFailure { showMessage(friendlyError(it, t("删除失败。"))) }
                             busy = false
                         }
                     },
                     enabled = !busy,
-                ) { Text("删除", color = Palette.Danger) }
+                ) { Text(t("删除"), color = Palette.Danger) }
             }
         }
         Spacer(Modifier.height(14.dp))
-        LabeledField("日子名字", title, { title = it }, "比如：第一次见面")
+        LabeledField(t("日子名字"), title, { title = it }, t("比如：第一次见面"))
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f)) {
                 LabeledField(
-                    "月", month, { month = it.filter { ch -> ch.isDigit() }.take(2) },
+                    t("月"), month, { month = it.filter { ch -> ch.isDigit() }.take(2) },
                     "1-12", keyboardType = KeyboardType.Number,
                 )
             }
             Column(Modifier.weight(1f)) {
                 LabeledField(
-                    "日", day, { day = it.filter { ch -> ch.isDigit() }.take(2) },
+                    t("日"), day, { day = it.filter { ch -> ch.isDigit() }.take(2) },
                     "1-31", keyboardType = KeyboardType.Number,
                 )
             }
@@ -286,7 +286,7 @@ private fun AnniversaryCard(character: CharacterItem, showMessage: (String) -> U
                 val m = month.toIntOrNull()
                 val d = day.toIntOrNull()
                 if (title.isBlank() || m == null || d == null) {
-                    showMessage("名字、月、日都填一下。")
+                    showMessage(t("名字、月、日都填一下。"))
                     return@OutlinedButton
                 }
                 busy = true
@@ -297,13 +297,13 @@ private fun AnniversaryCard(character: CharacterItem, showMessage: (String) -> U
                             showMessage("记下了，到了那天${character.pronoun}会记得。")
                             reload()
                         }
-                        .onFailure { showMessage(friendlyError(it, "没记上，检查一下日期。")) }
+                        .onFailure { showMessage(friendlyError(it, t("没记上，检查一下日期。"))) }
                     busy = false
                 }
             },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().height(48.dp),
-        ) { Text(if (busy) "正在记…" else "记下这个日子") }
+        ) { Text(if (busy) t("正在记…") else t("记下这个日子")) }
     }
 }
 
@@ -322,7 +322,7 @@ fun MemoryScreen(
     suspend fun reload() {
         runCatching { Api.memories(character.id) }
             .onSuccess { groups = it }
-            .onFailure { showMessage(friendlyError(it, "记忆加载失败。")) }
+            .onFailure { showMessage(friendlyError(it, t("记忆加载失败。"))) }
         loading = false
     }
     LaunchedEffect(character.id) { reload() }
@@ -334,7 +334,7 @@ fun MemoryScreen(
         item {
             ScreenHeader(
                 "${character.name}的记忆",
-                "分四层放着：小事会慢慢淡，重要的事记得牢。点一条可以改或删。",
+                t("分四层放着：小事会慢慢淡，重要的事记得牢。点一条可以改或删。"),
                 onBack,
             )
             if (loading) LoadingRow()
@@ -344,30 +344,30 @@ fun MemoryScreen(
             if (g.isEmpty) {
                 item {
                     EmptyState(
-                        "还没记住什么",
-                        "多聊聊，重要的事会被记下来，写进这里。",
+                        t("还没记住什么"),
+                        t("多聊聊，重要的事会被记下来，写进这里。"),
                     )
                 }
             } else {
                 // 四层都显示，空层留一句说明，不崩也不藏。
                 memorySection(
-                    "快忘",
-                    "刚发生的小事，还没定下来，过几天可能就散了。",
+                    t("快忘"),
+                    t("刚发生的小事，还没定下来，过几天可能就散了。"),
                     g.quick, onEdit = { editing = it },
                 )
                 memorySection(
-                    "长期",
-                    "重要的事，记得牢，不容易忘。",
+                    t("长期"),
+                    t("重要的事，记得牢，不容易忘。"),
                     g.longTerm, onEdit = { editing = it },
                 )
                 memorySection(
-                    "淡忘",
-                    "正在慢慢变淡，再提起可能会重新记牢。",
+                    t("淡忘"),
+                    t("正在慢慢变淡，再提起可能会重新记牢。"),
                     g.fading, onEdit = { editing = it },
                 )
                 memorySection(
-                    "归档",
-                    "已经淡出日常，不再主动想起，但还留在这里。",
+                    t("归档"),
+                    t("已经淡出日常，不再主动想起，但还留在这里。"),
                     g.archived, onEdit = { editing = it },
                 )
             }
@@ -385,10 +385,10 @@ fun MemoryScreen(
                     runCatching { Api.updateMemory(item.id, content, importance) }
                         .onSuccess {
                             editing = null
-                            showMessage("记好了，之后按这条来。")
+                            showMessage(t("记好了，之后按这条来。"))
                             reload()
                         }
-                        .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                        .onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                 }
             },
         )
@@ -397,7 +397,7 @@ fun MemoryScreen(
         ConfirmDialog(
             title = "让${character.pronoun}忘掉这条？",
             text = "「${item.content}」删掉后${character.pronoun}就不再记得这件事，也不会在聊天里提起。不能恢复。",
-            confirmLabel = "忘掉它",
+            confirmLabel = t("忘掉它"),
             danger = true,
             onDismiss = { deleting = null },
             onConfirm = {
@@ -405,10 +405,10 @@ fun MemoryScreen(
                     runCatching { Api.deleteMemory(item.id) }
                         .onSuccess {
                             deleting = null
-                            showMessage("已经忘掉了。")
+                            showMessage(t("已经忘掉了。"))
                             reload()
                         }
-                        .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                        .onFailure { showMessage(friendlyError(it, t("删除失败。"))) }
                 }
             },
         )
@@ -416,10 +416,10 @@ fun MemoryScreen(
 }
 
 fun importanceLabel(importance: Float): String = when {
-    importance >= 0.85f -> "很重要"
-    importance >= 0.6f -> "重要"
-    importance >= 0.35f -> "一般"
-    else -> "小事"
+    importance >= 0.85f -> t("很重要")
+    importance >= 0.6f -> t("重要")
+    importance >= 0.35f -> t("一般")
+    else -> t("小事")
 }
 
 /** 记忆纠正弹窗（0.1.0）：改内容 + 重要程度四档。 */
@@ -433,13 +433,13 @@ private fun MemoryEditDialog(
     var content by remember(item.id) { mutableStateOf(item.content) }
     var importance by remember(item.id) { mutableStateOf(item.importance) }
     ThemedDialog(
-        title = "改这条记忆",
+        title = t("改这条记忆"),
         onDismiss = onDismiss,
         content = {
             Column {
-                LabeledField("内容", content, { content = it }, singleLine = false, minLines = 2)
+                LabeledField(t("内容"), content, { content = it }, singleLine = false, minLines = 2)
                 Spacer(Modifier.height(10.dp))
-                Text("重要程度", style = MaterialTheme.typography.bodyLarge)
+                Text(t("重要程度"), style = MaterialTheme.typography.bodyLarge)
                 Spacer(Modifier.height(6.dp))
                 ChoiceChips(
                     listOf("小事", "一般", "重要", "很重要"),
@@ -454,13 +454,13 @@ private fun MemoryEditDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 TextButton(onClick = onDelete) {
-                    Text("让TA忘掉这条", color = Palette.Danger)
+                    Text(t("让TA忘掉这条"), color = Palette.Danger)
                 }
             }
         },
         buttons = {
             DialogButtons(
-                confirmLabel = "保存",
+                confirmLabel = t("保存"),
                 onDismiss = onDismiss,
                 onConfirm = { onSave(content.trim(), importance) },
                 confirmEnabled = content.isNotBlank(),
@@ -487,7 +487,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.memorySection(
     if (items.isEmpty()) {
         item {
             Text(
-                "这一层还空着。",
+                t("这一层还空着。"),
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -524,7 +524,7 @@ fun WorldBookScreen(
     suspend fun reload() {
         runCatching { Api.worldEntries(character.id) }
             .onSuccess { entries = it }
-            .onFailure { showMessage(friendlyError(it, "世界书加载失败。")) }
+            .onFailure { showMessage(friendlyError(it, t("世界书加载失败。"))) }
         loading = false
     }
     val bookPicker = rememberSafeFilePicker(showMessage) { uri ->
@@ -534,13 +534,13 @@ fun WorldBookScreen(
             runCatching {
                 val text = readUriTextBounded(
                     context, uri,
-                    tooLargeMessage = "这个文件太大了（超过 20MB），不像一本世界书。请重新选一个。",
+                    tooLargeMessage = t("这个文件太大了（超过 20MB），不像一本世界书。请重新选一个。"),
                 )
                 val book = withContext(Dispatchers.IO) {
                     runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
                         .getOrElse {
                             throw IllegalArgumentException(
-                                "这个文件不是完整的世界书 JSON，请确认是酒馆世界书文件。"
+                                t("这个文件不是完整的世界书 JSON，请确认是酒馆世界书文件。")
                             )
                         }
                 }
@@ -552,7 +552,7 @@ fun WorldBookScreen(
                 )
                 reload()
             }.onFailure {
-                showMessage(friendlyError(it, "世界书导入失败，请确认是酒馆世界书 JSON 文件。"))
+                showMessage(friendlyError(it, t("世界书导入失败，请确认是酒馆世界书 JSON 文件。")))
             }
             importing = false
         }
@@ -567,27 +567,27 @@ fun WorldBookScreen(
         item {
             ScreenHeader(
                 "${character.name}的世界书",
-                "聊到关键词时，这段设定会自然带进来",
+                t("聊到关键词时，这段设定会自然带进来"),
                 onBack,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = { creating = true },
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text("＋ 加一条") }
+                ) { Text(t("＋ 加一条")) }
                 OutlinedButton(
                     onClick = {
                         if (!importing) bookPicker()
                     },
                     enabled = !importing,
-                ) { Text(if (importing) "导入中…" else "导入酒馆世界书") }
+                ) { Text(if (importing) t("导入中…") else t("导入酒馆世界书")) }
             }
             Spacer(Modifier.height(8.dp))
             if (loading) LoadingRow()
             else if (entries.isEmpty()) {
                 EmptyState(
-                    "还没有世界书条目",
-                    "比如关键词「雨夜」，写怕打雷、会躲进被子。聊到雨夜，画面就有了。",
+                    t("还没有世界书条目"),
+                    t("比如关键词「雨夜」，写怕打雷、会躲进被子。聊到雨夜，画面就有了。"),
                 )
             }
         }
@@ -596,7 +596,7 @@ fun WorldBookScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            entry.keywords.ifBlank { "（无关键词）" },
+                            entry.keywords.ifBlank { t("（无关键词）") },
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Spacer(Modifier.height(3.dp))
@@ -608,7 +608,7 @@ fun WorldBookScreen(
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "分寸 · ${levelLabel(entry.level)}" +
-                                if (entry.enabled) "" else " · 已停用",
+                                if (entry.enabled) "" else t(" · 已停用"),
                             style = MaterialTheme.typography.labelMedium,
                             color = Palette.Accent,
                         )
@@ -649,7 +649,7 @@ fun WorldBookScreen(
                                     showMessage("这条世界书改成「$label」了。")
                                 }.onFailure {
                                     entries = previous
-                                    showMessage(friendlyError(it, "分寸没改成，再试一次。"))
+                                    showMessage(friendlyError(it, t("分寸没改成，再试一次。")))
                                 }
                                 updatingLevelId = null
                             }
@@ -657,14 +657,14 @@ fun WorldBookScreen(
                         if (updatingLevelId == entry.id) {
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "正在保存分寸…",
+                                t("正在保存分寸…"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Palette.Muted,
                             )
                         }
                     }
                     TextButton(onClick = { deleting = entry }) {
-                        Text("删除", color = Palette.Danger)
+                        Text(t("删除"), color = Palette.Danger)
                     }
                 }
             }
@@ -692,7 +692,7 @@ fun WorldBookScreen(
                         else Api.createWorldEntry(character.id, fields)
                     }.onSuccess {
                         creating = false; editing = null; reload()
-                    }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                    }.onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                 }
             },
         )
@@ -700,16 +700,16 @@ fun WorldBookScreen(
 
     deleting?.let { entry ->
         ConfirmDialog(
-            title = "删掉这条世界书？",
+            title = t("删掉这条世界书？"),
             text = "「${entry.keywords}」这条设定会被删除，之后就不会再被想起。",
-            confirmLabel = "删除",
+            confirmLabel = t("删除"),
             danger = true,
             onDismiss = { deleting = null },
             onConfirm = {
                 scope.launch {
                     runCatching { Api.deleteWorldEntry(entry.id) }
                         .onSuccess { deleting = null; reload() }
-                        .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                        .onFailure { showMessage(friendlyError(it, t("删除失败。"))) }
                 }
             },
         )
@@ -739,7 +739,7 @@ private fun WorldEntryEditor(
     }
 
     ThemedDialog(
-        title = if (initial == null) "加一条世界书" else "编辑世界书",
+        title = if (initial == null) t("加一条世界书") else t("编辑世界书"),
         onDismiss = onDismiss,
         content = {
             // 限高内部滚动，取消/保存固定在底部不随内容滚（界面优化批）。
@@ -747,14 +747,14 @@ private fun WorldEntryEditor(
                 Modifier.heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                LabeledField("关键词（逗号分隔）", keywords, { keywords = it }, "比如：雨夜,打雷")
+                LabeledField(t("关键词（逗号分隔）"), keywords, { keywords = it }, t("比如：雨夜,打雷"))
                 LabeledField(
-                    "设定描述", content, { content = it },
-                    "比如：怕打雷，会躲进被子只露眼睛",
+                    t("设定描述"), content, { content = it },
+                    t("比如：怕打雷，会躲进被子只露眼睛"),
                     singleLine = false, minLines = 3,
                 )
                 Spacer(Modifier.height(8.dp))
-                Text("分寸", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+                Text(t("分寸"), style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
                 Spacer(Modifier.height(8.dp))
                 ChoiceChips(listOf("日常", "暧昧", "只在剧场"), levelLabel(level)) { label ->
                     level = when (label) {
@@ -767,9 +767,9 @@ private fun WorldEntryEditor(
                 // 说明只显示选中档一行。
                 Text(
                     when (level) {
-                        "L1" -> "暧昧 · 跟随你们的关系"
-                        "L2" -> "只在剧场 · 日常聊天永远不会带进来"
-                        else -> "日常 · 随处可见"
+                        "L1" -> t("暧昧 · 跟随你们的关系")
+                        "L2" -> t("只在剧场 · 日常聊天永远不会带进来")
+                        else -> t("日常 · 随处可见")
                     },
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
@@ -785,7 +785,7 @@ private fun WorldEntryEditor(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "常驻",
+                            t("常驻"),
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.weight(1f),
                         )
@@ -796,7 +796,7 @@ private fun WorldEntryEditor(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "启用",
+                            t("启用"),
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.weight(1f),
                         )
@@ -804,7 +804,7 @@ private fun WorldEntryEditor(
                     }
                 }
                 Text(
-                    "常驻不用关键词，每轮都带上。",
+                    t("常驻不用关键词，每轮都带上。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(6.dp))
@@ -815,16 +815,16 @@ private fun WorldEntryEditor(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "高级选项",
+                        t("高级选项"),
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(if (showAdvanced) "收起" else "展开", color = Palette.Accent)
+                    Text(if (showAdvanced) t("收起") else t("展开"), color = Palette.Accent)
                 }
                 if (showAdvanced) {
                     LabeledField(
-                        "次级关键词（选填，逗号分隔）", secondary,
-                        { secondary = it }, "主关键词和它都出现才触发",
+                        t("次级关键词（选填，逗号分隔）"), secondary,
+                        { secondary = it }, t("主关键词和它都出现才触发"),
                     )
                     // 触发概率与深度并排一行。
                     Row(
@@ -832,20 +832,20 @@ private fun WorldEntryEditor(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         LabeledField(
-                            "触发概率 %", probability,
+                            t("触发概率 %"), probability,
                             { probability = it.filter { c -> c.isDigit() } }, "100",
                             keyboardType = KeyboardType.Number,
                             modifier = Modifier.weight(1f),
                         )
                         LabeledField(
-                            "深度（0=不限）", depth,
+                            t("深度（0=不限）"), depth,
                             { depth = it.filter { c -> c.isDigit() } }, "4",
                             keyboardType = KeyboardType.Number,
                             modifier = Modifier.weight(1f),
                         )
                     }
                     Text(
-                        "深度只看最近几条消息里有没有关键词。",
+                        t("深度只看最近几条消息里有没有关键词。"),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                 }
@@ -853,7 +853,7 @@ private fun WorldEntryEditor(
         },
         buttons = {
             DialogButtons(
-                confirmLabel = "保存",
+                confirmLabel = t("保存"),
                 onDismiss = onDismiss,
                 onConfirm = {
                     onSave(
@@ -890,7 +890,7 @@ fun ProfileScreen(
     var age by remember { mutableStateOf("") }
     var summary by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
-    var relationship by remember { mutableStateOf("陌生人") }
+    var relationship by remember { mutableStateOf(t("陌生人")) }
     var gender by remember { mutableStateOf(character.gender) }
     var avatarPath by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("") }
@@ -954,7 +954,7 @@ fun ProfileScreen(
                 openings = mergeOpenings(d.theaterOpening, d.alternateGreetings)
                 savedSnapshot = snapshot()
             }
-            .onFailure { showMessage(friendlyError(it, "资料加载失败。")) }
+            .onFailure { showMessage(friendlyError(it, t("资料加载失败。"))) }
     }
 
     var pickingAvatar by remember { mutableStateOf(false) }
@@ -965,7 +965,7 @@ fun ProfileScreen(
             runCatching {
                 val bytes = readUriBytesBounded(
                     context, uri,
-                    tooLargeMessage = "这张图太大了（超过 20MB），换一张小一点的。",
+                    tooLargeMessage = t("这张图太大了（超过 20MB），换一张小一点的。"),
                 )
                 withContext(Dispatchers.IO) {
                     // 只探尺寸不整图解码：选错文件（非图片）在这里拦下。
@@ -976,22 +976,22 @@ fun ProfileScreen(
                         bytes, 0, bytes.size, bounds
                     )
                     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                        throw IllegalArgumentException("这个文件不是图片，请选一张图片做头像。")
+                        throw IllegalArgumentException(t("这个文件不是图片，请选一张图片做头像。"))
                     }
                     val file = File(avatarDir(context.filesDir), "${character.id}.png")
                     file.writeBytes(bytes)
                     file.absolutePath
                 }
-            }.onSuccess { avatarPath = it; showMessage("头像换好了，保存后生效。") }
-                .onFailure { showMessage(friendlyError(it, "头像读取失败。")) }
+            }.onSuccess { avatarPath = it; showMessage(t("头像换好了，保存后生效。")) }
+                .onFailure { showMessage(friendlyError(it, t("头像读取失败。"))) }
             pickingAvatar = false
         }
     }
 
     fun saveProfile() {
-        if (name.isBlank()) { showMessage("名字不能为空。"); return }
+        if (name.isBlank()) { showMessage(t("名字不能为空。")); return }
         if (relationship.isBlank()) {
-            showMessage("选一下你们的关系，或者填一个自定义关系。")
+            showMessage(t("选一下你们的关系，或者填一个自定义关系。"))
             return
         }
         saving = true
@@ -1019,10 +1019,10 @@ fun ProfileScreen(
             runCatching { Api.updateCharacter(character.id, fields) }
                 .onSuccess {
                     savedSnapshot = snapshot()
-                    showMessage("保存好了。")
+                    showMessage(t("保存好了。"))
                     onSaved()
                 }
-                .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                .onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
             saving = false
         }
     }
@@ -1054,8 +1054,8 @@ fun ProfileScreen(
             if (detail != null) {
                 item {
                     ProfileSection(
-                        icon = "资",
-                        title = "基本",
+                        icon = t("资"),
+                        title = t("基本"),
                         summary = profileBasicSummary(name, age, gender, city),
                         expanded = "basic" in expandedSections,
                         onToggle = { toggleSection("basic") },
@@ -1071,20 +1071,20 @@ fun ProfileScreen(
                                 },
                                 enabled = !pickingAvatar,
                             ) {
-                                Text(if (pickingAvatar) "读取中…" else "换头像")
+                                Text(if (pickingAvatar) t("读取中…") else t("换头像"))
                             }
                         }
                         Spacer(Modifier.height(6.dp))
-                        LabeledField("名字", name, { name = it })
+                        LabeledField(t("名字"), name, { name = it })
                         AgeGenderRow(
-                            ageLabel = "年龄",
+                            ageLabel = t("年龄"),
                             age = age,
                             onAgeChange = { age = it },
                             gender = gender,
                             onGenderChange = { gender = it },
                         )
                         LabeledField(
-                            "一句话简介", summary, { summary = it },
+                            t("一句话简介"), summary, { summary = it },
                             singleLine = false, minLines = 2,
                         )
                         LabeledField(
@@ -1092,14 +1092,14 @@ fun ProfileScreen(
                             "比如：杭州。填了${character.pronoun}会知道那边的天气",
                         )
                         LabeledField(
-                            "相识日期（可选）", metDate, { metDate = it },
-                            "比如：2025-06-01",
+                            t("相识日期（可选）"), metDate, { metDate = it },
+                            t("比如：2025-06-01"),
                         )
                         Text(
                             if (meetDays != null) {
                                 "现在显示相识第 $meetDays 天。清空则按建档日算。"
                             } else {
-                                "恋人等关系可填你们相识那天，清空按建档日算。"
+                                t("恋人等关系可填你们相识那天，清空按建档日算。")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = Palette.Muted,
@@ -1109,8 +1109,8 @@ fun ProfileScreen(
                 }
                 item {
                     ProfileSection(
-                        icon = "伴",
-                        title = "相处方式",
+                        icon = t("伴"),
+                        title = t("相处方式"),
                         summary = profileModeSummary(relationship, mode, modeSwitches),
                         expanded = "mode" in expandedSections,
                         onToggle = { toggleSection("mode") },
@@ -1127,11 +1127,11 @@ fun ProfileScreen(
                 }
                 item {
                     ProfileSection(
-                        icon = "唤",
-                        title = "TA 怎么叫你",
+                        icon = t("唤"),
+                        title = t("TA 怎么叫你"),
                         summary = profileCallSummary(
                             mode, addressTerms,
-                            detail?.addressTermsAuto ?: List(5) { "你" },
+                            detail?.addressTermsAuto ?: List(5) { t("你") },
                             detail?.stage ?: character.stage,
                         ),
                         expanded = "call" in expandedSections,
@@ -1143,7 +1143,7 @@ fun ProfileScreen(
                             AddressTermsByStageField(
                                 pronoun = pronounForGender(gender),
                                 values = addressTerms,
-                                autoValues = detail?.addressTermsAuto ?: List(5) { "你" },
+                                autoValues = detail?.addressTermsAuto ?: List(5) { t("你") },
                                 currentStage = detail?.stage ?: character.stage,
                                 onChange = { addressTerms = it },
                                 showTitle = false,
@@ -1154,8 +1154,8 @@ fun ProfileScreen(
                 }
                 item {
                     ProfileSection(
-                        icon = "设",
-                        title = "设定与开场",
+                        icon = t("设"),
+                        title = t("设定与开场"),
                         summary = profileSettingSummary(
                             description, theaterPrompt, openings.size,
                         ),
@@ -1169,13 +1169,13 @@ fun ProfileScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "长设定",
+                                t("长设定"),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 if (description.isBlank()) {
-                                    "还没有长设定"
+                                    t("还没有长设定")
                                 } else {
                                     "共 ${description.trim().length} 字"
                                 },
@@ -1184,20 +1184,20 @@ fun ProfileScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                if (showDescription) "收起" else "展开",
+                                if (showDescription) t("收起") else t("展开"),
                                 color = Palette.Accent,
                             )
                         }
                         if (showDescription) {
                             LabeledField(
-                                "完整设定", description, { description = it },
-                                "性格、经历、说话习惯……写在这里，日常和剧场都会带上。",
+                                t("完整设定"), description, { description = it },
+                                t("性格、经历、说话习惯……写在这里，日常和剧场都会带上。"),
                                 singleLine = false, minLines = 6,
                             )
                         } else {
                             Text(
                                 cleanCharacterSummary("", description).take(60)
-                                    .ifBlank { "还没有长设定。" },
+                                    .ifBlank { t("还没有长设定。") },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Palette.Muted,
                             )
@@ -1210,31 +1210,31 @@ fun ProfileScreen(
                         ) {
                             Spacer(Modifier.height(14.dp))
                             Text(
-                                "角色卡指令",
+                                t("角色卡指令"),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             if (d.cardSystemPromptLen > 0 ||
                                 d.cardSystemPromptOriginal.isNotBlank()
                             ) {
                                 SwitchRow(
-                                    title = "启用卡内系统提示词",
+                                    title = t("启用卡内系统提示词"),
                                     hint = "导入时带进来的指令（${d.cardSystemPrompt.length} 字），关掉就不带。点下面可看全文、改、恢复原版。",
                                     checked = useSystemPrompt,
                                 ) { useSystemPrompt = it }
                                 TextButton(onClick = { editingPrompt = "system" }) {
-                                    Text("查看/编辑系统提示词原文")
+                                    Text(t("查看/编辑系统提示词原文"))
                                 }
                             }
                             if (d.cardPostHistoryLen > 0 ||
                                 d.cardPostHistoryOriginal.isNotBlank()
                             ) {
                                 SwitchRow(
-                                    title = "启用卡内历史后指令",
+                                    title = t("启用卡内历史后指令"),
                                     hint = "每轮对话最后追加（${d.cardPostHistory.length} 字），影响力很强。点下面可看全文、改、恢复原版。",
                                     checked = usePostHistory,
                                 ) { usePostHistory = it }
                                 TextButton(onClick = { editingPrompt = "post" }) {
-                                    Text("查看/编辑历史后指令原文")
+                                    Text(t("查看/编辑历史后指令原文"))
                                 }
                             }
                         }
@@ -1267,11 +1267,11 @@ fun ProfileScreen(
                                                 updated.theaterOpening,
                                                 updated.alternateGreetings,
                                             )
-                                            showMessage("开场白保存好了。")
+                                            showMessage(t("开场白保存好了。"))
                                             done(true)
                                         }.onFailure {
                                             showMessage(
-                                                friendlyError(it, "开场白保存失败。")
+                                                friendlyError(it, t("开场白保存失败。"))
                                             )
                                             done(false)
                                         }
@@ -1286,16 +1286,16 @@ fun ProfileScreen(
                 }
                 item {
                     ProfileSection(
-                        icon = "危",
-                        title = "危险区",
-                        summary = "重置经历 / 删除角色 · 默认收起",
+                        icon = t("危"),
+                        title = t("危险区"),
+                        summary = t("重置经历 / 删除角色 · 默认收起"),
                         expanded = "danger" in expandedSections,
                         onToggle = { toggleSection("danger") },
                         danger = true,
                     ) {
                         Text(
                             "重置后${name.ifBlank { character.name }}像刚住进来一样：" +
-                                "设定还在，经历清零。删除则连设定一起没了。",
+                                t("设定还在，经历清零。删除则连设定一起没了。"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = Palette.Muted,
                         )
@@ -1312,7 +1312,7 @@ fun ProfileScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                "删除角色",
+                                t("删除角色"),
                                 color = Palette.Danger,
                                 textDecoration = TextDecoration.Underline,
                             )
@@ -1334,7 +1334,7 @@ fun ProfileScreen(
     val d0 = detail
     if (editing != null && d0 != null) {
         CardPromptEditor(
-            title = if (editing == "system") "卡内系统提示词" else "卡内历史后指令",
+            title = if (editing == "system") t("卡内系统提示词") else t("卡内历史后指令"),
             initial = if (editing == "system") d0.cardSystemPrompt else d0.cardPostHistory,
             original = if (editing == "system") {
                 d0.cardSystemPromptOriginal
@@ -1354,8 +1354,8 @@ fun ProfileScreen(
                     }.onSuccess {
                         detail = it
                         editingPrompt = null
-                        showMessage("改好了，之后对话用你改的版本。")
-                    }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                        showMessage(t("改好了，之后对话用你改的版本。"))
+                    }.onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                 }
             },
         )
@@ -1365,14 +1365,14 @@ fun ProfileScreen(
         ConfirmDialog(
             title = "让${character.name}离开？",
             text = "${character.name}的聊天、记忆、世界书都会一起删除，不能恢复。",
-            confirmLabel = "删除",
+            confirmLabel = t("删除"),
             danger = true,
             onDismiss = { confirmDelete = false },
             onConfirm = {
                 scope.launch {
                     runCatching { Api.deleteCharacter(character.id) }
                         .onSuccess { confirmDelete = false; onDeleted() }
-                        .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                        .onFailure { showMessage(friendlyError(it, t("删除失败。"))) }
                 }
             },
         )
@@ -1396,8 +1396,8 @@ private fun CardPromptEditor(
         content = {
             Column {
                 Text(
-                    if (text == original) "这是卡内原版。可以直接改，改完保存后对话用你的版本。"
-                    else "已改过（与卡内原版不同）。可以继续改，或恢复原版。",
+                    if (text == original) t("这是卡内原版。可以直接改，改完保存后对话用你的版本。")
+                    else t("已改过（与卡内原版不同）。可以继续改，或恢复原版。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                 )
@@ -1413,14 +1413,14 @@ private fun CardPromptEditor(
                 if (original.isNotBlank() && text != original) {
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = { text = original }) {
-                        Text("恢复卡内原版")
+                        Text(t("恢复卡内原版"))
                     }
                 }
             }
         },
         buttons = {
             DialogButtons(
-                confirmLabel = "保存",
+                confirmLabel = t("保存"),
                 onDismiss = onDismiss,
                 onConfirm = { onSave(text) },
             )

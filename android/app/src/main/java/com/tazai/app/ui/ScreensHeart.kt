@@ -58,7 +58,7 @@ fun HeartScreen(
         scope.launch {
             runCatching { Api.hearts(character.id) }
                 .onSuccess { items = it }
-                .onFailure { showMessage(friendlyError(it, "心事加载失败。")) }
+                .onFailure { showMessage(friendlyError(it, t("心事加载失败。"))) }
             loading = false
         }
     }
@@ -74,7 +74,7 @@ fun HeartScreen(
                         else "知道了，${character.pronoun}会感受到的。"
                     )
                 }
-                .onFailure { showMessage(friendlyError(it, "没能保存，再试一次。")) }
+                .onFailure { showMessage(friendlyError(it, t("没能保存，再试一次。"))) }
         }
     }
 
@@ -93,27 +93,27 @@ fun HeartScreen(
         if (!loading && openWishes.isEmpty() && openComplaints.isEmpty() && doneWishes.isEmpty()) {
             item {
                 EmptyState(
-                    "还没有心事",
+                    t("还没有心事"),
                     "${character.name}在聊天或日记里说起想要什么、有什么小不满时，会记在这里。",
                 )
             }
         }
         if (openWishes.isNotEmpty()) {
-            item { SectionTitle("心愿") }
+            item { SectionTitle(t("心愿")) }
             items(openWishes, key = { it.id }) { item ->
-                HeartCard(item, actionLabel = "标记实现") { resolve(item, "done") }
+                HeartCard(item, actionLabel = t("标记实现")) { resolve(item, "done") }
             }
         }
         if (openComplaints.isNotEmpty()) {
-            item { SectionTitle("小抱怨") }
+            item { SectionTitle(t("小抱怨")) }
             items(openComplaints, key = { it.id }) { item ->
-                HeartCard(item, actionLabel = "知道了") { resolve(item, "seen") }
+                HeartCard(item, actionLabel = t("知道了")) { resolve(item, "seen") }
             }
         }
         if (doneWishes.isNotEmpty()) {
-            item { SectionTitle("已实现") }
+            item { SectionTitle(t("已实现")) }
             items(doneWishes, key = { it.id }) { item ->
-                HeartCard(item, actionLabel = null, stamp = "已实现") {}
+                HeartCard(item, actionLabel = null, stamp = t("已实现")) {}
             }
         }
         item { Spacer(Modifier.height(32.dp)) }

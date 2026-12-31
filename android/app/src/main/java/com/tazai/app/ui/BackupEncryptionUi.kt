@@ -39,32 +39,32 @@ fun BackupExportEncryptionDialog(
         content = {
             Column {
                 Text(
-                    "可以给这份文件设一个口令加密，别人拿到文件也打不开；" +
-                        "也可以不加密直接导出。模型密钥本来就不进备份文件。",
+                    t("可以给这份文件设一个口令加密，别人拿到文件也打不开；") +
+                        t("也可以不加密直接导出。模型密钥本来就不进备份文件。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(12.dp))
                 ChoiceChips(
                     listOf("不加密", "设口令加密"),
-                    if (encrypt) "设口令加密" else "不加密",
+                    if (encrypt) t("设口令加密") else t("不加密"),
                 ) { choice ->
                     encrypt = choice == "设口令加密"
                     error = null
                 }
                 if (encrypt) {
                     LabeledField(
-                        "口令（至少 6 位）", password, { password = it; error = null },
-                        "导入时要输这个口令",
+                        t("口令（至少 6 位）"), password, { password = it; error = null },
+                        t("导入时要输这个口令"),
                         keyboardType = KeyboardType.Password, password = true,
                     )
                     LabeledField(
-                        "再输一次确认", confirm, { confirm = it; error = null },
-                        "两次要一致",
+                        t("再输一次确认"), confirm, { confirm = it; error = null },
+                        t("两次要一致"),
                         keyboardType = KeyboardType.Password, password = true,
                     )
                     Text(
-                        "口令只用来加密这份文件，不会保存到任何地方。" +
-                            "忘了口令，这份文件就再也打不开了，没有找回办法，请记牢。",
+                        t("口令只用来加密这份文件，不会保存到任何地方。") +
+                            t("忘了口令，这份文件就再也打不开了，没有找回办法，请记牢。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Danger,
                     )
                 }
@@ -76,14 +76,14 @@ fun BackupExportEncryptionDialog(
         },
         buttons = {
             DialogButtons(
-                confirmLabel = if (encrypt) "加密导出" else "直接导出",
+                confirmLabel = if (encrypt) t("加密导出") else t("直接导出"),
                 onDismiss = onDismiss,
                 onConfirm = {
                     if (!encrypt) {
                         onChoose(null)
                     } else when {
-                        password.length < 6 -> error = "口令至少 6 位，再长一点更安全。"
-                        password != confirm -> error = "两次输入的口令不一致，再检查一下。"
+                        password.length < 6 -> error = t("口令至少 6 位，再长一点更安全。")
+                        password != confirm -> error = t("两次输入的口令不一致，再检查一下。")
                         else -> onChoose(password)
                     }
                 },
@@ -138,18 +138,18 @@ fun BackupImportPasswordDialog(
 ) {
     var password by remember { mutableStateOf("") }
     ThemedDialog(
-        title = "这份备份已加密",
+        title = t("这份备份已加密"),
         onDismiss = { if (!busy) onDismiss() },
         content = {
             Column {
                 Text(
-                    "输入导出时设的口令才能打开。口令不对不会导入任何数据，" +
-                        "也不会影响现在手机里的数据。",
+                    t("输入导出时设的口令才能打开。口令不对不会导入任何数据，") +
+                        t("也不会影响现在手机里的数据。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 LabeledField(
-                    "口令", password, { password = it },
-                    "导出时设的口令",
+                    t("口令"), password, { password = it },
+                    t("导出时设的口令"),
                     keyboardType = KeyboardType.Password, password = true,
                 )
                 error?.let {
@@ -160,7 +160,7 @@ fun BackupImportPasswordDialog(
         },
         buttons = {
             DialogButtons(
-                confirmLabel = if (busy) "正在打开…" else "打开备份",
+                confirmLabel = if (busy) t("正在打开…") else t("打开备份"),
                 onDismiss = onDismiss,
                 confirmEnabled = !busy && password.isNotEmpty(),
                 dismissEnabled = !busy,

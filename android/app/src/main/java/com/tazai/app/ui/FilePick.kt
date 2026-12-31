@@ -86,7 +86,7 @@ fun ActivityResultLauncher<Array<String>>.launchPickerSafely(
             break
         }
     }
-    showMessage("打不开文件选择器，这台手机上可能没有可用的文件管理器。换个方式再试。")
+    showMessage(t("打不开文件选择器，这台手机上可能没有可用的文件管理器。换个方式再试。"))
     return false
 }
 
@@ -98,11 +98,11 @@ suspend fun readUriBytesBounded(
     context: Context,
     uri: Uri,
     maxBytes: Int = MAX_IMPORT_BYTES,
-    tooLargeMessage: String = "这个文件太大了（超过 20MB），不像一张角色卡。请重新选一个。",
+    tooLargeMessage: String = t("这个文件太大了（超过 20MB），不像一张角色卡。请重新选一个。"),
 ): ByteArray = withContext(Dispatchers.IO) {
     try {
         val input = context.contentResolver.openInputStream(uri)
-            ?: throw IllegalArgumentException("读不到这个文件，可能已被移动或删除。请重新选一个。")
+            ?: throw IllegalArgumentException(t("读不到这个文件，可能已被移动或删除。请重新选一个。"))
         input.use { stream ->
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(64 * 1024)
@@ -120,9 +120,9 @@ suspend fun readUriBytesBounded(
         throw e
     } catch (e: SecurityException) {
         // 权限被收回/文件来自已卸载应用等：给中文提示，绝不把原始异常抛给界面。
-        throw IllegalArgumentException("没有权限读这个文件，可能已被移动或删除。请重新选一个。")
+        throw IllegalArgumentException(t("没有权限读这个文件，可能已被移动或删除。请重新选一个。"))
     } catch (e: IOException) {
-        throw IllegalArgumentException("读这个文件时出错了，可能文件损坏或存储不可用。换一个再试。")
+        throw IllegalArgumentException(t("读这个文件时出错了，可能文件损坏或存储不可用。换一个再试。"))
     }
 }
 
@@ -134,7 +134,7 @@ suspend fun writeUriTextSafely(context: Context, uri: Uri, text: String) {
     withContext(Dispatchers.IO) {
         try {
             val out = context.contentResolver.openOutputStream(uri, "wt")
-                ?: throw IllegalArgumentException("写不进这个位置，换个文件夹再试。")
+                ?: throw IllegalArgumentException(t("写不进这个位置，换个文件夹再试。"))
             out.use { stream ->
                 stream.write(text.toByteArray(Charsets.UTF_8))
                 stream.flush()
@@ -142,10 +142,10 @@ suspend fun writeUriTextSafely(context: Context, uri: Uri, text: String) {
         } catch (e: IllegalArgumentException) {
             throw e
         } catch (e: SecurityException) {
-            throw IllegalArgumentException("没有权限写这个位置，换个文件夹再试。")
+            throw IllegalArgumentException(t("没有权限写这个位置，换个文件夹再试。"))
         } catch (e: IOException) {
             throw IllegalArgumentException(
-                "写文件失败，可能是存储空间不够或位置不可用。检查后换个位置再试。"
+                t("写文件失败，可能是存储空间不够或位置不可用。检查后换个位置再试。")
             )
         }
     }
@@ -156,7 +156,7 @@ suspend fun readUriTextBounded(
     context: Context,
     uri: Uri,
     maxBytes: Int = MAX_IMPORT_BYTES,
-    tooLargeMessage: String = "这个文件太大了（超过 20MB），请确认选对了文件。",
+    tooLargeMessage: String = t("这个文件太大了（超过 20MB），请确认选对了文件。"),
 ): String = readUriBytesBounded(context, uri, maxBytes, tooLargeMessage)
     .toString(Charsets.UTF_8)
 
@@ -191,7 +191,7 @@ class FilePickerController internal constructor() {
     ) {
         val launcher = pickLauncher
         if (launcher == null) {
-            showMessage("文件选择还没准备好，请稍后再试。")
+            showMessage(t("文件选择还没准备好，请稍后再试。"))
             return
         }
         pendingPick = onPicked
@@ -212,7 +212,7 @@ class FilePickerController internal constructor() {
     ) {
         val launcher = createLauncher
         if (launcher == null) {
-            showMessage("文件选择还没准备好，请稍后再试。")
+            showMessage(t("文件选择还没准备好，请稍后再试。"))
             onCancelled()
             return
         }
@@ -233,10 +233,10 @@ class FilePickerController internal constructor() {
                     }.getOrNull()
                 } else null
                 if (uri != null) {
-                    showMessage("文件选择器打不开，备份会直接存到手机「下载」文件夹。")
+                    showMessage(t("文件选择器打不开，备份会直接存到手机「下载」文件夹。"))
                     onCreated(uri)
                 } else {
-                    showMessage("打不开文件选择窗口，请再试一次。")
+                    showMessage(t("打不开文件选择窗口，请再试一次。"))
                     onCancelled()
                 }
             }
@@ -295,7 +295,7 @@ fun rememberSafeFilePicker(
     val msg = rememberUpdatedState(showMessage)
     return {
         if (controller == null) {
-            msg.value("文件选择还没准备好，请稍后再试。")
+            msg.value(t("文件选择还没准备好，请稍后再试。"))
         } else {
             controller.pick(mimeTypes, picked.value, msg.value)
         }
@@ -316,7 +316,7 @@ fun rememberSafeFileCreator(
     val msg = rememberUpdatedState(showMessage)
     return { fileName: String ->
         if (controller == null) {
-            msg.value("文件选择还没准备好，请稍后再试。")
+            msg.value(t("文件选择还没准备好，请稍后再试。"))
             cancelled.value()
         } else {
             controller.create(fileName, created.value, cancelled.value, msg.value)

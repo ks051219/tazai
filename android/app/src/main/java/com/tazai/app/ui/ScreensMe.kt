@@ -106,7 +106,7 @@ fun SettingsHubScreen(
         item(key = "me-identity") {
             MeIdentityCard(characters = characters, showMessage = showMessage, onOpen = open)
         }
-        item(key = "me-common-title") { MeSection("常用", "天天会碰的，放最前面") }
+        item(key = "me-common-title") { MeSection(t("常用"), t("天天会碰的，放最前面")) }
         item(key = "me-common-cards") { MeCommonCards() }
         item(key = "me-model-panel") {
             AnimatedVisibility(visible = MeUiState.expanded == "model") {
@@ -118,19 +118,19 @@ fun SettingsHubScreen(
                 MePluginsPanel(onOpen = open)
             }
         }
-        item(key = "me-preference-title") { MeSection("偏好", "聊天与外观") }
+        item(key = "me-preference-title") { MeSection(t("偏好"), t("聊天与外观")) }
         item(key = "me-preference-card") {
             MePreferenceCard(
                 characters = characters, showMessage = showMessage, onOpen = open,
             )
         }
-        item(key = "me-data-title") { MeSection("数据", "备份与迁移") }
+        item(key = "me-data-title") { MeSection(t("数据"), t("备份与迁移")) }
         item(key = "me-data-card") { MeDataCard(characters = characters, onOpen = open) }
-        item(key = "me-safety-title") { MeSection("安全", "应用锁与后台守护") }
+        item(key = "me-safety-title") { MeSection(t("安全"), t("应用锁与后台守护")) }
         item(key = "me-safety-card") {
             MeSafetyCard(showMessage = showMessage, onOpen = open)
         }
-        item(key = "me-about-title") { MeSection("关于", "低频项沉底") }
+        item(key = "me-about-title") { MeSection(t("关于"), t("低频项沉底")) }
         item(key = "me-about-card") { MeAboutCard(onOpen = open) }
         item(key = "me-footer") { MeFooter() }
     }
@@ -140,9 +140,9 @@ fun SettingsHubScreen(
 private fun MeHeader() {
     Spacer(Modifier.height(20.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-        Text("我", style = MaterialTheme.typography.headlineMedium,
+        Text(t("我"), style = MaterialTheme.typography.headlineMedium,
             modifier = Modifier.weight(1f))
-        Text("设置与资料", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        Text(t("设置与资料"), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
     }
     Spacer(Modifier.height(14.dp))
 }
@@ -172,7 +172,7 @@ private fun MeIdentityCard(
     PaperCard(onClick = { MeUiState.toggle("identity") }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
-                Avatar(settings?.userName?.ifBlank { "我" } ?: "我", "", size = 56)
+                Avatar(settings?.userName?.ifBlank { t("我") } ?: t("我"), "", size = 56)
                 Box(
                     Modifier.size(11.dp).clip(CircleShape)
                         .background(Color(0xFF07C160))
@@ -183,17 +183,17 @@ private fun MeIdentityCard(
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    settings?.userName?.ifBlank { "你的名字" } ?: "你的名字",
+                    settings?.userName?.ifBlank { t("你的名字") } ?: t("你的名字"),
                     style = MaterialTheme.typography.titleLarge,
                 )
                 Text(
                     listOf(
-                        settings?.userCity?.ifBlank { "所在城市" } ?: "所在城市",
+                        settings?.userCity?.ifBlank { t("所在城市") } ?: t("所在城市"),
                         listOf(settings?.userGender.orEmpty(), settings?.userPronoun.orEmpty())
                             .filter { it.isNotBlank() }.joinToString(" · "),
                         settings?.userIntro.orEmpty(),
-                        if (settings?.weatherStatus?.any { it.ok } == true) "天气已开启"
-                        else "天气未查询",
+                        if (settings?.weatherStatus?.any { it.ok } == true) t("天气已开启")
+                        else t("天气未查询"),
                     ).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -208,7 +208,7 @@ private fun MeIdentityCard(
         MeExpandPanel {
             IdentityManager(characters = characters, showMessage = showMessage)
             Spacer(Modifier.height(6.dp))
-            MeSubRow("编辑名字、性别与城市", "性别、代词、一句话设定也在那里填", "去编辑") {
+            MeSubRow(t("编辑名字、性别与城市"), t("性别、代词、一句话设定也在那里填"), t("去编辑")) {
                 onOpen(SettingsPage.ChatPrefs, "identity")
             }
         }
@@ -222,17 +222,17 @@ private fun MeCommonCards() {
     val primary = profiles.firstOrNull { it.isPrimary } ?: profiles.firstOrNull()
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         MeCommonCard(
-            icon = "▦", title = "模型配置", subtitle = "聊天、后台、深度思考与密钥",
-            status = primary?.model?.ifBlank { "未设置" } ?: "未设置",
+            icon = "▦", title = t("模型配置"), subtitle = t("聊天、后台、深度思考与密钥"),
+            status = primary?.model?.ifBlank { t("未设置") } ?: t("未设置"),
             note = if (primary?.thinkingMode == "off" || primary == null)
-                "深度思考已关 · 入戏更快" else "深度思考已开 · 回复更慢",
+                t("深度思考已关 · 入戏更快") else t("深度思考已开 · 回复更慢"),
             expanded = MeUiState.expanded == "model",
             modifier = Modifier.weight(1f),
         ) { MeUiState.toggle("model") }
         MeCommonCard(
-            icon = "▣", title = "扩展包", subtitle = "角色 / 剧情 / 生活 / 规则 / 功能",
+            icon = "▣", title = t("扩展包"), subtitle = t("角色 / 剧情 / 生活 / 规则 / 功能"),
             status = "已装 ${plugins.size} 个",
-            note = "同一入口导入",
+            note = t("同一入口导入"),
             expanded = MeUiState.expanded == "plugins",
             modifier = Modifier.weight(1f),
         ) { MeUiState.toggle("plugins") }
@@ -245,12 +245,12 @@ private fun MeModelPanel(onOpen: (SettingsPage, String) -> Unit) {
     val primary = profiles.firstOrNull { it.isPrimary } ?: profiles.firstOrNull()
     val background = profiles.firstOrNull { it.isBackground }
     MeExpandPanel {
-        MeSubRow("聊天模型", "日常聊天与小剧场共用这一套",
-            primary?.model ?: "未设置") { onOpen(SettingsPage.Model, "chat") }
-        MeSubRow("后台模型", "摘要、选项补生成、记忆提取走它",
-            background?.model ?: "跟随聊天模型") { onOpen(SettingsPage.Model, "background") }
-        MeSubRow("深度思考", "默认关；开着每轮先想很久，入戏明显变慢",
-            when (primary?.thinkingMode) { "low" -> "低"; "high" -> "高"; else -> "关" }
+        MeSubRow(t("聊天模型"), t("日常聊天与小剧场共用这一套"),
+            primary?.model ?: t("未设置")) { onOpen(SettingsPage.Model, "chat") }
+        MeSubRow(t("后台模型"), t("摘要、选项补生成、记忆提取走它"),
+            background?.model ?: t("跟随聊天模型")) { onOpen(SettingsPage.Model, "background") }
+        MeSubRow(t("深度思考"), t("默认关；开着每轮先想很久，入戏明显变慢"),
+            when (primary?.thinkingMode) { "low" -> t("低"); "high" -> t("高"); else -> t("关") }
         ) { onOpen(SettingsPage.Model, "thinking") }
     }
 }
@@ -259,19 +259,19 @@ private fun MeModelPanel(onOpen: (SettingsPage, String) -> Unit) {
 private fun MePluginsPanel(onOpen: (SettingsPage, String) -> Unit) {
     val plugins = MeUiState.plugins
     MeExpandPanel {
-        MeSubRow("剧情扩展", "连载剧情、场景、世界书",
+        MeSubRow(t("剧情扩展"), t("连载剧情、场景、世界书"),
             "${plugins.count { it.sceneCount > 0 || it.worldCount > 0 }} 个",
         ) { onOpen(SettingsPage.Plugins, "story") }
-        MeSubRow("生活扩展", "生活事件、随机事件、作息、节日仪式",
+        MeSubRow(t("生活扩展"), t("生活事件、随机事件、作息、节日仪式"),
             "${plugins.count { it.lifeEventCount + it.routineCount + it.festivalCount + it.randomEventCount > 0 }} 个",
         ) { onOpen(SettingsPage.Plugins, "life") }
-        MeSubRow("规则扩展", "规则包单独管，不串进剧情和生活",
+        MeSubRow(t("规则扩展"), t("规则包单独管，不串进剧情和生活"),
             "${plugins.count { it.category == "rule" }} 个",
         ) { onOpen(SettingsPage.Plugins, "rule") }
-        MeSubRow("角色扩展", "新 TA 入住，整包人设与日常", "导入入住") {
+        MeSubRow(t("角色扩展"), t("新 TA 入住，整包人设与日常"), t("导入入住")) {
             onOpen(SettingsPage.Plugins, "character")
         }
-        MeSubRow("功能扩展", "主题包、语音、语言包等，装后才出现设置",
+        MeSubRow(t("功能扩展"), t("主题包、语音、语言包等，装后才出现设置"),
             "${plugins.count { it.themeCount > 0 }} 个主题包") {
             onOpen(SettingsPage.Plugins, "function")
         }
@@ -282,7 +282,7 @@ private fun MePluginsPanel(onOpen: (SettingsPage, String) -> Unit) {
                 .clickable { onOpen(SettingsPage.Plugins, "import") }
                 .padding(vertical = 12.dp),
             contentAlignment = Alignment.Center,
-        ) { Text("导入扩展包", color = Palette.Accent, fontWeight = FontWeight.SemiBold) }
+        ) { Text(t("导入扩展包"), color = Palette.Accent, fontWeight = FontWeight.SemiBold) }
     }
 }
 
@@ -295,49 +295,49 @@ private fun MePreferenceCard(
     val settings = MeUiState.settings
     val scope = rememberCoroutineScope()
     PaperCard {
-        MeRow("💬", "聊天偏好", "名字、天气、剧场与主动频率",
-            if (settings?.weatherStatus?.any { it.ok } == true) "天气开" else "天气未查",
+        MeRow("💬", t("聊天偏好"), t("名字、天气、剧场与主动频率"),
+            if (settings?.weatherStatus?.any { it.ok } == true) t("天气开") else t("天气未查"),
             MeUiState.expanded == "chat") { MeUiState.toggle("chat") }
         AnimatedVisibility(visible = MeUiState.expanded == "chat") {
             Column {
-                MeSubRow("你的名字", "TA 日常这样称呼你",
-                    settings?.userName?.ifBlank { "未填" } ?: "未填") {
+                MeSubRow(t("你的名字"), t("TA 日常这样称呼你"),
+                    settings?.userName?.ifBlank { t("未填") } ?: t("未填")) {
                     onOpen(SettingsPage.ChatPrefs, "identity")
                 }
-                MeSubRow("天气查询", "按所在城市，TA 会自然带进对话",
-                    settings?.userCity?.ifBlank { "未填城市" } ?: "未填城市") {
+                MeSubRow(t("天气查询"), t("按所在城市，TA 会自然带进对话"),
+                    settings?.userCity?.ifBlank { t("未填城市") } ?: t("未填城市")) {
                     onOpen(SettingsPage.ChatPrefs, "weather")
                 }
-                MeSwitchRow("小剧场选项", "每轮给出可点的剧情选项",
+                MeSwitchRow(t("小剧场选项"), t("每轮给出可点的剧情选项"),
                     settings?.theaterChoicesEnabled ?: true) { on ->
                     scope.launch {
                         runCatching {
                             Api.putSettings(JSONObject().put("theater_choices_enabled", on))
                         }.onSuccess { MeUiState.settings = it }
-                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                            .onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                     }
                 }
-                MeSwitchRow("流式输出", "回复逐字出现；关掉等整段",
+                MeSwitchRow(t("流式输出"), t("回复逐字出现；关掉等整段"),
                     settings?.streamingEnabled ?: true) { on ->
                     scope.launch {
                         runCatching {
                             Api.putSettings(JSONObject().put("streaming_enabled", on))
                         }.onSuccess { MeUiState.settings = it }
-                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                            .onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                     }
                 }
-                MeSubRow("主动频率", "TA 主动找你的节奏", "按角色单独设置") {
+                MeSubRow(t("主动频率"), t("TA 主动找你的节奏"), t("按角色单独设置")) {
                     onOpen(SettingsPage.ChatPrefs, "proactive")
                 }
             }
         }
         HorizontalDivider(color = Palette.Line)
-        MeRow("◐", "外观", "配色、主题包与字号，剧场里也可临时切换",
+        MeRow("◐", t("外观"), t("配色、主题包与字号，剧场里也可临时切换"),
             when {
                 Palette.activeThemeName.isNotBlank() -> Palette.activeThemeName
-                Palette.isDark -> "深茶墨"
-                else -> "暖纸"
-            } + " · 字号" + FONT_LEVEL_LABELS[Palette.fontScaleLevel],
+                Palette.isDark -> t("深茶墨")
+                else -> t("暖纸")
+            } + t(" · 字号") + FONT_LEVEL_LABELS[Palette.fontScaleLevel],
             MeUiState.expanded == "appearance") { MeUiState.toggle("appearance") }
         // 外观面板保活展开：主题列表/字号状态不因收起重拉，再展开不跳高。
         MeKeepAliveExpand(
@@ -345,6 +345,17 @@ private fun MePreferenceCard(
             visible = MeUiState.expanded == "appearance",
         ) {
             AppearancePanel(characters = characters, showMessage = showMessage)
+        }
+        HorizontalDivider(color = Palette.Line)
+        MeRow("🌐", t("语言"), t("中文与英文内置，其他语言导入语言包"),
+            when (LangStore.code.value) {
+                "zh" -> "中文"
+                "en" -> "English"
+                else -> LangStore.packs.value[LangStore.code.value] ?: "中文"
+            },
+            MeUiState.expanded == "language") { MeUiState.toggle("language") }
+        AnimatedVisibility(visible = MeUiState.expanded == "language") {
+            LanguagePanel(showMessage = showMessage)
         }
     }
 }
@@ -355,18 +366,18 @@ private fun MeDataCard(
     onOpen: (SettingsPage, String) -> Unit,
 ) {
     PaperCard {
-        MeRow("⛁", "数据与备份", "全量备份、分角色与加密",
+        MeRow("⛁", t("数据与备份"), t("全量备份、分角色与加密"),
             "${characters.size} 位 TA", MeUiState.expanded == "data") {
             MeUiState.toggle("data")
         }
         AnimatedVisibility(visible = MeUiState.expanded == "data") {
             Column {
-                MeSubRow("全量备份", "全部 TA、记忆与设置打包导出", "导出 / 导入") {
+                MeSubRow(t("全量备份"), t("全部 TA、记忆与设置打包导出"), t("导出 / 导入")) {
                     onOpen(SettingsPage.Data, "full")
                 }
-                MeSubRow("分角色导出/导入", "只搬一位 TA 的全部资料",
+                MeSubRow(t("分角色导出/导入"), t("只搬一位 TA 的全部资料"),
                     "${characters.size} 位 TA") { onOpen(SettingsPage.Data, "character") }
-                MeSubRow("加密备份", "导出时可选设口令，导入时需输口令", "导出时选择") {
+                MeSubRow(t("加密备份"), t("导出时可选设口令，导入时需输口令"), t("导出时选择")) {
                     onOpen(SettingsPage.Data, "encryption")
                 }
             }
@@ -382,20 +393,20 @@ private fun MeSafetyCard(
     val context = LocalContext.current
     PaperCard {
         val lockOn = AppLock.hasPin(context)
-        MeRow("🔒", "应用锁", "指纹与密码",
-            if (lockOn) "已开启" else "未开启",
+        MeRow("🔒", t("应用锁"), t("指纹与密码"),
+            if (lockOn) t("已开启") else t("未开启"),
             MeUiState.expanded == "lock") { MeUiState.toggle("lock") }
         AnimatedVisibility(visible = MeUiState.expanded == "lock") {
             Column {
-                MeSubRow("指纹与密码", "打开应用先确认是你",
-                    if (lockOn) "已设置" else "未设置") { onOpen(SettingsPage.AppLock, "") }
+                MeSubRow(t("指纹与密码"), t("打开应用先确认是你"),
+                    if (lockOn) t("已设置") else t("未设置")) { onOpen(SettingsPage.AppLock, "") }
             }
         }
         HorizontalDivider(color = Palette.Line)
         // 后台守护（0.2.0 从独立组挪进安全组）：默认折叠，
         // 展开状态走 MeUiState 记住，功能与原来一样。
-        MeRow("🛡", "后台守护", "让 TA 后台也能找你",
-            if (KeepAlive.isEnabled(context)) "已开启" else "未开启",
+        MeRow("🛡", t("后台守护"), t("让 TA 后台也能找你"),
+            if (KeepAlive.isEnabled(context)) t("已开启") else t("未开启"),
             MeUiState.expanded == "keepalive") { MeUiState.toggle("keepalive") }
         AnimatedVisibility(visible = MeUiState.expanded == "keepalive") {
             KeepAliveCard(showMessage = showMessage)
@@ -413,17 +424,17 @@ private fun MeAboutCard(onOpen: (SettingsPage, String) -> Unit) {
     PaperCard {
         val version = AppUpdate.currentVersionName(context)
         // 检查更新直接弹窗（0.1.18 照设计稿），不展开、不跳二级页。
-        MeRow("↻", "检查更新", "当前版本 v$version", "查看",
+        MeRow("↻", t("检查更新"), "当前版本 v$version", "查看",
             false) { showUpdateDialog = true }
         HorizontalDivider(color = Palette.Line)
-        MeRow("▤", "运行日志", "排查回复失败等问题", "查看",
+        MeRow("▤", t("运行日志"), t("排查回复失败等问题"), t("查看"),
             MeUiState.expanded == "logs") { MeUiState.toggle("logs") }
         AnimatedVisibility(visible = MeUiState.expanded == "logs") {
             Column {
-                MeSubRow("最近记录", "回复失败会自动重试并记在这里", "今天") {
+                MeSubRow(t("最近记录"), t("回复失败会自动重试并记在这里"), t("今天")) {
                     onOpen(SettingsPage.Logs, "view")
                 }
-                MeSubRow("导出日志", "出问题时发一份即可定位", "导出") {
+                MeSubRow(t("导出日志"), t("出问题时发一份即可定位"), t("导出")) {
                     onOpen(SettingsPage.Logs, "export")
                 }
             }
@@ -595,9 +606,9 @@ private fun MeSection(title: String, note: String) {
         Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 9.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium,
+        Text(t(title), style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        Text(note, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        Text(t(note), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
     }
 }
 
@@ -626,13 +637,13 @@ private fun MeCommonCard(
                     color = if (expanded) Palette.Accent else Palette.Muted)
             }
             Spacer(Modifier.height(10.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            Text(t(title), style = MaterialTheme.typography.titleMedium)
+            Text(t(subtitle), style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
-            Text(status, color = Palette.Accent, fontWeight = FontWeight.Bold,
+            Text(t(status), color = Palette.Accent, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(note, style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            Text(t(note), style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -663,11 +674,11 @@ private fun MeRow(
         ) { Text(icon, color = Palette.Accent) }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            Text(t(title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text(t(subtitle), style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(status, color = Palette.Accent, fontWeight = FontWeight.Bold,
+        Text(t(status), color = Palette.Accent, fontWeight = FontWeight.Bold,
             style = MaterialTheme.typography.bodySmall,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(4.dp))
@@ -683,10 +694,10 @@ private fun MeSubRow(title: String, hint: String, value: String, onClick: () -> 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            Text(t(title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(t(hint), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         }
-        Text(value, style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        Text(t(value), style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(" ›", color = Palette.Muted)
     }
@@ -700,8 +711,8 @@ private fun MeSwitchRow(title: String, hint: String, checked: Boolean, onChange:
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            Text(t(title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(t(hint), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }

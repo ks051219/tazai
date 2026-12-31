@@ -42,7 +42,7 @@ fun ModePicker(
     val current = normalizeCharacterMode(mode)
     Column {
         Text(
-            "想怎么和 TA 相处？",
+            t("想怎么和 TA 相处？"),
             style = MaterialTheme.typography.labelMedium, color = Palette.Muted,
         )
         Spacer(Modifier.height(8.dp))
@@ -68,28 +68,28 @@ private fun ModeSwitchList(
 ) {
     Spacer(Modifier.height(6.dp))
     Text(
-        "单项开关（改了不影响上面的预设名）",
+        t("单项开关（改了不影响上面的预设名）"),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
-    ModeSwitchRow("主动找我", "TA 会按主动频率先开口", switches.proactive) {
+    ModeSwitchRow(t("主动找我"), t("TA 会按主动频率先开口"), switches.proactive) {
         onChange(current, switches.copy(proactive = it))
     }
-    ModeSwitchRow("长期记忆", "记住重要的事，小事慢慢淡去", switches.memory) {
+    ModeSwitchRow(t("长期记忆"), t("记住重要的事，小事慢慢淡去"), switches.memory) {
         onChange(current, switches.copy(memory = it))
     }
-    ModeSwitchRow("写日记", "TA 把日子写进手账", switches.diary) {
+    ModeSwitchRow(t("写日记"), t("TA 把日子写进手账"), switches.diary) {
         onChange(current, switches.copy(diary = it))
     }
-    ModeSwitchRow("关系成长", "亲近程度与阶段随相处变化", switches.growth) {
+    ModeSwitchRow(t("关系成长"), t("亲近程度与阶段随相处变化"), switches.growth) {
         onChange(current, switches.copy(growth = it))
     }
-    ModeSwitchRow("随机事件", "扩展包的随机事件会找上 TA", switches.randomEvents) {
+    ModeSwitchRow(t("随机事件"), t("扩展包的随机事件会找上 TA"), switches.randomEvents) {
         onChange(current, switches.copy(randomEvents = it))
     }
-    ModeSwitchRow("一周生活线", "TA 每周有一件在忙的事，每天推进一点", switches.weeklyLine) {
+    ModeSwitchRow(t("一周生活线"), t("TA 每周有一件在忙的事，每天推进一点"), switches.weeklyLine) {
         onChange(current, switches.copy(weeklyLine = it))
     }
-    ModeSwitchRow("共同小事", "TA 会邀请你一起散步、听歌、做饭", switches.sharedMoments) {
+    ModeSwitchRow(t("共同小事"), t("TA 会邀请你一起散步、听歌、做饭"), switches.sharedMoments) {
         onChange(current, switches.copy(sharedMoments = it))
     }
 }

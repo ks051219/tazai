@@ -105,7 +105,7 @@ fun EmojiPanel(onPick: (String) -> Unit, onBackspace: () -> Unit) {
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        name,
+                        t(name),
                         color = if (tab == name) Palette.Accent else Palette.Muted,
                         fontWeight = if (tab == name) FontWeight.Bold else FontWeight.Normal,
                         style = MaterialTheme.typography.bodyMedium,
@@ -121,7 +121,7 @@ fun EmojiPanel(onPick: (String) -> Unit, onBackspace: () -> Unit) {
         Spacer(Modifier.height(6.dp))
         if (items.isEmpty()) {
             Text(
-                "还没有最近用的，点几个就会排在这里。",
+                t("还没有最近用的，点几个就会排在这里。"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 modifier = Modifier.padding(vertical = 18.dp),
             )

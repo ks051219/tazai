@@ -61,12 +61,12 @@ fun ClearMessagesDialog(
         scope.launch {
             runCatching { Api.clearMessages(character.id, days) }
                 .onSuccess { onCleared(it) }
-                .onFailure { showMessage(friendlyError(it, "清理没成功，再试一次。")) }
+                .onFailure { showMessage(friendlyError(it, t("清理没成功，再试一次。"))) }
             busy = false
         }
     }
     ThemedDialog(
-        title = "清理聊天记录",
+        title = t("清理聊天记录"),
         onDismiss = onDismiss,
         content = {
             Column {
@@ -76,18 +76,18 @@ fun ClearMessagesDialog(
                 )
                 Spacer(Modifier.height(14.dp))
                 OutlinedButton(onClick = { clear(30) }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth()) { Text("只清 30 天以前的") }
+                    modifier = Modifier.fillMaxWidth()) { Text(t("只清 30 天以前的")) }
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = { clear(0) }, enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Danger),
-                ) { Text("清理全部聊天记录") }
+                ) { Text(t("清理全部聊天记录")) }
             }
         },
         buttons = {
             OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                Text("取消")
+                Text(t("取消"))
             }
         },
     )
@@ -104,7 +104,7 @@ fun ResetCharacterSection(
     var confirm by remember { mutableStateOf(false) }
     if (embedded) {
         OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("重置这个角色", color = Palette.Danger)
+            Text(t("重置这个角色"), color = Palette.Danger)
         }
     } else {
         Spacer(Modifier.height(26.dp))
@@ -115,7 +115,7 @@ fun ResetCharacterSection(
                 .padding(18.dp)
         ) {
             Column {
-                Text("危险区", style = MaterialTheme.typography.titleMedium, color = Palette.Danger)
+                Text(t("危险区"), style = MaterialTheme.typography.titleMedium, color = Palette.Danger)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "重置后${character.name}像刚住进来一样，设定还在，经历清零。",
@@ -123,7 +123,7 @@ fun ResetCharacterSection(
                 )
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("重置这个角色", color = Palette.Danger)
+                    Text(t("重置这个角色"), color = Palette.Danger)
                 }
             }
         }
@@ -155,24 +155,24 @@ private fun ResetCharacterDialog(
             Column {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text("将被清除", fontWeight = FontWeight.Bold, color = Palette.Danger)
+                        Text(t("将被清除"), fontWeight = FontWeight.Bold, color = Palette.Danger)
                         Text("聊天记录\n记忆\n日记\n关系进度\n纪念日\n剧场场次",
                             style = MaterialTheme.typography.bodyMedium)
                     }
                     Column(Modifier.weight(1f)) {
-                        Text("将保留", fontWeight = FontWeight.Bold, color = Palette.Accent)
+                        Text(t("将保留"), fontWeight = FontWeight.Bold, color = Palette.Accent)
                         Text("角色设定\n头像\n世界书\n状态字段\n开场白\n扩展包",
                             style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "重置前建议先在「我 → 数据与备份」导出一份备份，重置不能撤销。",
+                    t("重置前建议先在「我 → 数据与备份」导出一份备份，重置不能撤销。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
-                    Text("我知道重置后经历清零、不能恢复",
+                    Text(t("我知道重置后经历清零、不能恢复"),
                         style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -180,7 +180,7 @@ private fun ResetCharacterDialog(
         buttons = {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                    Text("取消")
+                    Text(t("取消"))
                 }
                 Button(
                     onClick = {
@@ -189,14 +189,14 @@ private fun ResetCharacterDialog(
                         scope.launch {
                             runCatching { Api.resetCharacter(character.id) }
                                 .onSuccess { showMessage("${character.name}已重置，像刚住进来一样。"); onReset() }
-                                .onFailure { showMessage(friendlyError(it, "重置没成功，再试一次。")) }
+                                .onFailure { showMessage(friendlyError(it, t("重置没成功，再试一次。"))) }
                             busy = false
                         }
                     },
                     enabled = acknowledged && !busy,
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Danger),
-                ) { Text("确认重置") }
+                ) { Text(t("确认重置")) }
             }
         },
     )
@@ -222,7 +222,7 @@ fun DataUsageCard(
     val totalBytes = items.sumOf { it.bytes }
 
     PaperCard {
-        Text("聊天占用", style = MaterialTheme.typography.titleMedium)
+        Text(t("聊天占用"), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(
             "共 $totalCount 条日常聊天，约 ${formatBytes(totalBytes)}。清理只清聊天，记忆日记关系不受影响。",
@@ -250,7 +250,7 @@ fun DataUsageCard(
                     )
                 }
                 TextButton(onClick = { confirmClear = listOf(item) }) {
-                    Text("清理", color = Palette.Danger)
+                    Text(t("清理"), color = Palette.Danger)
                 }
             }
             HorizontalDivider(color = Palette.Line.copy(alpha = 0.6f))
@@ -266,9 +266,9 @@ fun DataUsageCard(
 
     confirmClear?.let { targets ->
         ConfirmDialog(
-            title = "清理聊天记录？",
+            title = t("清理聊天记录？"),
             text = "将清掉 ${targets.joinToString("、") { it.name }} 的全部日常聊天，记忆、日记、关系不受影响，不能恢复。",
-            confirmLabel = "清理",
+            confirmLabel = t("清理"),
             danger = true,
             onDismiss = { confirmClear = null },
             onConfirm = {
@@ -284,7 +284,7 @@ fun DataUsageCard(
                     selected = emptySet()
                     reload()
                     showMessage(
-                        if (failed) "有的没清掉，再试一次。" else "已清理 $deleted 条聊天记录。"
+                        if (failed) t("有的没清掉，再试一次。") else "已清理 $deleted 条聊天记录。"
                     )
                 }
             },

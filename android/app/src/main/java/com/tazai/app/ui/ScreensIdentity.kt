@@ -83,7 +83,7 @@ fun IdentityManager(
                         IdentityCache.personas = it
                         IdentityCache.lastRefreshMs = System.currentTimeMillis()
                     }
-                    .onFailure { showMessage(friendlyError(it, "身份加载失败。")) }
+                    .onFailure { showMessage(friendlyError(it, t("身份加载失败。"))) }
             } finally {
                 IdentityCache.inFlight = false
             }
@@ -92,19 +92,19 @@ fun IdentityManager(
     LaunchedEffect(Unit) { reload() }
 
     Column(Modifier.fillMaxWidth()) {
-        Text("我的身份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(t("我的身份"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "绑定到角色的身份，只在那个角色的小剧场出现；未绑定的随处可选。",
+            t("绑定到角色的身份，只在那个角色的小剧场出现；未绑定的随处可选。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
         Spacer(Modifier.height(8.dp))
         if (IdentityCache.personas == null) {
             // 首拉还没回来：先占一行高度，列表到了不跳高。
             Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.CenterStart) {
-                Text("正在加载身份…", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                Text(t("正在加载身份…"), style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
             }
         } else if (personas.isEmpty()) {
-            Text("还没有身份。", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+            Text(t("还没有身份。"), style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
         }
         personas.forEach { persona ->
             Row(
@@ -120,22 +120,22 @@ fun IdentityManager(
                                 .filter { it.isNotBlank() }.joinToString(" · "),
                             persona.description,
                             if (persona.boundCharacterId > 0)
-                                "已绑定 · ${persona.boundCharacterName.ifBlank { "某位 TA" }}"
-                            else "未绑定",
+                                "已绑定 · ${persona.boundCharacterName.ifBlank { t("某位 TA") }}"
+                            else t("未绑定"),
                         ).filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                 }
-                TextButton(onClick = { editing = persona }) { Text("编辑/绑定") }
+                TextButton(onClick = { editing = persona }) { Text(t("编辑/绑定")) }
                 TextButton(onClick = { deleting = persona }) {
-                    Text("删除", color = Palette.Danger)
+                    Text(t("删除"), color = Palette.Danger)
                 }
             }
             HorizontalDivider(color = Palette.Line.copy(alpha = 0.6f))
         }
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = { adding = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("＋ 新增身份")
+            Text(t("＋ 新增身份"))
         }
     }
 
@@ -151,21 +151,21 @@ fun IdentityManager(
         var boundMenu by remember { mutableStateOf(false) }
         var saving by remember { mutableStateOf(false) }
         ThemedDialog(
-            title = if (initial == null) "新增身份" else "编辑身份",
+            title = if (initial == null) t("新增身份") else t("编辑身份"),
             onDismiss = { adding = false; editing = null },
             content = {
                 // 字段变多后弹窗内容可滚，小屏/大字号不溢出。
                 Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                    LabeledField("名字", name, { name = it }, "比如：陈主管")
+                    LabeledField(t("名字"), name, { name = it }, t("比如：陈主管"))
                     IdentityFields(
                         gender = gender, onGenderChange = { gender = it },
                         pronoun = pronoun, onPronounChange = { pronoun = it },
                         intro = desc, onIntroChange = { desc = it },
-                        introLabel = "一句话设定（选填）",
-                        introHint = "比如：对方的部门主管，表面严厉其实护短",
+                        introLabel = t("一句话设定（选填）"),
+                        introHint = t("比如：对方的部门主管，表面严厉其实护短"),
                     )
                     Spacer(Modifier.height(10.dp))
-                    Text("绑定角色", style = MaterialTheme.typography.labelMedium,
+                    Text(t("绑定角色"), style = MaterialTheme.typography.labelMedium,
                         color = Palette.Muted)
                     Box {
                         Row(
@@ -176,7 +176,7 @@ fun IdentityManager(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                characters.firstOrNull { it.id == boundId }?.name ?: "未绑定",
+                                characters.firstOrNull { it.id == boundId }?.name ?: t("未绑定"),
                                 modifier = Modifier.weight(1f),
                             )
                             Text("▾", color = Palette.Accent)
@@ -187,7 +187,7 @@ fun IdentityManager(
                             modifier = Modifier.heightIn(max = 320.dp),
                         ) {
                             DropdownMenuItem(
-                                text = { Text("未绑定") },
+                                text = { Text(t("未绑定")) },
                                 onClick = { boundId = 0L; boundMenu = false },
                             )
                             characters.forEach { c ->
@@ -199,7 +199,7 @@ fun IdentityManager(
                         }
                     }
                     if (boundId > 0) {
-                        TextButton(onClick = { boundId = 0L }) { Text("解绑") }
+                        TextButton(onClick = { boundId = 0L }) { Text(t("解绑")) }
                     }
                 }
             },
@@ -208,10 +208,10 @@ fun IdentityManager(
                     OutlinedButton(
                         onClick = { adding = false; editing = null },
                         modifier = Modifier.weight(1f),
-                    ) { Text("取消") }
+                    ) { Text(t("取消")) }
                     Button(
                         onClick = {
-                            if (name.isBlank()) { showMessage("身份名字不能为空。"); return@Button }
+                            if (name.isBlank()) { showMessage(t("身份名字不能为空。")); return@Button }
                             saving = true
                             scope.launch {
                                 runCatching {
@@ -222,15 +222,15 @@ fun IdentityManager(
                                     }
                                 }.onSuccess {
                                     adding = false; editing = null; reload(force = true)
-                                    showMessage("身份保存好了。")
-                                }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                                    showMessage(t("身份保存好了。"))
+                                }.onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                                 saving = false
                             }
                         },
                         enabled = !saving,
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                    ) { Text("保存") }
+                    ) { Text(t("保存")) }
                 }
             },
         )
@@ -238,9 +238,9 @@ fun IdentityManager(
 
     deleting?.let { persona ->
         ConfirmDialog(
-            title = "删除这个身份？",
+            title = t("删除这个身份？"),
             text = "「${persona.name}」会从身份列表里删掉，不能恢复；已经演过的场次不受影响。",
-            confirmLabel = "删除",
+            confirmLabel = t("删除"),
             danger = true,
             onDismiss = { deleting = null },
             onConfirm = {
@@ -248,7 +248,7 @@ fun IdentityManager(
                 scope.launch {
                     runCatching { Api.deletePersona(persona.id) }
                         .onSuccess { reload(force = true); showMessage("已删除身份「${persona.name}」。") }
-                        .onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
+                        .onFailure { showMessage(friendlyError(it, t("删除没成功，再试一次。"))) }
                 }
             },
         )

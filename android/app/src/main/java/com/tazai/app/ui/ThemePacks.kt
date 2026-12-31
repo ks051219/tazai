@@ -199,8 +199,8 @@ fun AppearancePanel(characters: List<CharacterItem>, showMessage: (String) -> Un
     FontScaleSlider()
     Spacer(Modifier.height(6.dp))
     Text(
-        "点一下整页即时切换，全局生效；剧场底部的「暖纸」按钮只是本场临时切换。" +
-            "节日主题到了日子会自动换上，过完自动换回。",
+        t("点一下整页即时切换，全局生效；剧场底部的「暖纸」按钮只是本场临时切换。") +
+            t("节日主题到了日子会自动换上，过完自动换回。"),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
 }
@@ -210,11 +210,11 @@ fun AppearancePanel(characters: List<CharacterItem>, showMessage: (String) -> Un
 private fun AppearanceBaseRow(globalKey: String, context: Context) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         AppearanceBaseOption(
-            "暖纸", "浅色 · 白天", globalKey.isEmpty() && !Palette.isDark,
+            t("暖纸"), t("浅色 · 白天"), globalKey.isEmpty() && !Palette.isDark,
             Color(0xFFF7F1E6), Modifier.weight(1f),
         ) { ThemeStore.selectBaseAppearance(context, dark = false) }
         AppearanceBaseOption(
-            "深茶墨", "深色 · 夜里", globalKey.isEmpty() && Palette.isDark &&
+            t("深茶墨"), t("深色 · 夜里"), globalKey.isEmpty() && Palette.isDark &&
                 Palette.activeThemeKey.isEmpty(),
             Color(0xFF241D16), Modifier.weight(1f),
         ) { ThemeStore.selectBaseAppearance(context, dark = true) }
@@ -250,14 +250,14 @@ private fun AppearanceBaseOption(
 
 @Composable
 private fun ThemePackList(globalKey: String, onSelect: (ThemeSpec) -> Unit) {
-    Text("主题包", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+    Text(t("主题包"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(4.dp))
     if (ThemeStore.themes.isEmpty()) {
         Text(
             if (ThemeStore.loaded) {
-                "还没装带主题的扩展包。装了主题包后，这里就能选，整页配色、气泡和圆角一起换。"
+                t("还没装带主题的扩展包。装了主题包后，这里就能选，整页配色、气泡和圆角一起换。")
             } else {
-                "正在看已装的扩展包里有没有主题…"
+                t("正在看已装的扩展包里有没有主题…")
             },
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
@@ -286,7 +286,7 @@ private fun ThemePackRow(spec: ThemeSpec, selected: Boolean, onClick: () -> Unit
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                spec.name + if (festivalNow) " · 节日生效中" else "",
+                spec.name + if (festivalNow) t(" · 节日生效中") else "",
                 fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -305,7 +305,7 @@ private fun themePackSubtitle(spec: ThemeSpec): String = listOf(
     spec.pluginName.takeIf { it.isNotBlank() },
     spec.festivalDate.takeIf { it.isNotBlank() }
         ?.let { "节日 $it" + if (spec.festivalAdvanceDays > 0) "，提前 ${spec.festivalAdvanceDays} 天" else "" },
-).filterNotNull().joinToString(" · ").ifBlank { "扩展包主题" }
+).filterNotNull().joinToString(" · ").ifBlank { t("扩展包主题") }
 
 @Composable
 private fun ThemeSwatches(spec: ThemeSpec) {
@@ -327,11 +327,11 @@ private fun CharacterThemeBindings(characters: List<CharacterItem>) {
         mutableStateOf(ThemeStore.bindings(context))
     }
     Text(
-        "按角色绑定主题", style = MaterialTheme.typography.bodyLarge,
+        t("按角色绑定主题"), style = MaterialTheme.typography.bodyLarge,
         fontWeight = FontWeight.SemiBold,
     )
     Text(
-        "绑了的角色，进 TA 的聊天/手账/剧场就自动换这套，离开换回全局。",
+        t("绑了的角色，进 TA 的聊天/手账/剧场就自动换这套，离开换回全局。"),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
     Spacer(Modifier.height(4.dp))
@@ -367,7 +367,7 @@ private fun CharacterBindingRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                boundName ?: "跟随全局",
+                boundName ?: t("跟随全局"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Accent,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -388,7 +388,7 @@ private fun bindingMenuItems(
     boundKey: String,
     onPick: (ThemeSpec?) -> Unit,
 ): List<ThemedMenuItem> = listOf(
-    ThemedMenuItem(if (boundKey.isEmpty()) "✓" else "　", "跟随全局") {
+    ThemedMenuItem(if (boundKey.isEmpty()) "✓" else "　", t("跟随全局")) {
         onPick(null)
     },
 ) + ThemeStore.themes.map { spec ->
@@ -441,11 +441,11 @@ private fun FontScaleHeader(level: Int) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
-                "字号", style = MaterialTheme.typography.bodyLarge,
+                t("字号"), style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "全局生效，聊天、手账、设置一起变。",
+                t("全局生效，聊天、手账、设置一起变。"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
         }
@@ -492,7 +492,7 @@ private fun FontScalePreview() {
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Text(
-                "就这个大小，看着舒服吗？",
+                t("就这个大小，看着舒服吗？"),
                 style = MaterialTheme.typography.bodyLarge, color = Palette.Ink,
             )
         }

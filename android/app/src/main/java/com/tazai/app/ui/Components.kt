@@ -190,7 +190,7 @@ fun Avatar(name: String, avatarPath: String, size: Int = 52) {
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = name.firstOrNull()?.toString() ?: "角",
+                text = name.firstOrNull()?.toString() ?: t("角"),
                 color = Palette.Accent,
                 fontSize = (size * 0.42).sp,
                 fontWeight = FontWeight.SemiBold,
@@ -222,7 +222,7 @@ fun PaperCard(
 @Composable
 fun SectionTitle(text: String) {
     Text(
-        text,
+        t(text),
         style = MaterialTheme.typography.titleMedium,
         modifier = Modifier.padding(top = 22.dp, bottom = 10.dp),
     )
@@ -231,14 +231,14 @@ fun SectionTitle(text: String) {
 @Composable
 fun EmptyState(title: String, hint: String) {
     PaperCard {
-        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(t(title), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
-        Text(hint, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+        Text(t(hint), style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
     }
 }
 
 @Composable
-fun LoadingRow(text: String = "正在打开…") {
+fun LoadingRow(text: String = t("正在打开…")) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 32.dp),
         horizontalArrangement = Arrangement.Center,
@@ -246,7 +246,7 @@ fun LoadingRow(text: String = "正在打开…") {
     ) {
         CircularProgressIndicator(Modifier.size(20.dp), color = Palette.Accent, strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))
-        Text(text, color = Palette.Muted)
+        Text(t(text), color = Palette.Muted)
     }
 }
 
@@ -263,11 +263,11 @@ fun SwitchRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(t(title), style = MaterialTheme.typography.bodyLarge)
             if (hint.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    hint,
+                    t(hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                     lineHeight = MaterialTheme.typography.bodySmall.lineHeight * 1.25f,
@@ -295,7 +295,7 @@ fun ChoiceChips(
                 selected = option == selected,
                 enabled = enabled,
                 onClick = { onSelect(option) },
-                label = { Text(option) },
+                label = { Text(t(option)) },
             )
         }
     }
@@ -331,13 +331,13 @@ fun LabeledField(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+        Text(t(label), style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = value,
             onValueChange = onChange,
             modifier = Modifier.fillMaxWidth(),
-            placeholder = if (hint.isNotBlank()) ({ Text(hint, color = Palette.Muted) }) else null,
+            placeholder = if (hint.isNotBlank()) ({ Text(t(hint), color = Palette.Muted) }) else null,
             singleLine = singleLine,
             minLines = minLines,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
@@ -374,7 +374,7 @@ fun ThemedDialog(
         ) {
             Column(Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
                 Text(
-                    title,
+                    t(title),
                     style = MaterialTheme.typography.titleLarge,
                     color = if (dark) Palette.TheaterText else Palette.Ink,
                 )
@@ -393,7 +393,7 @@ fun DialogButtons(
     confirmLabel: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    dismissLabel: String = "取消",
+    dismissLabel: String = t("取消"),
     confirmEnabled: Boolean = true,
     dismissEnabled: Boolean = true,
     dark: Boolean = false,
@@ -409,7 +409,7 @@ fun DialogButtons(
                 contentColor = if (dark) Palette.TheaterText else Palette.Ink,
             ),
             border = null,
-        ) { Text(dismissLabel) }
+        ) { Text(t(dismissLabel)) }
         Button(
             onClick = onConfirm,
             enabled = confirmEnabled,
@@ -419,7 +419,7 @@ fun DialogButtons(
                 containerColor = Palette.Accent,
                 contentColor = Color.White,
             ),
-        ) { Text(confirmLabel) }
+        ) { Text(t(confirmLabel)) }
     }
 }
 
@@ -438,7 +438,7 @@ fun ConfirmDialog(
         onDismiss = onDismiss,
         content = {
             Text(
-                text,
+                t(text),
                 style = MaterialTheme.typography.bodyMedium,
                 color = Palette.Ink.copy(alpha = 0.78f),
             )
@@ -484,7 +484,7 @@ fun ThemedMenu(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(item.icon, style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.width(10.dp))
-                        Text(item.label, style = MaterialTheme.typography.bodyLarge, color = Palette.Ink)
+                        Text(t(item.label), style = MaterialTheme.typography.bodyLarge, color = Palette.Ink)
                     }
                 },
                 onClick = item.onClick,
@@ -498,7 +498,7 @@ fun ThemedMenu(
 fun GenderDropdown(gender: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     Column(modifier) {
-        Text("性别", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+        Text(t("性别"), style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         Box {
             // 与同页输入框一致（界面优化批）：白底+茶色边框、14dp 圆角，
@@ -517,7 +517,7 @@ fun GenderDropdown(gender: String, onSelect: (String) -> Unit, modifier: Modifie
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    gender.ifBlank { "请选择" },
+                    gender.ifBlank { t("请选择") },
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (gender.isBlank()) Palette.Danger else Palette.Ink,
                     modifier = Modifier.weight(1f),
@@ -552,7 +552,7 @@ fun AgeGenderRow(
             LabeledField(
                 ageLabel, age,
                 { onAgeChange(it.filter { ch -> ch.isDigit() }.take(3)) },
-                "年龄", keyboardType = KbType.Number,
+                t("年龄"), keyboardType = KbType.Number,
             )
         }
         GenderDropdown(gender, onGenderChange, Modifier.weight(1f).padding(top = 6.dp))
@@ -586,7 +586,7 @@ fun SettingsSectionCard(
     ) {
         Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.titleMedium,
+                Text(t(title), style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f))
                 if (highlighted) {
                     Box(
@@ -594,7 +594,7 @@ fun SettingsSectionCard(
                             .background(Palette.Accent)
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
-                        Text("落到这里", color = Color.White,
+                        Text(t("落到这里"), color = Color.White,
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }

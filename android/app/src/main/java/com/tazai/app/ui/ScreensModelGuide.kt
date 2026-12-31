@@ -40,25 +40,25 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun ModelThreeThingsCard() {
     PaperCard {
-        Text("先说清三件事", style = MaterialTheme.typography.titleMedium,
+        Text(t("先说清三件事"), style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))
         ThreeThingRow(
-            "费用由模型服务商收",
-            "《朝守暮候》本身不收费。TA 每回一句话，服务商按用量扣一点。" +
-                "日常聊天一个月通常几元到几十元，先充小额（比如 10 元）试试，" +
-                "用多少看服务商账单，不用就不再充。",
+            t("费用由模型服务商收"),
+            t("《朝守暮候》本身不收费。TA 每回一句话，服务商按用量扣一点。") +
+                t("日常聊天一个月通常几元到几十元，先充小额（比如 10 元）试试，") +
+                t("用多少看服务商账单，不用就不再充。"),
         )
         ThreeThingRow(
-            "角色和记忆在你手机里",
-            "TA 的设定、你们的聊天、记忆和手账都存在这台手机上，" +
-                "不上传到《朝守暮候》的服务器（我们也没有服务器收这些）。",
+            t("角色和记忆在你手机里"),
+            t("TA 的设定、你们的聊天、记忆和手账都存在这台手机上，") +
+                t("不上传到《朝守暮候》的服务器（我们也没有服务器收这些）。"),
         )
         ThreeThingRow(
-            "聊天内容会发给所选服务商",
-            "TA 回话时，这次聊天的内容会发给你选的模型服务商生成回复，" +
-                "密钥也只保存在这台手机上、直接发往服务商。" +
-                "介意哪家，就换一家你信得过的。",
+            t("聊天内容会发给所选服务商"),
+            t("TA 回话时，这次聊天的内容会发给你选的模型服务商生成回复，") +
+                t("密钥也只保存在这台手机上、直接发往服务商。") +
+                t("介意哪家，就换一家你信得过的。"),
         )
     }
 }
@@ -87,42 +87,42 @@ fun ModelKeyGuideScreen(onBack: () -> Unit) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 16.dp),
     ) {
-        ScreenHeader("怎么申请密钥", "以 DeepSeek 为例，手机上照着点，大约两分钟", onBack)
+        ScreenHeader(t("怎么申请密钥"), t("以 DeepSeek 为例，手机上照着点，大约两分钟"), onBack)
         Text(
-            "密钥就是服务商给你的一串钥匙（sk- 开头），TA 靠它去服务商那边生成回复。" +
-                "申请免费，聊天时才按用量扣费。",
+            t("密钥就是服务商给你的一串钥匙（sk- 开头），TA 靠它去服务商那边生成回复。") +
+                t("申请免费，聊天时才按用量扣费。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
         Spacer(Modifier.height(16.dp))
         GuideStep(
-            1, "打开 DeepSeek 开放平台",
-            "点下面按钮，用手机浏览器打开 platform.deepseek.com。" +
-                "注意认准这个地址，别进仿冒站。",
+            1, t("打开 DeepSeek 开放平台"),
+            t("点下面按钮，用手机浏览器打开 platform.deepseek.com。") +
+                t("注意认准这个地址，别进仿冒站。"),
         )
         GuideStep(
-            2, "注册并登录",
-            "点页面上的「注册/登录」，用手机号或邮箱注册一个账号，再登录进来。",
+            2, t("注册并登录"),
+            t("点页面上的「注册/登录」，用手机号或邮箱注册一个账号，再登录进来。"),
         )
         GuideStep(
-            3, "先充一点小额",
-            "登录后找到「充值」或「费用」入口，先充 10 元左右就行。" +
-                "没余额时密钥测连接会提示余额不足；日常聊天一个月通常几元到几十元。",
+            3, t("先充一点小额"),
+            t("登录后找到「充值」或「费用」入口，先充 10 元左右就行。") +
+                t("没余额时密钥测连接会提示余额不足；日常聊天一个月通常几元到几十元。"),
         )
         GuideStep(
-            4, "创建一把密钥",
-            "找到「API Keys」入口，点「创建 API Key」，随便起个名字（比如「朝守暮候」），" +
-                "创建后会出现一串 sk- 开头的密钥。",
+            4, t("创建一把密钥"),
+            t("找到「API Keys」入口，点「创建 API Key」，随便起个名字（比如「朝守暮候」），") +
+                t("创建后会出现一串 sk- 开头的密钥。"),
         )
         GuideStep(
-            5, "复制密钥，回来粘贴",
-            "点密钥旁边的复制（只显示这一次，错过就删掉重建一把）。" +
-                "回到《朝守暮候》，粘贴到密钥框里，点「测试连接」。" +
-                "接口地址和模型名已经自动填好了，不用你管。",
+            5, t("复制密钥，回来粘贴"),
+            t("点密钥旁边的复制（只显示这一次，错过就删掉重建一把）。") +
+                t("回到《朝守暮候》，粘贴到密钥框里，点「测试连接」。") +
+                t("接口地址和模型名已经自动填好了，不用你管。"),
         )
         GuideStep(
-            6, "密钥别发给别人",
-            "密钥等于你的钱包钥匙，只粘贴进《朝守暮候》这台手机里，" +
-                "不要发给任何人，也不要截图发到网上。",
+            6, t("密钥别发给别人"),
+            t("密钥等于你的钱包钥匙，只粘贴进《朝守暮候》这台手机里，") +
+                t("不要发给任何人，也不要截图发到网上。"),
         )
         Spacer(Modifier.height(8.dp))
         Button(
@@ -136,17 +136,17 @@ fun ModelKeyGuideScreen(onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
             shape = RoundedCornerShape(14.dp),
-        ) { Text("打开 DeepSeek 开放平台") }
+        ) { Text(t("打开 DeepSeek 开放平台")) }
         Spacer(Modifier.height(10.dp))
         OutlinedButton(
             onClick = onBack,
             modifier = Modifier.fillMaxWidth().height(48.dp),
             shape = RoundedCornerShape(14.dp),
-        ) { Text("复制好了，回去粘贴") }
+        ) { Text(t("复制好了，回去粘贴")) }
         Spacer(Modifier.height(16.dp))
         Text(
-            "用其他服务商也一样：去那家的开放平台注册、充值、创建密钥，" +
-                "回来在「用其他模型」里填它给的接口地址、模型名和密钥。",
+            t("用其他服务商也一样：去那家的开放平台注册、充值、创建密钥，") +
+                t("回来在「用其他模型」里填它给的接口地址、模型名和密钥。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
         Spacer(Modifier.height(32.dp))

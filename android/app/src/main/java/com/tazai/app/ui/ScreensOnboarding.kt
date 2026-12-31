@@ -172,20 +172,20 @@ private fun OnboardingWelcome(onNext: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         ChaoshouLogo(96.dp)
         Spacer(Modifier.height(20.dp))
-        Text("朝守暮候", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+        Text(t("朝守暮候"), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
-        Text("守晨昏，候归来", style = MaterialTheme.typography.titleMedium, color = Palette.Accent)
+        Text(t("守晨昏，候归来"), style = MaterialTheme.typography.titleMedium, color = Palette.Accent)
         Spacer(Modifier.height(10.dp))
         Text(
-            "TA 会记得你们，也会过自己的日子。不用一次设置完，慢慢来就好。",
+            t("TA 会记得你们，也会过自己的日子。不用一次设置完，慢慢来就好。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
     }
     Spacer(Modifier.height(24.dp))
     listOf(
-        "记得重要的事" to "小事会慢慢淡去，重要的事会一直留着，手账里都能看到。",
-        "有自己的日常" to "TA 有自己的生活，也会按你设的频率主动来找你。",
-        "关系慢慢长" to "性格、称呼和相处方式，都会随着相处一点点变化。",
+        "记得重要的事" to t("小事会慢慢淡去，重要的事会一直留着，手账里都能看到。"),
+        "有自己的日常" to t("TA 有自己的生活，也会按你设的频率主动来找你。"),
+        "关系慢慢长" to t("性格、称呼和相处方式，都会随着相处一点点变化。"),
     ).forEach { (title, hint) ->
         PaperCard {
             Text(title, fontWeight = FontWeight.SemiBold)
@@ -200,7 +200,7 @@ private fun OnboardingWelcome(onNext: () -> Unit) {
         modifier = Modifier.fillMaxWidth().height(52.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
         shape = RoundedCornerShape(14.dp),
-    ) { Text("开始") }
+    ) { Text(t("开始")) }
 }
 
 @Composable
@@ -259,13 +259,13 @@ private fun OnboardingModel(
         return
     }
 
-    Text("先给 TA 接上大模型", style = MaterialTheme.typography.headlineSmall,
+    Text(t("先给 TA 接上大模型"), style = MaterialTheme.typography.headlineSmall,
         fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(8.dp))
     Text(
-        "推荐用 DeepSeek：接口地址和模型名已经自动填好，深度思考默认关。" +
-            "你只要粘贴一把密钥，点测试连接就能聊。没有密钥也可以先跳过，" +
-            "先导入角色、看手账、逛逛场景，回来粘贴密钥接着来，不用重来。",
+        t("推荐用 DeepSeek：接口地址和模型名已经自动填好，深度思考默认关。") +
+            t("你只要粘贴一把密钥，点测试连接就能聊。没有密钥也可以先跳过，") +
+            t("先导入角色、看手账、逛逛场景，回来粘贴密钥接着来，不用重来。"),
         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
     )
     Spacer(Modifier.height(16.dp))
@@ -281,22 +281,22 @@ private fun OnboardingModel(
                 "接口地址与模型 $DEFAULT_MODEL_NAME 已自动填好，深度思考默认关，不用你管。",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
-            LabeledField("密钥", apiKey, { apiKey = it },
-                if (savedProfileId != 0L) "已保存过密钥，留空直接测连接"
-                else "粘贴申请到的密钥（sk- 开头）",
+            LabeledField(t("密钥"), apiKey, { apiKey = it },
+                if (savedProfileId != 0L) t("已保存过密钥，留空直接测连接")
+                else t("粘贴申请到的密钥（sk- 开头）"),
                 password = !showKey)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showKey = !showKey }) {
-                    Text(if (showKey) "隐藏密钥" else "显示密钥")
+                    Text(if (showKey) t("隐藏密钥") else t("显示密钥"))
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { saveDraft(); showGuide = true }) {
-                    Text("没有密钥？看申请教程")
+                    Text(t("没有密钥？看申请教程"))
                 }
             }
         }
     } else {
-        Text("用其他模型", style = MaterialTheme.typography.titleMedium,
+        Text(t("用其他模型"), style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
         ChoiceChips(listOf(RECOMMENDED_PROVIDER_NAME, "OpenAI", "自定义"), preset) { picked ->
@@ -311,26 +311,26 @@ private fun OnboardingModel(
             result = null
             saveDraft()
         }
-        LabeledField("接口地址", baseUrl, { baseUrl = it }, "https://…")
+        LabeledField(t("接口地址"), baseUrl, { baseUrl = it }, "https://…")
         Text(
-            if (preset == "自定义") "填服务商给你的 OpenAI 兼容接口地址。"
+            if (preset == "自定义") t("填服务商给你的 OpenAI 兼容接口地址。")
             else "已按 $preset 预填，一般不用改。",
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
-        LabeledField("密钥", apiKey, { apiKey = it }, "粘贴你的密钥", password = !showKey)
+        LabeledField(t("密钥"), apiKey, { apiKey = it }, t("粘贴你的密钥"), password = !showKey)
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { showKey = !showKey }) {
-                Text(if (showKey) "隐藏密钥" else "显示密钥")
+                Text(if (showKey) t("隐藏密钥") else t("显示密钥"))
             }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { saveDraft(); showGuide = true }) {
-                Text("没有密钥？看申请教程")
+                Text(t("没有密钥？看申请教程"))
             }
         }
-        LabeledField("模型名", model, { model = it }, "模型名")
+        LabeledField(t("模型名"), model, { model = it }, t("模型名"))
         SwitchRow(
-            "深度思考",
-            "默认关。打开后 TA 回复前会想得更久，适合复杂剧情；日常聊天关着更快。",
+            t("深度思考"),
+            t("默认关。打开后 TA 回复前会想得更久，适合复杂剧情；日常聊天关着更快。"),
             thinking,
         ) { thinking = it; saveDraft() }
     }
@@ -349,12 +349,12 @@ private fun OnboardingModel(
             val useThinking = advanced && thinking
             when {
                 useBase.isBlank() || useModel.isBlank() ->
-                    showMessage("接口地址和模型名都填一下。")
+                    showMessage(t("接口地址和模型名都填一下。"))
                 apiKey.isBlank() && savedProfileId == 0L ->
-                    showMessage("密钥还没填。没有密钥也可以先跳过，回来再粘贴。")
+                    showMessage(t("密钥还没填。没有密钥也可以先跳过，回来再粘贴。"))
                 else -> {
                     busy = true
-                    result = "正在测连接…"
+                    result = t("正在测连接…")
                     saveDraft()
                     scope.launch {
                         // 先以非主用保存再测连接（0.1.17）：测不通不留坏主用，
@@ -377,7 +377,7 @@ private fun OnboardingModel(
                                     ?: Api.modelProfiles()
                                         .firstOrNull { it.id == savedProfileId }
                             }
-                            val id = profile?.id ?: error("配置没保存上，再试一次。")
+                            val id = profile?.id ?: error(t("配置没保存上，再试一次。"))
                             savedProfileId = id
                             saveDraft()
                             val test = Api.testModelProfile(id)
@@ -391,11 +391,11 @@ private fun OnboardingModel(
                         }.onSuccess { test ->
                             result = if (test.ok) test.message
                             else test.message +
-                                "还没设为主用，改好再点一次测试连接；" +
-                                "也可以先跳过，用到时再补，已填的都留着。"
+                                t("还没设为主用，改好再点一次测试连接；") +
+                                t("也可以先跳过，用到时再补，已填的都留着。")
                             if (test.ok) onReady()
                         }.onFailure {
-                            result = friendlyError(it, "没连上，检查密钥和网络后再试。")
+                            result = friendlyError(it, t("没连上，检查密钥和网络后再试。"))
                         }
                         busy = false
                     }
@@ -406,14 +406,14 @@ private fun OnboardingModel(
         modifier = Modifier.fillMaxWidth().height(52.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
         shape = RoundedCornerShape(14.dp),
-    ) { Text(if (busy) "正在测连接…" else "测试连接") }
+    ) { Text(if (busy) t("正在测连接…") else t("测试连接")) }
     Spacer(Modifier.height(10.dp))
     OutlinedButton(
         onClick = { saveDraft(); onSkip() },
         enabled = !busy,
         modifier = Modifier.fillMaxWidth().height(48.dp),
         shape = RoundedCornerShape(14.dp),
-    ) { Text("先跳过，先逛逛再回来填") }
+    ) { Text(t("先跳过，先逛逛再回来填")) }
     Spacer(Modifier.height(6.dp))
     TextButton(
         onClick = {
@@ -429,7 +429,7 @@ private fun OnboardingModel(
         },
         enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
-    ) { Text(if (advanced) "回到推荐路线" else "用其他模型（高级配置）") }
+    ) { Text(if (advanced) t("回到推荐路线") else t("用其他模型（高级配置）")) }
 }
 
 @Composable
@@ -439,17 +439,17 @@ private fun OnboardingCreate(
     onImportPackage: () -> Unit,
     onSkip: () -> Unit,
 ) {
-    Text("把第一个 TA 接回家", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+    Text(t("把第一个 TA 接回家"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(8.dp))
     Text(
-        "三种方式选一种就行。之后随时能再添加，TA 的设定也能慢慢改。",
+        t("三种方式选一种就行。之后随时能再添加，TA 的设定也能慢慢改。"),
         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
     )
     Spacer(Modifier.height(16.dp))
     listOf(
-        Triple("捏一个角色", "从名字、性格和你们的关系开始，一步步把 TA 捏出来。没有现成角色时，从这里开始最顺。", onCreate),
-        Triple("导入酒馆卡", "已经有 SillyTavern 角色卡？导入后 TA 的设定和世界书会一起带进来，开场白放进小剧场。", onImportCard),
-        Triple("导入角色包", "导入《朝守暮候》角色包（.zip），完整带入 TA 的设定。导入会新建一位 TA，不会覆盖已经在养的 TA。", onImportPackage),
+        Triple(t("捏一个角色"), t("从名字、性格和你们的关系开始，一步步把 TA 捏出来。没有现成角色时，从这里开始最顺。"), onCreate),
+        Triple(t("导入酒馆卡"), t("已经有 SillyTavern 角色卡？导入后 TA 的设定和世界书会一起带进来，开场白放进小剧场。"), onImportCard),
+        Triple(t("导入角色包"), t("导入《朝守暮候》角色包（.zip），完整带入 TA 的设定。导入会新建一位 TA，不会覆盖已经在养的 TA。"), onImportPackage),
     ).forEach { (title, hint, action) ->
         PaperCard(onClick = action) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -463,7 +463,7 @@ private fun OnboardingCreate(
         onClick = onSkip,
         modifier = Modifier.fillMaxWidth().height(48.dp),
         shape = RoundedCornerShape(14.dp),
-    ) { Text("先逛逛，稍后再建") }
+    ) { Text(t("先逛逛，稍后再建")) }
 }
 
 @Composable
@@ -471,10 +471,10 @@ private fun OnboardingDone(modelReady: Boolean, onFinish: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         ChaoshouLogo(80.dp)
         Spacer(Modifier.height(18.dp))
-        Text("都准备好了", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(t("都准备好了"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
-            "剩下的，交给慢慢相处。",
+            t("剩下的，交给慢慢相处。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
     }
@@ -487,10 +487,10 @@ private fun OnboardingDone(modelReady: Boolean, onFinish: () -> Unit) {
             ) { Text("✓", color = Palette.Accent, fontWeight = FontWeight.Bold) }
             Spacer(Modifier.width(10.dp))
             Column {
-                Text("大模型", fontWeight = FontWeight.SemiBold)
+                Text(t("大模型"), fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (modelReady) "已添加，可以开始聊天。"
-                    else "还没添加。先逛逛没问题，真要聊天时再提醒你补上，已导入的都在。",
+                    if (modelReady) t("已添加，可以开始聊天。")
+                    else t("还没添加。先逛逛没问题，真要聊天时再提醒你补上，已导入的都在。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
@@ -502,5 +502,5 @@ private fun OnboardingDone(modelReady: Boolean, onFinish: () -> Unit) {
         modifier = Modifier.fillMaxWidth().height(52.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
         shape = RoundedCornerShape(14.dp),
-    ) { Text("开始相处") }
+    ) { Text(t("开始相处")) }
 }

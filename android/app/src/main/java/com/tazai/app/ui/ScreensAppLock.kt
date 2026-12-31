@@ -70,15 +70,15 @@ private fun promptFingerprint(
             }
 
             override fun onAuthenticationFailed() {
-                onError("指纹没认出来，再试一次，或者用密码。")
+                onError(t("指纹没认出来，再试一次，或者用密码。"))
             }
         },
     )
     prompt.authenticate(
         BiometricPrompt.PromptInfo.Builder()
-            .setTitle("解锁《朝守暮候》")
-            .setSubtitle("用指纹确认是你")
-            .setNegativeButtonText("用密码")
+            .setTitle(t("解锁《朝守暮候》"))
+            .setSubtitle(t("用指纹确认是你"))
+            .setNegativeButtonText(t("用密码"))
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
             .build()
     )
@@ -100,7 +100,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
     fun tryFingerprint() {
         val activity = context as? FragmentActivity
         if (activity == null) {
-            hint = "指纹框没能打开，用密码解锁吧。"
+            hint = t("指纹框没能打开，用密码解锁吧。")
             return
         }
         runCatching {
@@ -109,7 +109,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
                 onSuccess = onUnlocked,
                 onError = { hint = it },
             )
-        }.onFailure { hint = "指纹框没能打开，用密码解锁吧。" }
+        }.onFailure { hint = t("指纹框没能打开，用密码解锁吧。") }
     }
 
     LaunchedEffect(Unit) {
@@ -121,22 +121,22 @@ fun LockScreen(onUnlocked: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(140.dp))
-        Text("朝守暮候", style = MaterialTheme.typography.headlineMedium)
+        Text(t("朝守暮候"), style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(12.dp))
         Text(
             when {
-                useFingerprint -> "用指纹，或者输入密码"
+                useFingerprint -> t("用指纹，或者输入密码")
                 fingerprint == FingerprintState.NoHardware ->
-                    "这台手机没有指纹硬件，输入密码解锁"
-                else -> "输入密码解锁"
+                    t("这台手机没有指纹硬件，输入密码解锁")
+                else -> t("输入密码解锁")
             },
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
         Spacer(Modifier.height(24.dp))
         LabeledField(
-            "密码（4–6 位数字）", pin,
+            t("密码（4–6 位数字）"), pin,
             { pin = it.filter { ch -> ch.isDigit() }.take(6) },
-            "输入密码",
+            t("输入密码"),
             keyboardType = KeyboardType.NumberPassword,
             password = true,
         )
@@ -150,18 +150,18 @@ fun LockScreen(onUnlocked: () -> Unit) {
                 if (AppLock.verifyPin(context, pin)) {
                     onUnlocked()
                 } else {
-                    hint = "密码不对，再想想。"
+                    hint = t("密码不对，再想想。")
                     pin = ""
                 }
             },
             enabled = AppLock.isValidPin(pin),
             modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-        ) { Text("解锁") }
+        ) { Text(t("解锁")) }
         if (useFingerprint) {
             Spacer(Modifier.height(10.dp))
             TextButton(onClick = { tryFingerprint() }) {
-                Text("用指纹解锁", color = Palette.Accent)
+                Text(t("用指纹解锁"), color = Palette.Accent)
             }
         }
     }
@@ -188,44 +188,44 @@ fun AppLockSettingsScreen(
 
     fun savePin() {
         if (hasPin && !AppLock.verifyPin(context, oldPin)) {
-            showMessage("现在的密码不对。")
+            showMessage(t("现在的密码不对。"))
             return
         }
         if (!AppLock.isValidPin(newPin)) {
-            showMessage("新密码要 4–6 位数字。")
+            showMessage(t("新密码要 4–6 位数字。"))
             return
         }
         if (newPin != confirmPin) {
-            showMessage("两次输入的新密码不一样。")
+            showMessage(t("两次输入的新密码不一样。"))
             return
         }
         AppLock.setPin(context, newPin)
         hasPin = true
         oldPin = ""; newPin = ""; confirmPin = ""
-        showMessage("应用锁密码设好了，下次打开先确认是你。")
+        showMessage(t("应用锁密码设好了，下次打开先确认是你。"))
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
-            ScreenHeader("应用锁", "打开应用先确认是你，密码只存摘要不存明文", onBack)
+            ScreenHeader(t("应用锁"), t("打开应用先确认是你，密码只存摘要不存明文"), onBack)
             PaperCard {
                 Text(
-                    if (hasPin) "已开启：每次打开《朝守暮候》都要先解锁。" else "还没开启。设一个 4–6 位数字密码，打开应用时先确认是你。",
+                    if (hasPin) t("已开启：每次打开《朝守暮候》都要先解锁。") else t("还没开启。设一个 4–6 位数字密码，打开应用时先确认是你。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 if (hasPin) {
                     LabeledField(
-                        "现在的密码", oldPin, { oldPin = digitsOnly(it) }, "先验一下旧密码",
+                        t("现在的密码"), oldPin, { oldPin = digitsOnly(it) }, t("先验一下旧密码"),
                         keyboardType = KeyboardType.NumberPassword, password = true,
                     )
                 }
                 LabeledField(
-                    if (hasPin) "新密码" else "密码", newPin, { newPin = digitsOnly(it) },
-                    "4–6 位数字",
+                    if (hasPin) t("新密码") else t("密码"), newPin, { newPin = digitsOnly(it) },
+                    t("4–6 位数字"),
                     keyboardType = KeyboardType.NumberPassword, password = true,
                 )
                 LabeledField(
-                    "再输一次", confirmPin, { confirmPin = digitsOnly(it) }, "确认新密码",
+                    t("再输一次"), confirmPin, { confirmPin = digitsOnly(it) }, t("确认新密码"),
                     keyboardType = KeyboardType.NumberPassword, password = true,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -233,35 +233,35 @@ fun AppLockSettingsScreen(
                     onClick = { savePin() },
                     modifier = Modifier.fillMaxWidth().height(50.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text(if (hasPin) "修改密码" else "开启应用锁") }
+                ) { Text(if (hasPin) t("修改密码") else t("开启应用锁")) }
             }
 
             Spacer(Modifier.height(14.dp))
             PaperCard {
                 SwitchRow(
-                    title = "指纹解锁",
+                    title = t("指纹解锁"),
                     hint = when {
                         fingerprint == FingerprintState.NoHardware ->
-                            "这台手机没有指纹硬件，只能用密码。"
+                            t("这台手机没有指纹硬件，只能用密码。")
                         fingerprint == FingerprintState.NotEnrolled ->
-                            "还没在系统里录入指纹，先去系统设置里录入。"
+                            t("还没在系统里录入指纹，先去系统设置里录入。")
                         fingerprint != FingerprintState.Available ->
-                            "指纹暂时不可用，先用密码。"
-                        !hasPin -> "先设置密码，才能打开指纹解锁（指纹只是捷径，密码是兜底）。"
-                        else -> "打开应用时自动弹指纹框，密码随时可兜底。"
+                            t("指纹暂时不可用，先用密码。")
+                        !hasPin -> t("先设置密码，才能打开指纹解锁（指纹只是捷径，密码是兜底）。")
+                        else -> t("打开应用时自动弹指纹框，密码随时可兜底。")
                     },
                     checked = biometricOn && hasPin,
                     enabled = hasPin && fingerprint == FingerprintState.Available,
                 ) { enabled ->
                     AppLock.setBiometricEnabled(context, enabled)
                     biometricOn = enabled
-                    showMessage(if (enabled) "指纹解锁打开了。" else "指纹解锁关掉了，只用密码。")
+                    showMessage(if (enabled) t("指纹解锁打开了。") else t("指纹解锁关掉了，只用密码。"))
                 }
             }
 
             Spacer(Modifier.height(14.dp))
             SettingsSectionCard(
-                "自动锁定", "离开应用后多久锁定，回来要重新解锁",
+                t("自动锁定"), t("离开应用后多久锁定，回来要重新解锁"),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "立即", 1 to "1 分钟", 5 to "5 分钟").forEach { (mins, label) ->
@@ -270,13 +270,13 @@ fun AppLockSettingsScreen(
                                 onClick = {},
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Palette.Accent),
-                            ) { Text(label) }
+                            ) { Text(t(label)) }
                         } else {
                             OutlinedButton(onClick = {
                                 autoLockMinutes = mins
                                 AppLock.setAutoLockMinutes(context, mins)
                                 showMessage("自动锁定设为$label。")
-                            }) { Text(label) }
+                            }) { Text(t(label)) }
                         }
                     }
                 }
@@ -285,10 +285,10 @@ fun AppLockSettingsScreen(
             if (hasPin) {
                 Spacer(Modifier.height(14.dp))
                 PaperCard {
-                    Text("关闭应用锁", style = MaterialTheme.typography.titleMedium)
+                    Text(t("关闭应用锁"), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "关闭要先在上面输入现在的密码。关闭后打开应用不再确认身份，指纹开关也会一起关掉。",
+                        t("关闭要先在上面输入现在的密码。关闭后打开应用不再确认身份，指纹开关也会一起关掉。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -297,11 +297,11 @@ fun AppLockSettingsScreen(
                             if (AppLock.verifyPin(context, oldPin)) {
                                 confirmClose = true
                             } else {
-                                showMessage("先在上面输入现在的密码，验对了才能关闭。")
+                                showMessage(t("先在上面输入现在的密码，验对了才能关闭。"))
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("关闭应用锁", color = Palette.Danger) }
+                    ) { Text(t("关闭应用锁"), color = Palette.Danger) }
                 }
             }
             Spacer(Modifier.height(32.dp))
@@ -310,9 +310,9 @@ fun AppLockSettingsScreen(
 
     if (confirmClose) {
         ConfirmDialog(
-            title = "关闭应用锁？",
-            text = "之后打开《朝守暮候》就直接进主界面，不再确认身份。",
-            confirmLabel = "关闭",
+            title = t("关闭应用锁？"),
+            text = t("之后打开《朝守暮候》就直接进主界面，不再确认身份。"),
+            confirmLabel = t("关闭"),
             danger = true,
             onDismiss = { confirmClose = false },
             onConfirm = {
@@ -321,7 +321,7 @@ fun AppLockSettingsScreen(
                 biometricOn = false
                 oldPin = ""; newPin = ""; confirmPin = ""
                 confirmClose = false
-                showMessage("应用锁关掉了。")
+                showMessage(t("应用锁关掉了。"))
             },
         )
     }

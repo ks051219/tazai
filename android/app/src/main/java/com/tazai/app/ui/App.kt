@@ -101,6 +101,7 @@ fun TazaiApp() {
     // 主题列表等本地服务起来后再拉（见下方 LaunchedEffect）。
     remember {
         ThemeStore.initFromPrefs(context)
+        LangStore.init(context)
         true
     }
     var proactiveChecked by remember { mutableStateOf(false) }
@@ -113,7 +114,7 @@ fun TazaiApp() {
     var showModelPrompt by remember { mutableStateOf(false) }
 
     fun showMessage(text: String) {
-        scope.launch { snackbar.showSnackbar(text) }
+        scope.launch { snackbar.showSnackbar(t(text)) }
     }
 
     // 刷新代次：切 tab、回前台、导入后都会触发刷新，多个请求可能
@@ -156,7 +157,7 @@ fun TazaiApp() {
                         if (generation != reloadGeneration) return@onFailure
                         // 已有列表时保留列表只提示；列表为空时把错误摆到页面上，
                         // 和真正的空列表明确区分，免得误以为角色没了。
-                        val message = friendlyError(it, "角色加载失败。")
+                        val message = friendlyError(it, t("角色加载失败。"))
                         failureMessage = message
                         if (characters.isEmpty()) {
                             charactersError = message
@@ -188,7 +189,7 @@ fun TazaiApp() {
             return
         }
         if (!Api.waitHealthy()) {
-            serverError = "本地服务启动超时。"
+            serverError = t("本地服务启动超时。")
             return
         }
         serverError = null
@@ -409,19 +410,19 @@ fun TazaiApp() {
                 ).edit().putBoolean("model_prompt_dismissed", true).apply()
             }
             ThemedDialog(
-                title = "还差一步：添加大模型",
+                title = t("还差一步：添加大模型"),
                 onDismiss = { dismissModelPrompt() },
                 content = {
                     Text(
-                        "TA 的回复需要大模型才能生成，你的话还留着，没丢。" +
-                            "花一分钟粘贴密钥就能开始聊；先看看也行，" +
-                            "已导入的角色和手账都在，回来填不用重来。",
+                        t("TA 的回复需要大模型才能生成，你的话还留着，没丢。") +
+                            t("花一分钟粘贴密钥就能开始聊；先看看也行，") +
+                            t("已导入的角色和手账都在，回来填不用重来。"),
                     )
                 },
                 buttons = {
                     DialogButtons(
-                        confirmLabel = "去添加",
-                        dismissLabel = "先看看",
+                        confirmLabel = t("去添加"),
+                        dismissLabel = t("先看看"),
                         onDismiss = { dismissModelPrompt() },
                         onConfirm = {
                             dismissModelPrompt()
@@ -470,7 +471,7 @@ fun TazaiApp() {
                                     }
                                 },
                                 icon = { Text(t.icon) },
-                                label = { Text(t.label) },
+                                label = { Text(LangStore.translate(t.label)) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = Palette.Accent,
                                     selectedTextColor = Palette.Accent,
@@ -492,7 +493,7 @@ fun TazaiApp() {
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Spacer(Modifier.height(120.dp))
-                            Text("没能醒来", style = MaterialTheme.typography.headlineMedium)
+                            Text(t("没能醒来"), style = MaterialTheme.typography.headlineMedium)
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 serverError!!,
@@ -516,7 +517,7 @@ fun TazaiApp() {
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
                             ) {
-                                Text(if (retryingServer) "正在重试…" else "再试一次")
+                                Text(if (retryingServer) t("正在重试…") else t("再试一次"))
                             }
                         }
 
@@ -527,22 +528,22 @@ fun TazaiApp() {
                             Spacer(Modifier.height(140.dp))
                             ChaoshouLogo(72.dp)
                             Spacer(Modifier.height(16.dp))
-                            Text("朝守暮候", style = MaterialTheme.typography.headlineMedium)
+                            Text(t("朝守暮候"), style = MaterialTheme.typography.headlineMedium)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "守晨昏，候归来",
+                                t("守晨昏，候归来"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Palette.Muted,
                             )
                             Spacer(Modifier.height(16.dp))
-                            LoadingRow("正在打开…")
+                            LoadingRow(t("正在打开…"))
                         }
 
                         else -> when (val r = route) {
                             Route.Tabs -> when (tab) {
                                 Tab.Chat -> CharacterListScreen(
-                                    title = "对话",
-                                    subtitle = "都在这里，慢慢聊",
+                                    title = t("对话"),
+                                    subtitle = t("都在这里，慢慢聊"),
                                     characters = characters,
                                     loading = loadingCharacters,
                                     loadError = charactersError,
@@ -552,8 +553,8 @@ fun TazaiApp() {
                                     onImport = { navigate(Route.Import) },
                                 )
                                 Tab.Journal -> CharacterListScreen(
-                                    title = "手账",
-                                    subtitle = "翻翻谁的手账",
+                                    title = t("手账"),
+                                    subtitle = t("翻翻谁的手账"),
                                     journalMode = true,
                                     characters = characters,
                                     loading = loadingCharacters,

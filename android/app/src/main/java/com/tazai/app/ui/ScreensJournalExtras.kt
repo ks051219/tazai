@@ -71,7 +71,7 @@ fun RegexRulesScreen(
     suspend fun reload() {
         runCatching { Api.regexRules(character.id) }
             .onSuccess { rules = it }
-            .onFailure { showMessage(friendlyError(it, "正则规则加载失败。")) }
+            .onFailure { showMessage(friendlyError(it, t("正则规则加载失败。"))) }
         loading = false
     }
 
@@ -82,18 +82,18 @@ fun RegexRulesScreen(
             runCatching {
                 val text = readUriTextBounded(
                     context, uri,
-                    tooLargeMessage = "这个文件太大了（超过 20MB），不像正则规则文件。请重新选一个。",
+                    tooLargeMessage = t("这个文件太大了（超过 20MB），不像正则规则文件。请重新选一个。"),
                 )
                 val scripts = withContext(Dispatchers.IO) { extractRegexScripts(text) }
                     ?: throw IllegalArgumentException(
-                        "这个文件里没找到正则规则。可以选规则数组 JSON、含 regex_scripts 的文件，或整张酒馆卡。"
+                        t("这个文件里没找到正则规则。可以选规则数组 JSON、含 regex_scripts 的文件，或整张酒馆卡。")
                     )
                 Api.importRegexRules(character.id, scripts)
             }.onSuccess { (imported, skipped, unsupported) ->
                 showMessage(regexImportMessage(imported, skipped, unsupported))
                 reload()
             }.onFailure {
-                showMessage(friendlyError(it, "导入失败，请确认是酒馆正则 JSON 文件。"))
+                showMessage(friendlyError(it, t("导入失败，请确认是酒馆正则 JSON 文件。")))
             }
             importing = false
         }
@@ -107,13 +107,13 @@ fun RegexRulesScreen(
     ) {
         item {
             ScreenHeader(
-                "正则与状态栏",
+                t("正则与状态栏"),
                 "${character.name}的酒馆正则规则",
                 onBack,
             )
             PaperCard {
                 Text(
-                    "规则只在小剧场演出时生效：把演出文本里的标记换成状态栏等内容，状态会显示在演出页顶部。日常聊天永远不跑这些规则，日常里出现的状态栏会被自动剥离，不会打扰你们说话。",
+                    t("规则只在小剧场演出时生效：把演出文本里的标记换成状态栏等内容，状态会显示在演出页顶部。日常聊天永远不跑这些规则，日常里出现的状态栏会被自动剥离，不会打扰你们说话。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
             }
@@ -122,39 +122,39 @@ fun RegexRulesScreen(
                 Button(
                     onClick = { creating = true },
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text("＋ 加一条") }
+                ) { Text(t("＋ 加一条")) }
                 OutlinedButton(
                     onClick = {
                         if (!importing) filePicker()
                     },
                     enabled = !importing,
-                ) { Text(if (importing) "导入中…" else "导入 JSON") }
+                ) { Text(if (importing) t("导入中…") else t("导入 JSON")) }
             }
             Spacer(Modifier.height(8.dp))
             if (loading) LoadingRow()
             else if (rules.isEmpty()) {
                 EmptyState(
-                    "还没有正则规则",
-                    "可以导入酒馆卡里的 regex_scripts，或手动加一条简单的查找替换。",
+                    t("还没有正则规则"),
+                    t("可以导入酒馆卡里的 regex_scripts，或手动加一条简单的查找替换。"),
                 )
             }
         }
         items(rules, key = { it.id }) { rule ->
             PaperCard {
                 Text(
-                    rule.name.ifBlank { "未命名规则" },
+                    rule.name.ifBlank { t("未命名规则") },
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "查找：${rule.findRegex.ifBlank { "（空）" }}",
+                    "查找：${rule.findRegex.ifBlank { t("（空）") }}",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace, color = Palette.Muted,
                     maxLines = 3,
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "替换：${rule.replaceString.ifBlank { "（空）" }}",
+                    "替换：${rule.replaceString.ifBlank { t("（空）") }}",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace, color = Palette.Muted,
                     maxLines = 3,
@@ -167,8 +167,8 @@ fun RegexRulesScreen(
                     )
                 }
                 SwitchRow(
-                    title = "启用这条",
-                    hint = if (rule.enabled) "演出时会跑这条规则。" else "停用中，演出时跳过。",
+                    title = t("启用这条"),
+                    hint = if (rule.enabled) t("演出时会跑这条规则。") else t("停用中，演出时跳过。"),
                     checked = rule.enabled,
                 ) { enabled ->
                     scope.launch {
@@ -178,13 +178,13 @@ fun RegexRulesScreen(
                             )
                         }.onSuccess { updated ->
                             rules = rules.map { if (it.id == updated.id) updated else it }
-                        }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                        }.onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = { editing = rule }) { Text("编辑") }
+                    OutlinedButton(onClick = { editing = rule }) { Text(t("编辑")) }
                     TextButton(onClick = { deleting = rule }) {
-                        Text("删除", color = Palette.Danger)
+                        Text(t("删除"), color = Palette.Danger)
                     }
                 }
             }
@@ -208,7 +208,7 @@ fun RegexRulesScreen(
                         else Api.createRegexRule(character.id, fields)
                     }.onSuccess {
                         creating = false; editing = null; reload()
-                    }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                    }.onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                 }
             },
         )
@@ -216,16 +216,16 @@ fun RegexRulesScreen(
 
     deleting?.let { rule ->
         ConfirmDialog(
-            title = "删掉这条规则？",
-            text = "「${rule.name.ifBlank { "未命名规则" }}」会被删除，之后演出就不再跑它。",
-            confirmLabel = "删除",
+            title = t("删掉这条规则？"),
+            text = "「${rule.name.ifBlank { t("未命名规则") }}」会被删除，之后演出就不再跑它。",
+            confirmLabel = t("删除"),
             danger = true,
             onDismiss = { deleting = null },
             onConfirm = {
                 scope.launch {
                     runCatching { Api.deleteRegexRule(rule.id) }
                         .onSuccess { deleting = null; reload() }
-                        .onFailure { showMessage(friendlyError(it, "删除失败。")) }
+                        .onFailure { showMessage(friendlyError(it, t("删除失败。"))) }
                 }
             },
         )
@@ -244,31 +244,31 @@ private fun RegexRuleEditor(
     var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
 
     ThemedDialog(
-        title = if (initial == null) "加一条正则规则" else "编辑正则规则",
+        title = if (initial == null) t("加一条正则规则") else t("编辑正则规则"),
         onDismiss = onDismiss,
         content = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                LabeledField("名称", name, { name = it }, "比如：状态栏")
+                LabeledField(t("名称"), name, { name = it }, t("比如：状态栏"))
                 LabeledField(
-                    "查找（正则）", find, { find = it },
-                    "比如：<status>(.*?)</status>",
+                    t("查找（正则）"), find, { find = it },
+                    t("比如：<status>(.*?)</status>"),
                     singleLine = false, minLines = 2,
                 )
                 LabeledField(
-                    "替换为", replace, { replace = it },
+                    t("替换为"), replace, { replace = it },
                     "比如：$1",
                     singleLine = false, minLines = 2,
                 )
                 Text(
-                    "只在小剧场演出时生效。复杂的酒馆规则建议直接导入 JSON，这里适合改小地方。",
+                    t("只在小剧场演出时生效。复杂的酒馆规则建议直接导入 JSON，这里适合改小地方。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
-                SwitchRow("启用这条", "", enabled) { enabled = it }
+                SwitchRow(t("启用这条"), "", enabled) { enabled = it }
             }
         },
         buttons = {
             DialogButtons(
-                confirmLabel = "保存",
+                confirmLabel = t("保存"),
                 onDismiss = onDismiss,
                 onConfirm = { onSave(name.trim(), find.trim(), replace, enabled) },
                 confirmEnabled = find.isNotBlank(),
@@ -296,7 +296,7 @@ fun DiaryScreen(
     suspend fun reload() {
         runCatching { Api.diaries(character.id) }
             .onSuccess { diaries = it }
-            .onFailure { showMessage(friendlyError(it, "日记加载失败。")) }
+            .onFailure { showMessage(friendlyError(it, t("日记加载失败。"))) }
         loading = false
     }
 
@@ -322,12 +322,12 @@ fun DiaryScreen(
                                 if (result.created) {
                                     showMessage("${character.pronoun}写好了今天的日记。")
                                 } else {
-                                    showMessage("今天的日记已经写过了，就在下面。")
+                                    showMessage(t("今天的日记已经写过了，就在下面。"))
                                 }
                                 reload()
                             }
                             .onFailure {
-                                showMessage(friendlyError(it, "日记没写成，再试一次。"))
+                                showMessage(friendlyError(it, t("日记没写成，再试一次。")))
                             }
                         writing = false
                     }
@@ -339,15 +339,15 @@ fun DiaryScreen(
             if (hasToday && !loading) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "今天的日记已经写好了。",
+                    t("今天的日记已经写好了。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
             Spacer(Modifier.height(8.dp))
-            if (loading) LoadingRow("正在翻日记…")
+            if (loading) LoadingRow(t("正在翻日记…"))
             else if (diaries.isEmpty()) {
                 EmptyState(
-                    "还没有日记",
+                    t("还没有日记"),
                     "聊过之后点上面，让${character.pronoun}把今天的心情写下来。写过的日子会一篇篇留在这里。",
                 )
             }

@@ -50,7 +50,7 @@ fun GreetingEditDeleteDialogs(
     val editing = editingIndex
     if (editing != null && editing in openings.indices) {
         OpeningEditorDialog(
-            title = if (editing == 0) "编辑开场白 1（主开场）" else "编辑开场白 ${editing + 1}",
+            title = if (editing == 0) t("编辑开场白 1（主开场）") else "编辑开场白 ${editing + 1}",
             initial = openings[editing],
             saving = saving,
             onDismiss = { if (!saving) onDismissEdit() },
@@ -63,14 +63,14 @@ fun GreetingEditDeleteDialogs(
             title = "删掉开场白 ${deleting + 1}？",
             text = when {
                 deleting == 0 && openings.size > 1 ->
-                    "这是主开场。删掉后下一条开场白会自动顶上成为主开场，" +
-                        "选场景时就没有这一条了，不能恢复。"
+                    t("这是主开场。删掉后下一条开场白会自动顶上成为主开场，") +
+                        t("选场景时就没有这一条了，不能恢复。")
                 openings.size == 1 ->
-                    "这是最后一条开场白。删掉后选场景时不会再出现卡片开场，不能恢复。"
+                    t("这是最后一条开场白。删掉后选场景时不会再出现卡片开场，不能恢复。")
                 else ->
-                    "删掉后选场景时就没有这一条开场白了，不能恢复。"
+                    t("删掉后选场景时就没有这一条开场白了，不能恢复。")
             },
-            confirmLabel = if (saving) "删除中…" else "删除",
+            confirmLabel = if (saving) t("删除中…") else t("删除"),
             danger = true,
             confirmEnabled = !saving,
             onDismiss = { if (!saving) onDismissDelete() },
@@ -119,7 +119,7 @@ fun PluginSceneImage(
         bitmap?.let { bmp ->
             Image(
                 bitmap = bmp.asImageBitmap(),
-                contentDescription = "场景图",
+                contentDescription = t("场景图"),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
@@ -176,7 +176,7 @@ fun TheaterSettlementCard(
         }
         Text(
             if (settlement.failedMessage.isNotBlank()) {
-                "本场景结算没保存上"
+                t("本场景结算没保存上")
             } else if (settlement.chapter > 0) {
                 "第${settlement.chapter}章完成 · ${settlement.title}"
             } else {
@@ -228,14 +228,14 @@ fun TheaterSettlementCard(
                         containerColor = Palette.Accent,
                         contentColor = Color.White,
                     ),
-                ) { Text("进入下一个场景") }
+                ) { Text(t("进入下一个场景")) }
             }
             OutlinedButton(
                 onClick = onRest,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = textColor),
-            ) { Text("先休息") }
+            ) { Text(t("先休息")) }
         }
     }
 }
@@ -250,13 +250,13 @@ fun SerialProgressSection(progress: List<SerialProgress>) {
             .padding(16.dp),
     ) {
         Text(
-            "连载进度",
+            t("连载进度"),
             style = MaterialTheme.typography.titleMedium,
             color = Palette.Ink,
         )
         progress.forEach { group ->
             Text(
-                group.pluginName.ifBlank { "连载" },
+                group.pluginName.ifBlank { t("连载") },
                 color = Palette.Accent,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(top = 10.dp),

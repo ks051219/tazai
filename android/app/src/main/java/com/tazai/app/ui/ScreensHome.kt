@@ -103,15 +103,15 @@ fun CharacterListScreen(
                     Button(
                         onClick = { menuOpen = true },
                         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                    ) { Text("＋ 新角色") }
+                    ) { Text(t("＋ 新角色")) }
                     ThemedMenu(
                         expanded = menuOpen,
                         onDismiss = { menuOpen = false },
                         items = listOf(
-                            ThemedMenuItem("📥", "导入酒馆角色卡") {
+                            ThemedMenuItem("📥", t("导入酒馆角色卡")) {
                                 menuOpen = false; onImport()
                             },
-                            ThemedMenuItem("✏️", "自己捏一个") {
+                            ThemedMenuItem("✏️", t("自己捏一个")) {
                                 menuOpen = false; onCreate()
                             },
                         ),
@@ -126,28 +126,28 @@ fun CharacterListScreen(
             // 加载失败 ≠ 没有角色：明确报错并给重试，绝不装空。
             item {
                 EmptyState(
-                    "角色没能加载出来",
+                    t("角色没能加载出来"),
                     "$loadError\n这不代表角色没了——先点重试；还不行就重启应用，数据都还在手机里。",
                 )
                 Spacer(Modifier.height(14.dp))
                 Button(
                     onClick = onRetry,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text("重试加载") }
+                ) { Text(t("重试加载")) }
             }
         } else if (characters.isEmpty()) {
             item {
                 EmptyState(
-                    "还没有谁住进来",
-                    "导入一张酒馆角色卡，或者自己捏一个角色。之后你们的故事从这里开始。",
+                    t("还没有谁住进来"),
+                    t("导入一张酒馆角色卡，或者自己捏一个角色。之后你们的故事从这里开始。"),
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
                         onClick = onImport,
                         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                    ) { Text("导入角色卡") }
-                    OutlinedButton(onClick = onCreate) { Text("自己捏一个") }
+                    ) { Text(t("导入角色卡")) }
+                    OutlinedButton(onClick = onCreate) { Text(t("自己捏一个")) }
                 }
             }
         } else {
@@ -161,7 +161,7 @@ fun CharacterListScreen(
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        c.name + "的手账",
+                                        c.name + t("的手账"),
                                         style = MaterialTheme.typography.bodyLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -240,11 +240,11 @@ fun CharacterListScreen(
                                 Text(
                                     when {
                                         c.lastMessage.isNotBlank() && c.lastMessageRole == "user" ->
-                                            "我：" + c.lastMessage
+                                            t("我：") + c.lastMessage
                                         c.lastMessage.isNotBlank() -> c.lastMessage
                                         else -> listOfNotNull(
                                             c.routineStatus.takeIf { it.isNotBlank() },
-                                            "还没聊过，点进去说第一句",
+                                            t("还没聊过，点进去说第一句"),
                                         ).joinToString(" · ")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
@@ -356,11 +356,11 @@ fun RelationshipPicker(selected: String, onSelect: (String) -> Unit) {
         mutableStateOf(if (selected !in RELATIONSHIPS) selected else "")
     }
     Column {
-        Text("你们现在是什么关系？", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+        Text(t("你们现在是什么关系？"), style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
         Spacer(Modifier.height(8.dp))
         ChoiceChips(
-            RELATIONSHIPS + "自定义",
-            if (customMode) "自定义" else selected,
+            RELATIONSHIPS + t("自定义"),
+            if (customMode) t("自定义") else selected,
         ) { choice ->
             if (choice == "自定义") {
                 customMode = true
@@ -372,17 +372,17 @@ fun RelationshipPicker(selected: String, onSelect: (String) -> Unit) {
         }
         if (customMode) {
             LabeledField(
-                "自定义关系", customText,
+                t("自定义关系"), customText,
                 { value ->
                     customText = value.take(16)
                     onSelect(customText)
                 },
-                "比如：青梅竹马、师徒、同事",
+                t("比如：青梅竹马、师徒、同事"),
             )
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "关系决定一开始的亲近程度和分寸，之后会随相处慢慢变化。",
+            t("关系决定一开始的亲近程度和分寸，之后会随相处慢慢变化。"),
             style = MaterialTheme.typography.bodySmall,
             color = Palette.Muted,
         )
@@ -401,7 +401,7 @@ fun CreateCharacterScreen(
     var personality by remember { mutableStateOf("") }
     var habits by remember { mutableStateOf("") }
     var background by remember { mutableStateOf("") }
-    var relationship by remember { mutableStateOf("陌生人") }
+    var relationship by remember { mutableStateOf(t("陌生人")) }
     // 0.1.18：性别不默认女，未选提交时弹确认强制选。
     var gender by remember { mutableStateOf("") }
     var confirmGender by remember { mutableStateOf(false) }
@@ -421,7 +421,7 @@ fun CreateCharacterScreen(
         val ageInt = age.toIntOrNull() ?: return
         saving = true
         val description = buildString {
-            if (personality.isNotBlank()) append("性格：").append(personality.trim())
+            if (personality.isNotBlank()) append(t("性格：")).append(personality.trim())
             if (habits.isNotBlank()) append("\n小习惯：").append(habits.trim())
             if (background.isNotBlank()) append("\n背景：").append(background.trim())
         }
@@ -432,7 +432,7 @@ fun CreateCharacterScreen(
                     relationship.trim(), confirmedGender, metDate.trim(), mode, modeSwitches,
                 )
             }.onSuccess { onDone(it) }
-                .onFailure { showMessage(friendlyError(it, "创建失败。")) }
+                .onFailure { showMessage(friendlyError(it, t("创建失败。"))) }
             saving = false
         }
     }
@@ -446,10 +446,10 @@ fun CreateCharacterScreen(
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
-            ScreenHeader("自己捏一个角色", "像聊天一样告诉我这是谁", onBack)
+            ScreenHeader(t("自己捏一个角色"), t("像聊天一样告诉我这是谁"), onBack)
             if (templates.isNotEmpty()) {
                 Text(
-                    "从性格模板开始（可选）",
+                    t("从性格模板开始（可选）"),
                     style = MaterialTheme.typography.labelMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -462,35 +462,35 @@ fun CreateCharacterScreen(
                 }
                 Spacer(Modifier.height(6.dp))
             }
-            LabeledField("叫什么名字？", name, { name = it }, "名字")
+            LabeledField(t("叫什么名字？"), name, { name = it }, t("名字"))
             AgeGenderRow(
-                ageLabel = "多大了？（必填，决定分寸）",
+                ageLabel = t("多大了？（必填，决定分寸）"),
                 age = age,
                 onAgeChange = { age = it },
                 gender = gender,
                 onGenderChange = { gender = it },
             )
-            LabeledField("一句话介绍", summary, { summary = it }, "比如：花店老板，笑起来有酒窝")
+            LabeledField(t("一句话介绍"), summary, { summary = it }, t("比如：花店老板，笑起来有酒窝"))
             LabeledField(
-                "是什么性格？", personality, { personality = it },
-                "比如：清冷、嘴硬心软，熟了之后很粘人",
+                t("是什么性格？"), personality, { personality = it },
+                t("比如：清冷、嘴硬心软，熟了之后很粘人"),
                 singleLine = false, minLines = 2,
             )
             LabeledField(
-                "有什么小习惯？", habits, { habits = it },
-                "比如：紧张时捏衣角，睡前要喝热牛奶",
+                t("有什么小习惯？"), habits, { habits = it },
+                t("比如：紧张时捏衣角，睡前要喝热牛奶"),
                 singleLine = false, minLines = 2,
             )
             LabeledField(
-                "背景故事（可选）", background, { background = it },
-                "写一段话就行，系统会自己拆解使用",
+                t("背景故事（可选）"), background, { background = it },
+                t("写一段话就行，系统会自己拆解使用"),
                 singleLine = false, minLines = 3,
             )
             Spacer(Modifier.height(10.dp))
             RelationshipPicker(relationship) { relationship = it }
             LabeledField(
-                "相识日期（可选）", metDate, { metDate = it },
-                "比如：2025-06-01。恋人等关系可填你们相识那天；不填按今天算",
+                t("相识日期（可选）"), metDate, { metDate = it },
+                t("比如：2025-06-01。恋人等关系可填你们相识那天；不填按今天算"),
             )
             Spacer(Modifier.height(10.dp))
             ModePicker(mode, modeSwitches, { m, sw -> mode = m; modeSwitches = sw })
@@ -498,12 +498,12 @@ fun CreateCharacterScreen(
             Button(
                 onClick = {
                     if (saving) return@Button
-                    if (name.isBlank()) { showMessage("先起个名字。"); return@Button }
+                    if (name.isBlank()) { showMessage(t("先起个名字。")); return@Button }
                     if (age.toIntOrNull() == null) {
-                        showMessage("年龄要填，它决定分寸边界。"); return@Button
+                        showMessage(t("年龄要填，它决定分寸边界。")); return@Button
                     }
                     if (relationship.isBlank()) {
-                        showMessage("选一下你们的关系，或者填一个自定义关系。"); return@Button
+                        showMessage(t("选一下你们的关系，或者填一个自定义关系。")); return@Button
                     }
                     if (gender.isBlank()) { confirmGender = true; return@Button }
                     submitCreate(gender)
@@ -511,7 +511,7 @@ fun CreateCharacterScreen(
                 enabled = !saving,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-            ) { Text(if (saving) "正在住进来…" else "让角色住进来") }
+            ) { Text(if (saving) t("正在住进来…") else t("让角色住进来")) }
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -528,7 +528,7 @@ fun ImportCharacterScreen(
     var card by remember { mutableStateOf<JSONObject?>(null) }
     var fileName by remember { mutableStateOf("") }
     var age by remember { mutableStateOf("") }
-    var relationship by remember { mutableStateOf("陌生人") }
+    var relationship by remember { mutableStateOf(t("陌生人")) }
     // 0.1.18：性别不默认女；卡/预览判出才预填，判不出导入时弹确认。
     var gender by remember { mutableStateOf("") }
     var confirmGender by remember { mutableStateOf(false) }
@@ -550,7 +550,7 @@ fun ImportCharacterScreen(
                 val bytes = readUriBytesBounded(context, uri)
                 // 解析放 IO 线程：大卡/PNG 解码不卡界面、不撑主线程。
                 val parsed = withContext(Dispatchers.IO) { CardFile.parse(bytes) }
-                fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "角色卡"
+                fileName = uri.lastPathSegment?.substringAfterLast('/') ?: t("角色卡")
                 parsed
             }.onSuccess { parsed ->
                 card = parsed
@@ -565,12 +565,12 @@ fun ImportCharacterScreen(
                         if (it.gender.isNotBlank()) gender = it.gender
                     }
                     .onFailure {
-                        showMessage(friendlyError(it, "这张卡预览失败，换一张再试。"))
+                        showMessage(friendlyError(it, t("这张卡预览失败，换一张再试。")))
                     }
             }
                 .onFailure {
                     showMessage(
-                        friendlyError(it, "角色卡解析失败，换一张再试。")
+                        friendlyError(it, t("角色卡解析失败，换一张再试。"))
                     )
                 }
             reading = false
@@ -596,11 +596,11 @@ fun ImportCharacterScreen(
                 val n = detail.importedWorldEntries ?: 0
                 showMessage(
                     if (n > 0) "住进来了，带了 $n 条世界书。开场白在小剧场里。"
-                    else "住进来了。开场白在小剧场里，日常从你第一句开始。"
+                    else t("住进来了。开场白在小剧场里，日常从你第一句开始。")
                 )
                 onDone(detail)
             }.onFailure {
-                showMessage(friendlyError(it, "导入失败。") + "选好的卡还在，可以再试一次。")
+                showMessage(friendlyError(it, t("导入失败。")) + t("选好的卡还在，可以再试一次。"))
             }
             saving = false
         }
@@ -615,13 +615,13 @@ fun ImportCharacterScreen(
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
-            ScreenHeader("导入酒馆角色卡", "JSON 或 PNG 都可以，世界书会一起带进来", onBack)
+            ScreenHeader(t("导入酒馆角色卡"), t("JSON 或 PNG 都可以，世界书会一起带进来"), onBack)
             PaperCard {
                 if (card == null) {
-                    Text("选一张角色卡", style = MaterialTheme.typography.titleMedium)
+                    Text(t("选一张角色卡"), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "人设、示例对话和世界书都会带进来。卡里的开场白不会进日常聊天，会放进小剧场，之后在剧场选场景里就能演。日常聊天从你的第一句话开始。",
+                        t("人设、示例对话和世界书都会带进来。卡里的开场白不会进日常聊天，会放进小剧场，之后在剧场选场景里就能演。日常聊天从你的第一句话开始。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                     Spacer(Modifier.height(14.dp))
@@ -629,7 +629,7 @@ fun ImportCharacterScreen(
                         onClick = { pickCard() },
                         enabled = !reading && !saving,
                         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                    ) { Text(if (reading) "正在读这张卡…" else "选择文件") }
+                    ) { Text(if (reading) t("正在读这张卡…") else t("选择文件")) }
                 } else {
                     val c = card!!
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -650,13 +650,13 @@ fun ImportCharacterScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "开场白会放进小剧场，不会出现在日常聊天里。",
+                        t("开场白会放进小剧场，不会出现在日常聊天里。"),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                     TextButton(
                         onClick = { pickCard() },
                         enabled = !reading && !saving,
-                    ) { Text(if (reading) "正在读…" else "换一张") }
+                    ) { Text(if (reading) t("正在读…") else t("换一张")) }
                 }
             }
             if (card != null) {
@@ -671,7 +671,7 @@ fun ImportCharacterScreen(
             }
             Spacer(Modifier.height(8.dp))
             AgeGenderRow(
-                ageLabel = "年龄（必填，你确认的才算）",
+                ageLabel = t("年龄（必填，你确认的才算）"),
                 age = age,
                 onAgeChange = { age = it },
                 gender = gender,
@@ -679,15 +679,15 @@ fun ImportCharacterScreen(
             )
             if (card != null && preview != null && gender.isBlank()) {
                 Text(
-                    "这张卡没写明性别，点「确认导入」时会请你选，不会默认按「女」。",
+                    t("这张卡没写明性别，点「确认导入」时会请你选，不会默认按「女」。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
                 )
             }
             Spacer(Modifier.height(10.dp))
             RelationshipPicker(relationship) { relationship = it }
             LabeledField(
-                "相识日期（可选）", metDate, { metDate = it },
-                "比如：2025-06-01。恋人等关系可填你们相识那天；不填按今天算",
+                t("相识日期（可选）"), metDate, { metDate = it },
+                t("比如：2025-06-01。恋人等关系可填你们相识那天；不填按今天算"),
             )
             Spacer(Modifier.height(10.dp))
             ModePicker(mode, modeSwitches, { m, sw -> mode = m; modeSwitches = sw })
@@ -695,12 +695,12 @@ fun ImportCharacterScreen(
             Button(
                 onClick = {
                     if (saving || reading) return@Button
-                    if (card == null) { showMessage("先选一张角色卡。"); return@Button }
+                    if (card == null) { showMessage(t("先选一张角色卡。")); return@Button }
                     if (age.toIntOrNull() == null) {
-                        showMessage("年龄要填，它决定分寸边界。"); return@Button
+                        showMessage(t("年龄要填，它决定分寸边界。")); return@Button
                     }
                     if (relationship.isBlank()) {
-                        showMessage("选一下你们的关系，或者填一个自定义关系。"); return@Button
+                        showMessage(t("选一下你们的关系，或者填一个自定义关系。")); return@Button
                     }
                     if (gender.isBlank()) { confirmGender = true; return@Button }
                     submitImport(gender)
@@ -708,7 +708,7 @@ fun ImportCharacterScreen(
                 enabled = !saving,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-            ) { Text(if (saving) "正在导入…" else "确认导入") }
+            ) { Text(if (saving) t("正在导入…") else t("确认导入")) }
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -725,22 +725,22 @@ private fun ImportPreviewCard(
     onPhiPlacement: (String) -> Unit,
 ) {
     PaperCard {
-        Text("导入前确认", style = MaterialTheme.typography.titleMedium)
+        Text(t("导入前确认"), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         if (preview == null) {
-            Text("正在看这张卡里有什么…", color = Palette.Muted,
+            Text(t("正在看这张卡里有什么…"), color = Palette.Muted,
                 style = MaterialTheme.typography.bodyMedium)
             return@PaperCard
         }
         val lines = mutableListOf<String>()
         lines += "设定约 ${preview.descriptionLen} 字"
-        lines += if (preview.hasOpening) "有开场白（进小剧场）" +
+        lines += if (preview.hasOpening) t("有开场白（进小剧场）") +
             if (preview.alternateGreetings > 0) "，另有 ${preview.alternateGreetings} 个备选开场" else ""
-            else "没有开场白"
+            else t("没有开场白")
         lines += if (preview.worldEntries > 0) {
             "世界书 ${preview.worldEntries} 条（日常 ${preview.worldDaily} · 剧场 ${preview.worldTheater}）"
         } else {
-            "这张卡没有世界书"
+            t("这张卡没有世界书")
         }
         lines += "正则 ${preview.regexRules} 条（只在剧场生效）"
         // 状态栏识别结果写全（0.1.1 定版）。
@@ -748,12 +748,12 @@ private fun ImportPreviewCard(
             preview.statusNote.isNotBlank() -> "状态栏：${preview.statusNote}"
             preview.statusFields.isNotEmpty() ->
                 "状态栏：识别到卡自带字段（${preview.statusFields.joinToString("、")}），演出时用卡的"
-            else -> "状态栏：这张卡没有自带状态栏，演出时显示默认状态"
+            else -> t("状态栏：这张卡没有自带状态栏，演出时显示默认状态")
         }
         if (preview.hasTheaterLevelContent) {
             lines += "这张卡含剧场级内容（判定依据 ${preview.theaterLevelEvidence} 处）"
-            lines += "世界书条目已按整卡判定标级：剧场级条目只在剧场注入、日常不注入，导入后可逐条改回"
-            lines += "分级只是标注；你自己导入的卡内容由你负责"
+            lines += t("世界书条目已按整卡判定标级：剧场级条目只在剧场注入、日常不注入，导入后可逐条改回")
+            lines += t("分级只是标注；你自己导入的卡内容由你负责")
         }
         lines.forEach { line ->
             Text("· $line", style = MaterialTheme.typography.bodyMedium)
@@ -766,7 +766,7 @@ private fun ImportPreviewCard(
         if (preview.systemPrompt.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
             SwitchRow(
-                title = "启用卡内系统提示词",
+                title = t("启用卡内系统提示词"),
                 hint = "卡作者写的指令（${preview.systemPrompt.length} 字），勾选后每次对话都会带上。默认不启用。",
                 checked = useSystemPrompt, onChange = onUseSystemPrompt,
             )
@@ -787,11 +787,11 @@ private fun ImportPreviewCard(
             Text(
                 when (phiPlacement) {
                     "card_instruction" ->
-                        "按卡内指令每轮生效：日常聊天和剧场演出都会带上，影响力很强。"
-                    "none" -> "不启用：只存档原文，导入后可在角色资料页再决定。"
+                        t("按卡内指令每轮生效：日常聊天和剧场演出都会带上，影响力很强。")
+                    "none" -> t("不启用：只存档原文，导入后可在角色资料页再决定。")
                     else ->
-                        "卡内历史后指令将填入剧场提示词（只在剧场生效）。" +
-                            "导入后可在角色资料页查看、修改或清空；已有内容时跳过不覆盖。"
+                        t("卡内历史后指令将填入剧场提示词（只在剧场生效）。") +
+                            t("导入后可在角色资料页查看、修改或清空；已有内容时跳过不覆盖。")
                 },
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
@@ -806,9 +806,9 @@ private fun ImportPreviewCard(
             ChoiceChips(
                 listOf("填入剧场提示词", "每轮生效", "不启用"),
                 when (phiPlacement) {
-                    "card_instruction" -> "每轮生效"
-                    "none" -> "不启用"
-                    else -> "填入剧场提示词"
+                    "card_instruction" -> t("每轮生效")
+                    "none" -> t("不启用")
+                    else -> t("填入剧场提示词")
                 },
             ) { label ->
                 onPhiPlacement(
@@ -825,7 +825,7 @@ private fun ImportPreviewCard(
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text("点「确认导入」才会写入；返回或换一张都不会落库。",
+        Text(t("点「确认导入」才会写入；返回或换一张都不会落库。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
     }
 }

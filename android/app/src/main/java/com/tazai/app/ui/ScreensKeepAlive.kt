@@ -44,7 +44,7 @@ fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
     ) { granted ->
         KeepAlive.markNotificationAsked(context)
         if (granted) {
-            showMessage("通知开好了，TA 主动找你时能提醒到你。")
+            showMessage(t("通知开好了，TA 主动找你时能提醒到你。"))
         } else {
             denied = true
         }
@@ -61,23 +61,23 @@ fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
     }
     if (explain) {
         ThemedDialog(
-            title = "让 TA 能提醒到你",
+            title = t("让 TA 能提醒到你"),
             onDismiss = {
                 KeepAlive.markNotificationAsked(context)
                 explain = false
             },
             content = {
                 Text(
-                    "TA 主动联系你、或后台守护需要你点开时，要靠通知提醒。" +
-                        "不开的话，消息只能等你打开应用才看得到。" +
-                        "守护通知不响铃、不震动，也可以在「我」页关掉。",
+                    t("TA 主动联系你、或后台守护需要你点开时，要靠通知提醒。") +
+                        t("不开的话，消息只能等你打开应用才看得到。") +
+                        t("守护通知不响铃、不震动，也可以在「我」页关掉。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
             },
             buttons = {
                 DialogButtons(
-                    confirmLabel = "去开启",
-                    dismissLabel = "以后再说",
+                    confirmLabel = t("去开启"),
+                    dismissLabel = t("以后再说"),
                     onDismiss = {
                         KeepAlive.markNotificationAsked(context)
                         explain = false
@@ -92,20 +92,20 @@ fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
     }
     if (denied) {
         ThemedDialog(
-            title = "通知没开",
+            title = t("通知没开"),
             onDismiss = { denied = false },
             content = {
                 Text(
-                    "刚才没有允许通知：TA 主动找你时不会提醒，" +
-                        "只能打开应用才看得到。想开的话去系统设置里打开，" +
-                        "或者之后在「我」页「安全」里的「后台守护」再开。",
+                    t("刚才没有允许通知：TA 主动找你时不会提醒，") +
+                        t("只能打开应用才看得到。想开的话去系统设置里打开，") +
+                        t("或者之后在「我」页「安全」里的「后台守护」再开。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
             },
             buttons = {
                 DialogButtons(
-                    confirmLabel = "去系统设置",
-                    dismissLabel = "知道了",
+                    confirmLabel = t("去系统设置"),
+                    dismissLabel = t("知道了"),
                     onDismiss = { denied = false },
                     onConfirm = {
                         denied = false
@@ -135,8 +135,8 @@ fun KeepAliveCard(showMessage: (String) -> Unit) {
         KeepAlive.markNotificationAsked(context)
         notifOn = granted
         showMessage(
-            if (granted) "通知开好了，TA 主动找你时能提醒到你。"
-            else "通知没开：TA 主动找你时不会提醒，可点下面去系统设置打开。",
+            if (granted) t("通知开好了，TA 主动找你时能提醒到你。")
+            else t("通知没开：TA 主动找你时不会提醒，可点下面去系统设置打开。"),
         )
     }
     DisposableEffect(context) {
@@ -157,24 +157,24 @@ fun KeepAliveCard(showMessage: (String) -> Unit) {
     }
     Column {
         Text(
-            "让 TA 在后台也能主动联系你。下面几项都开好，后台才不容易被系统清掉。",
+            t("让 TA 在后台也能主动联系你。下面几项都开好，后台才不容易被系统清掉。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
         Spacer(Modifier.height(6.dp))
         SwitchRow(
-            "后台守护服务",
-            "常驻一条不响铃的通知保住进程；关掉后 TA 只能在你打开应用时找你",
+            t("后台守护服务"),
+            t("常驻一条不响铃的通知保住进程；关掉后 TA 只能在你打开应用时找你"),
             keepOn,
         ) { on ->
             keepOn = on
             KeepAlive.setEnabled(context, on)
-            showMessage(if (on) "后台守护开好了。" else "后台守护关了，TA 后台可能联系不上你。")
+            showMessage(if (on) t("后台守护开好了。") else t("后台守护关了，TA 后台可能联系不上你。"))
         }
         KeepAliveRow(
-            title = "通知权限",
-            hint = if (notifOn) "已开启，TA 主动找你时会提醒"
-            else "未开启：TA 主动找你时不会提醒，只能打开应用才看得到",
-            action = if (notifOn) "去系统设置" else "去开启",
+            title = t("通知权限"),
+            hint = if (notifOn) t("已开启，TA 主动找你时会提醒")
+            else t("未开启：TA 主动找你时不会提醒，只能打开应用才看得到"),
+            action = if (notifOn) t("去系统设置") else t("去开启"),
         ) {
             val activity = context as? Activity
             val canAskAgain = !KeepAlive.notificationAsked(context) ||
@@ -189,17 +189,17 @@ fun KeepAliveCard(showMessage: (String) -> Unit) {
             }
         }
         KeepAliveRow(
-            title = "电池白名单",
-            hint = if (batteryOn) "已加入，省电策略不会清掉后台守护"
-            else "未加入：系统省电时可能清掉后台，TA 就联系不上你",
-            action = if (batteryOn) "已加入" else "去设置",
+            title = t("电池白名单"),
+            hint = if (batteryOn) t("已加入，省电策略不会清掉后台守护")
+            else t("未加入：系统省电时可能清掉后台，TA 就联系不上你"),
+            action = if (batteryOn) t("已加入") else t("去设置"),
         ) {
             if (!batteryOn) KeepAlive.requestBatteryWhitelist(context)
         }
         KeepAliveRow(
-            title = "自启动与后台活动",
+            title = t("自启动与后台活动"),
             hint = brandGuide(Build.MANUFACTURER.orEmpty()),
-            action = "打开设置",
+            action = t("打开设置"),
         ) {
             KeepAlive.openBrandBackgroundSettings(context)
         }

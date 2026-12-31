@@ -60,7 +60,7 @@ fun InitialMemoriesSection(memories: List<InitialMemory>) {
     Spacer(Modifier.height(12.dp))
     Text("初始记忆 ${memories.size} 条", style = MaterialTheme.typography.titleSmall)
     Text(
-        "装好后这些会成为 TA 记得的事，先看清再确认：",
+        t("装好后这些会成为 TA 记得的事，先看清再确认："),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
     memories.forEach { memory ->
@@ -87,7 +87,7 @@ fun PluginScopePicker(
         preview.appliesTo, preview.preselectedCharacterIds, characters,
     )
     Spacer(Modifier.height(14.dp))
-    Text("给谁用", style = MaterialTheme.typography.titleSmall)
+    Text(t("给谁用"), style = MaterialTheme.typography.titleSmall)
     Text(
         appliesToHintText(preview.appliesTo),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
@@ -95,7 +95,7 @@ fun PluginScopePicker(
     if (characters.isEmpty()) {
         Spacer(Modifier.height(6.dp))
         Text(
-            "现在还没有 TA。包可以先装好，等有 TA 了再到扩展包管理里打开。",
+            t("现在还没有 TA。包可以先装好，等有 TA 了再到扩展包管理里打开。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
         return
@@ -103,8 +103,8 @@ fun PluginScopePicker(
     if (visible.isEmpty()) {
         Spacer(Modifier.height(6.dp))
         Text(
-            "没找到符合这个包范围的 TA。装好后对谁都不生效，" +
-                "等指定角色包的 TA 入住后，再到扩展包管理里打开。",
+            t("没找到符合这个包范围的 TA。装好后对谁都不生效，") +
+                t("等指定角色包的 TA 入住后，再到扩展包管理里打开。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
         return
@@ -124,7 +124,7 @@ fun PluginScopePicker(
     }
     if (selected.isEmpty()) {
         Text(
-            "现在一个都没选：装好后对谁都不生效，之后可在扩展包管理里再开。",
+            t("现在一个都没选：装好后对谁都不生效，之后可在扩展包管理里再开。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
         )
     }
@@ -159,10 +159,10 @@ fun SignatureMismatchDialog(
     onCancel: () -> Unit,
 ) {
     ConfirmDialog(
-        title = "这个包的签名对不上",
+        title = t("这个包的签名对不上"),
         text = "「$packageName」的签名和包内容对不上，可能被改过。" +
-            "来源可信再继续；不放心就取消，不会改动现有数据。",
-        confirmLabel = "继续导入",
+            t("来源可信再继续；不放心就取消，不会改动现有数据。"),
+        confirmLabel = t("继续导入"),
         danger = true,
         onDismiss = onCancel,
         onConfirm = onContinue,
@@ -174,8 +174,8 @@ fun SignatureMismatchDialog(
 fun ThemeBindingHint() {
     Spacer(Modifier.height(6.dp))
     Text(
-        "主题不在这里按角色开关。去「我」页的外观里，给哪位 TA 绑哪套主题，" +
-            "以那里为准。",
+        t("主题不在这里按角色开关。去「我」页的外观里，给哪位 TA 绑哪套主题，") +
+            t("以那里为准。"),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
 }

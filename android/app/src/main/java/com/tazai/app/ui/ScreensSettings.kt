@@ -87,8 +87,8 @@ private fun QuietHoursSection(
     var pickingStart by remember { mutableStateOf(false) }
     var pickingEnd by remember { mutableStateOf(false) }
     SwitchRow(
-        "安静时段",
-        "这段时间 TA 不主动发消息，你手动让 TA 找你不受限",
+        t("安静时段"),
+        t("这段时间 TA 不主动发消息，你手动让 TA 找你不受限"),
         quietOn,
     ) { on -> onToggle(on) }
     if (quietOn) {
@@ -99,13 +99,13 @@ private fun QuietHoursSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             QuietTimeButton(
-                label = "开始",
+                label = t("开始"),
                 hour = startHour, minute = startMinute,
                 modifier = Modifier.weight(1f),
             ) { pickingStart = true }
-            Text("到", color = Palette.Muted)
+            Text(t("到"), color = Palette.Muted)
             QuietTimeButton(
-                label = "结束",
+                label = t("结束"),
                 hour = endHour, minute = endMinute,
                 modifier = Modifier.weight(1f),
             ) { pickingEnd = true }
@@ -113,7 +113,7 @@ private fun QuietHoursSection(
         Spacer(Modifier.height(6.dp))
         Text(
             if (startHour == endHour && startMinute == endMinute) {
-                "开始和结束是同一时间，等于没有安静时段，换个时间吧。"
+                t("开始和结束是同一时间，等于没有安静时段，换个时间吧。")
             } else {
                 "每天 ${quietTimeLabel(startHour, startMinute)} 到 " +
                     "${quietTimeLabel(endHour, endMinute)}，TA 安安静静不主动找你。"
@@ -123,7 +123,7 @@ private fun QuietHoursSection(
     }
     if (pickingStart) {
         QuietTimePickerDialog(
-            title = "安静时段从几点开始",
+            title = t("安静时段从几点开始"),
             hour = startHour, minute = startMinute,
             onDismiss = { pickingStart = false },
             onConfirm = { h, m -> pickingStart = false; onStartChange(h, m) },
@@ -131,7 +131,7 @@ private fun QuietHoursSection(
     }
     if (pickingEnd) {
         QuietTimePickerDialog(
-            title = "安静时段到几点结束",
+            title = t("安静时段到几点结束"),
             hour = endHour, minute = endMinute,
             onDismiss = { pickingEnd = false },
             onConfirm = { h, m -> pickingEnd = false; onEndChange(h, m) },
@@ -195,7 +195,7 @@ private fun QuietTimePickerDialog(
         },
         buttons = {
             DialogButtons(
-                confirmLabel = "就这个时间",
+                confirmLabel = t("就这个时间"),
                 onDismiss = onDismiss,
                 onConfirm = { onConfirm(state.hour, state.minute) },
             )
@@ -299,7 +299,7 @@ fun ChatPrefsScreen(
                 quietStart = it.quietHoursStart; quietEnd = it.quietHoursEnd
                 it.quietHoursStartMinute?.let { m -> quietStartMinute = m }
                 it.quietHoursEndMinute?.let { m -> quietEndMinute = m }
-            }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+            }.onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
         }
     }
 
@@ -309,16 +309,16 @@ fun ChatPrefsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("聊天偏好", "小剧场、回复方式、主动联系与天气", onBack)
+            ScreenHeader(t("聊天偏好"), t("小剧场、回复方式、主动联系与天气"), onBack)
         }
         item {
             SettingsSectionCard(
-                "小剧场选项", "显示选项：每轮正文下方给出可点的说法和做法",
+                t("小剧场选项"), t("显示选项：每轮正文下方给出可点的说法和做法"),
                 highlighted = section == "theater",
             ) {
                 SwitchRow(
-                    "显示选项",
-                    "开着时每轮演出下方给三个短选项；关掉只留输入框，自己写台词或动作",
+                    t("显示选项"),
+                    t("开着时每轮演出下方给三个短选项；关掉只留输入框，自己写台词或动作"),
                     theaterChoices,
                 ) { on ->
                     theaterChoices = on
@@ -328,7 +328,7 @@ fun ChatPrefsScreen(
                         }.onSuccess { theaterChoices = it.theaterChoicesEnabled }
                             .onFailure {
                                 theaterChoices = !on
-                                showMessage(friendlyError(it, "保存失败。"))
+                                showMessage(friendlyError(it, t("保存失败。")))
                             }
                     }
                 }
@@ -336,12 +336,12 @@ fun ChatPrefsScreen(
         }
         item {
             SettingsSectionCard(
-                "流式输出", "逐字显示回复；关掉后等整段生成完再一次出现",
+                t("流式输出"), t("逐字显示回复；关掉后等整段生成完再一次出现"),
                 highlighted = section == "streaming",
             ) {
                 SwitchRow(
-                    "逐字显示回复",
-                    "开着时回复逐字出现，不用等整段；小剧场选项随正文一起出",
+                    t("逐字显示回复"),
+                    t("开着时回复逐字出现，不用等整段；小剧场选项随正文一起出"),
                     streaming,
                 ) { on ->
                     streaming = on
@@ -351,7 +351,7 @@ fun ChatPrefsScreen(
                         }.onSuccess { streaming = it.streamingEnabled }
                             .onFailure {
                                 streaming = !on
-                                showMessage(friendlyError(it, "保存失败。"))
+                                showMessage(friendlyError(it, t("保存失败。")))
                             }
                     }
                 }
@@ -359,7 +359,7 @@ fun ChatPrefsScreen(
         }
         item {
             SettingsSectionCard(
-                "TA 主动联系", "全局安静时段在这里；每个 TA 的主动频率在下方单独调",
+                t("TA 主动联系"), t("全局安静时段在这里；每个 TA 的主动频率在下方单独调"),
                 highlighted = section == "proactive",
             ) {
                 QuietHoursSection(
@@ -381,7 +381,7 @@ fun ChatPrefsScreen(
             }
         }
         if (characters.isEmpty()) {
-            item { EmptyState("还没有角色", "先让一位角色住进来，再回来定频率。") }
+            item { EmptyState(t("还没有角色"), t("先让一位角色住进来，再回来定频率。")) }
         }
         items(characters, key = { it.id }) { c ->
             PaperCard {
@@ -406,19 +406,19 @@ fun ChatPrefsScreen(
                         runCatching {
                             Api.putPrefs(c.id, JSONObject().put("proactive_freq", value))
                         }.onSuccess { prefsMap[c.id] = it }
-                            .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                            .onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                     }
                 }
             }
         }
         item {
             SettingsSectionCard(
-                "天气感知", "让 TA 知道天气，自然带进聊天，不会播报天气",
+                t("天气感知"), t("让 TA 知道天气，自然带进聊天，不会播报天气"),
                 highlighted = section == "weather" || section == "identity",
             ) {
                 SwitchRow(
-                    "让 TA 知道天气",
-                    "关掉后 TA 不再感知天气，也不会查天气",
+                    t("让 TA 知道天气"),
+                    t("关掉后 TA 不再感知天气，也不会查天气"),
                     weatherOn,
                 ) { on ->
                     weatherOn = on
@@ -428,21 +428,21 @@ fun ChatPrefsScreen(
                         }.onSuccess { weatherOn = it.weatherEnabled }
                             .onFailure {
                                 weatherOn = !on
-                                showMessage(friendlyError(it, "保存失败。"))
+                                showMessage(friendlyError(it, t("保存失败。")))
                             }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("你的名字", style = MaterialTheme.typography.titleSmall)
+                Text(t("你的名字"), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "酒馆卡里的 {{user}} 会换成这个名字，TA 也会这样称呼你。不填的话就用「你」。",
+                    t("酒馆卡里的 {{user}} 会换成这个名字，TA 也会这样称呼你。不填的话就用「你」。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
-                LabeledField("名字", userName, { userName = it }, "比如：阿哲")
-                LabeledField("你所在的城市（可选）", userCity, { userCity = it },
-                    "比如：泉州。填了 TA 会知道你那边的天气")
+                LabeledField(t("名字"), userName, { userName = it }, t("比如：阿哲"))
+                LabeledField(t("你所在的城市（可选）"), userCity, { userCity = it },
+                    t("比如：泉州。填了 TA 会知道你那边的天气"))
                 Text(
-                    "你的性别、代词和一句话设定，TA 会照这个认识你；都可以不填。",
+                    t("你的性别、代词和一句话设定，TA 会照这个认识你；都可以不填。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 IdentityFields(
@@ -469,20 +469,20 @@ fun ChatPrefsScreen(
                                 userGender = it.userGender
                                 userPronoun = it.userPronoun
                                 userIntro = it.userIntro
-                                showMessage("记住了，TA会叫你「${it.userName.ifBlank { "你" }}」。")
-                            }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                                showMessage("记住了，TA会叫你「${it.userName.ifBlank { t("你") }}」。")
+                            }.onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                             savingName = false
                         }
                     },
                     enabled = !savingName,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text("保存") }
+                ) { Text(t("保存")) }
                 Spacer(Modifier.height(14.dp))
-                Text("天气查询", style = MaterialTheme.typography.titleSmall)
+                Text(t("天气查询"), style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(6.dp))
                 if (weatherStatus.isEmpty()) {
                     Text(
-                        "还没查过天气。填好你和 TA 的城市，点下面查一下，查到什么这里会显示。",
+                        t("还没查过天气。填好你和 TA 的城市，点下面查一下，查到什么这里会显示。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                 } else {
@@ -510,12 +510,12 @@ fun ChatPrefsScreen(
                                 )
                                 Api.weatherRefresh()
                             }.onSuccess { weatherStatus = it }
-                                .onFailure { showMessage(friendlyError(it, "查天气失败。")) }
+                                .onFailure { showMessage(friendlyError(it, t("查天气失败。"))) }
                             checkingWeather = false
                         }
                     },
                     enabled = !checkingWeather && weatherOn,
-                ) { Text(if (checkingWeather) "正在查…" else "查一下天气") }
+                ) { Text(if (checkingWeather) t("正在查…") else t("查一下天气")) }
             }
             Spacer(Modifier.height(32.dp))
         }
@@ -573,7 +573,7 @@ fun ModelSettingsScreen(
         runCatching { Api.modelProfiles() }
             .onSuccess { profiles = it; loadError = null }
             .onFailure {
-                loadError = modelChineseError(it, "模型配置加载失败，再试一次。")
+                loadError = modelChineseError(it, t("模型配置加载失败，再试一次。"))
             }
             .isSuccess
 
@@ -597,9 +597,9 @@ fun ModelSettingsScreen(
                 editing = null
                 scope.launch {
                     if (refreshProfiles()) {
-                        showMessage(if (wasNew) "新增好了。" else "保存好了。")
+                        showMessage(if (wasNew) t("新增好了。") else t("保存好了。"))
                     } else {
-                        showMessage("已经保存，但列表没刷新出来，点重试看看。")
+                        showMessage(t("已经保存，但列表没刷新出来，点重试看看。"))
                     }
                 }
             },
@@ -628,17 +628,17 @@ fun ModelSettingsScreen(
             if (result.isSuccess) {
                 if (refreshProfiles()) {
                     showMessage(
-                        "已把「${profile.name.ifBlank { "未命名配置" }}」设为" +
-                            if (primary) "主用。" else "备用，主用连不上时会自动切过来。"
+                        "已把「${profile.name.ifBlank { t("未命名配置") }}」设为" +
+                            if (primary) t("主用。") else t("备用，主用连不上时会自动切过来。")
                     )
                 } else {
-                    showMessage("已经设好了，但列表没刷新出来，点重试看看。")
+                    showMessage(t("已经设好了，但列表没刷新出来，点重试看看。"))
                 }
             } else {
                 showMessage(
                     modelChineseError(
                         result.exceptionOrNull() ?: Exception(),
-                        "设置失败，再试一次。",
+                        t("设置失败，再试一次。"),
                     )
                 )
             }
@@ -666,18 +666,18 @@ fun ModelSettingsScreen(
                 if (refreshProfiles()) {
                     showMessage(
                         if (profile.isBackground) {
-                            "已取消后台模型，后台活改用聊天模型。"
+                            t("已取消后台模型，后台活改用聊天模型。")
                         } else {
-                            "已把「${profile.name.ifBlank { "未命名配置" }}」设为后台模型，" +
-                                "记忆、日记和摘要这些活会用它，失败自动回退聊天模型。"
+                            "已把「${profile.name.ifBlank { t("未命名配置") }}」设为后台模型，" +
+                                t("记忆、日记和摘要这些活会用它，失败自动回退聊天模型。")
                         }
                     )
                 } else {
-                    showMessage("已经设好了，但列表没刷新出来，点重试看看。")
+                    showMessage(t("已经设好了，但列表没刷新出来，点重试看看。"))
                 }
             } else {
                 showMessage(modelChineseError(
-                    result.exceptionOrNull() ?: Exception(), "设置失败，再试一次。",
+                    result.exceptionOrNull() ?: Exception(), t("设置失败，再试一次。"),
                 ))
             }
             busyAction = null
@@ -696,7 +696,7 @@ fun ModelSettingsScreen(
                     testOk[profile.id] = it.ok
                 }
                 .onFailure {
-                    val reason = modelChineseError(it, "再试一次。")
+                    val reason = modelChineseError(it, t("再试一次。"))
                     testResults[profile.id] =
                         if (reason.startsWith("连接失败")) reason else "连接失败：$reason"
                     testOk[profile.id] = false
@@ -714,15 +714,15 @@ fun ModelSettingsScreen(
                 testResults.remove(profile.id)
                 testOk.remove(profile.id)
                 if (refreshProfiles()) {
-                    showMessage("已删除「${profile.name.ifBlank { "未命名配置" }}」。")
+                    showMessage("已删除「${profile.name.ifBlank { t("未命名配置") }}」。")
                 } else {
-                    showMessage("已经删除，但列表没刷新出来，点重试看看。")
+                    showMessage(t("已经删除，但列表没刷新出来，点重试看看。"))
                 }
             } else {
                 showMessage(
                     modelChineseError(
                         result.exceptionOrNull() ?: Exception(),
-                        "删除失败，再试一次。",
+                        t("删除失败，再试一次。"),
                     )
                 )
             }
@@ -748,14 +748,14 @@ fun ModelSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("模型", "聊天、后台与深度思考，密钥在各套配置里填", onBack)
+            ScreenHeader(t("模型"), t("聊天、后台与深度思考，密钥在各套配置里填"), onBack)
             Text(
-                "日常聊天先用主用那套，连不上会自动切到备用。" +
-                    "记忆、日记、三维变化、长篇摘要和主动消息素材这些后台活，" +
-                    "可以另设一套便宜快的后台模型；不设就用聊天模型，设了但失败也会自动回退。" +
+                t("日常聊天先用主用那套，连不上会自动切到备用。") +
+                    t("记忆、日记、三维变化、长篇摘要和主动消息素材这些后台活，") +
+                    t("可以另设一套便宜快的后台模型；不设就用聊天模型，设了但失败也会自动回退。") +
                     "以前填的已停用模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。" +
-                    "密钥在每套配置的「编辑」里填，只保存在这台手机上、不随备份导出；" +
-                    "下方每套都标着密钥已填（掩码）还是还没填。",
+                    t("密钥在每套配置的「编辑」里填，只保存在这台手机上、不随备份导出；") +
+                    t("下方每套都标着密钥已填（掩码）还是还没填。"),
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(14.dp))
@@ -768,14 +768,14 @@ fun ModelSettingsScreen(
                 profiles?.none { (it.isPrimary || it.isFallback) && it.apiKeySet } == true
             ) {
                 PaperCard {
-                    Text("还差一把密钥就能聊天",
+                    Text(t("还差一把密钥就能聊天"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "先逛逛、导入角色、看手账都没问题，数据都留着。" +
-                            "回来把密钥粘贴进下方配置（或新增一套推荐路线），" +
-                            "点测试连接就能聊，不用重来。",
+                        t("先逛逛、导入角色、看手账都没问题，数据都留着。") +
+                            t("回来把密钥粘贴进下方配置（或新增一套推荐路线），") +
+                            t("点测试连接就能聊，不用重来。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                 }
@@ -784,27 +784,27 @@ fun ModelSettingsScreen(
             OutlinedButton(
                 onClick = { showKeyGuide = true },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) { Text("没有密钥？看申请教程（DeepSeek 为例）") }
+            ) { Text(t("没有密钥？看申请教程（DeepSeek 为例）")) }
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = { creating = true },
                 enabled = busyAction == null,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-            ) { Text("＋ 新增配置") }
+            ) { Text(t("＋ 新增配置")) }
         }
 
         item {
             SettingsSectionCard(
-                "聊天模型", "日常聊天和小剧场正文用这个模型回复",
+                t("聊天模型"), t("日常聊天和小剧场正文用这个模型回复"),
                 highlighted = section == "chat",
             ) {
                 if (primaryProfile == null) {
-                    Text("还没设置聊天模型，点下方「新增配置」填一套。",
+                    Text(t("还没设置聊天模型，点下方「新增配置」填一套。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
                 } else {
                     Text(
-                        "${primaryProfile.name.ifBlank { "未命名配置" }} · ${primaryProfile.model}",
+                        "${primaryProfile.name.ifBlank { t("未命名配置") }} · ${primaryProfile.model}",
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -815,9 +815,9 @@ fun ModelSettingsScreen(
                         mutableStateOf((primaryProfile.temperature ?: 0.8).toFloat())
                     }
                     SwitchRow(
-                        "回复温度",
+                        t("回复温度"),
                         if (tempOn) "越高越发散，越低越稳：${"%.1f".format(temp)}"
-                        else "用服务商默认；打开可自己调，越高越发散、越低越稳",
+                        else t("用服务商默认；打开可自己调，越高越发散、越低越稳"),
                         tempOn,
                     ) { on ->
                         tempOn = on
@@ -832,7 +832,7 @@ fun ModelSettingsScreen(
                                 )
                             }.onSuccess { refreshProfiles() }
                                 .onFailure {
-                                    showMessage(modelChineseError(it, "温度没保存上。"))
+                                    showMessage(modelChineseError(it, t("温度没保存上。")))
                                 }
                         }
                     }
@@ -849,7 +849,7 @@ fun ModelSettingsScreen(
                                         )
                                     }.onSuccess { refreshProfiles() }
                                         .onFailure {
-                                            showMessage(modelChineseError(it, "温度没保存上。"))
+                                            showMessage(modelChineseError(it, t("温度没保存上。")))
                                         }
                                 }
                             },
@@ -857,9 +857,9 @@ fun ModelSettingsScreen(
                             steps = 19,
                         )
                         Row(Modifier.fillMaxWidth()) {
-                            Text("稳 0.0", style = MaterialTheme.typography.bodySmall,
+                            Text(t("稳 0.0"), style = MaterialTheme.typography.bodySmall,
                                 color = Palette.Muted, modifier = Modifier.weight(1f))
-                            Text("发散 2.0", style = MaterialTheme.typography.bodySmall,
+                            Text(t("发散 2.0"), style = MaterialTheme.typography.bodySmall,
                                 color = Palette.Muted)
                         }
                     }
@@ -867,30 +867,30 @@ fun ModelSettingsScreen(
                     OutlinedButton(
                         onClick = { editing = primaryProfile },
                         enabled = busyAction == null,
-                    ) { Text("编辑聊天模型") }
+                    ) { Text(t("编辑聊天模型")) }
                 }
             }
         }
         item {
             SettingsSectionCard(
-                "后台模型", "记忆整理、选项生成、摘要等后台任务用它，可以比聊天模型便宜",
+                t("后台模型"), t("记忆整理、选项生成、摘要等后台任务用它，可以比聊天模型便宜"),
                 highlighted = section == "background",
             ) {
                 SwitchRow(
-                    "跟随聊天模型",
-                    if (backgroundProfile == null) "打开中：后台任务也用聊天模型"
-                    else "关掉后在下方配置里选一套设为后台模型",
+                    t("跟随聊天模型"),
+                    if (backgroundProfile == null) t("打开中：后台任务也用聊天模型")
+                    else t("关掉后在下方配置里选一套设为后台模型"),
                     backgroundProfile == null,
                 ) { follow ->
                     if (follow && backgroundProfile != null) {
                         setBackground(backgroundProfile)
                     } else if (!follow) {
-                        showMessage("在下方配置列表里，点一套的「设为后台模型」。")
+                        showMessage(t("在下方配置列表里，点一套的「设为后台模型」。"))
                     }
                 }
                 if (backgroundProfile != null) {
                     Text(
-                        "当前后台：${backgroundProfile.name.ifBlank { "未命名配置" }} · ${backgroundProfile.model}",
+                        "当前后台：${backgroundProfile.name.ifBlank { t("未命名配置") }} · ${backgroundProfile.model}",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -898,16 +898,16 @@ fun ModelSettingsScreen(
         }
         item {
             SettingsSectionCard(
-                "深度思考", "仅对支持思考的模型生效；打开后回复会慢一些",
+                t("深度思考"), t("仅对支持思考的模型生效；打开后回复会慢一些"),
                 highlighted = section == "thinking",
             ) {
                 if (primaryProfile == null) {
-                    Text("先设置聊天模型，再调深度思考。",
+                    Text(t("先设置聊天模型，再调深度思考。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
                 } else {
                     Text(
                         "当前：${when (primaryProfile.thinkingMode) {
-                            "low" -> "低"; "high" -> "高"; else -> "关"
+                            "low" -> t("低"); "high" -> t("高"); else -> t("关")
                         }}（默认关，入戏更快；仅 DeepSeek 接口生效）",
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
@@ -920,7 +920,7 @@ fun ModelSettingsScreen(
                                         onClick = {},
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Palette.Accent),
-                                    ) { Text(label) }
+                                    ) { Text(t(label)) }
                                 } else {
                                     OutlinedButton(onClick = {
                                         scope.launch {
@@ -932,10 +932,10 @@ fun ModelSettingsScreen(
                                             }.onSuccess { refreshProfiles() }
                                                 .onFailure {
                                                     showMessage(
-                                                        modelChineseError(it, "没保存上。"))
+                                                        modelChineseError(it, t("没保存上。")))
                                                 }
                                         }
-                                    }) { Text(label) }
+                                    }) { Text(t(label)) }
                                 }
                             }
                     }
@@ -954,18 +954,18 @@ fun ModelSettingsScreen(
                     OutlinedButton(
                         onClick = { scope.launch { refreshProfiles() } },
                         enabled = busyAction == null,
-                    ) { Text("重试") }
+                    ) { Text(t("重试")) }
                 }
             }
         }
         if (profiles == null && loadError == null) {
-            item { LoadingRow("正在打开模型配置…") }
+            item { LoadingRow(t("正在打开模型配置…")) }
         }
         if (profiles?.isEmpty() == true) {
             item {
                 EmptyState(
-                    "还没有模型配置",
-                    "点上面的「新增配置」，填接口地址、模型名和密钥就能开始聊。" +
+                    t("还没有模型配置"),
+                    t("点上面的「新增配置」，填接口地址、模型名和密钥就能开始聊。") +
                         "默认模型是 $DEFAULT_MODEL_NAME。",
                 )
             }
@@ -974,25 +974,25 @@ fun ModelSettingsScreen(
             PaperCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        profile.name.ifBlank { "未命名配置" },
+                        profile.name.ifBlank { t("未命名配置") },
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                     )
                     if (profile.isPrimary) {
-                        ModelRolePill("主用", primary = true)
+                        ModelRolePill(t("主用"), primary = true)
                         Spacer(Modifier.width(6.dp))
                     }
                     if (profile.isFallback) {
-                        ModelRolePill("备用", primary = false)
+                        ModelRolePill(t("备用"), primary = false)
                         Spacer(Modifier.width(6.dp))
                     }
                     if (profile.isBackground) {
-                        ModelRolePill("后台", primary = false)
+                        ModelRolePill(t("后台"), primary = false)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "模型：${profile.model.ifBlank { "还没填模型名" }}",
+                    "模型：${profile.model.ifBlank { t("还没填模型名") }}",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (profile.baseUrl.isNotBlank()) {
@@ -1003,11 +1003,11 @@ fun ModelSettingsScreen(
                 }
                 Text(
                     if (profile.apiKeySet) {
-                        "密钥：已填" +
+                        t("密钥：已填") +
                             if (profile.apiKeyMasked.isNotBlank()) {
                                 " ${profile.apiKeyMasked}"
                             } else ""
-                    } else "密钥：还没填",
+                    } else t("密钥：还没填"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 testResults[profile.id]?.let { result ->
@@ -1036,13 +1036,13 @@ fun ModelSettingsScreen(
                         onClick = { editing = profile },
                         enabled = busyAction == null,
                         modifier = Modifier.weight(1f),
-                    ) { Text("编辑") }
+                    ) { Text(t("编辑")) }
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = { confirmDelete = profile },
                         enabled = busyAction == null,
                         modifier = Modifier.weight(1f),
-                    ) { Text("删除", color = Palette.Danger) }
+                    ) { Text(t("删除"), color = Palette.Danger) }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row {
@@ -1050,13 +1050,13 @@ fun ModelSettingsScreen(
                         onClick = { setRole(profile, primary = true) },
                         enabled = busyAction == null && !profile.isPrimary,
                         modifier = Modifier.weight(1f),
-                    ) { Text(if (profile.isPrimary) "已是主用" else "设为主用") }
+                    ) { Text(if (profile.isPrimary) t("已是主用") else t("设为主用")) }
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = { setRole(profile, primary = false) },
                         enabled = busyAction == null && !profile.isFallback,
                         modifier = Modifier.weight(1f),
-                    ) { Text(if (profile.isFallback) "已是备用" else "设为备用") }
+                    ) { Text(if (profile.isFallback) t("已是备用") else t("设为备用")) }
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
@@ -1065,8 +1065,8 @@ fun ModelSettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (profile.isBackground) "已是后台模型（点此取消，改用聊天模型）"
-                        else "设为后台模型（记忆/日记/摘要用）"
+                        if (profile.isBackground) t("已是后台模型（点此取消，改用聊天模型）")
+                        else t("设为后台模型（记忆/日记/摘要用）")
                     )
                 }
             }
@@ -1076,19 +1076,19 @@ fun ModelSettingsScreen(
 
     confirmDelete?.let { profile ->
         ConfirmDialog(
-            title = "删除这套配置？",
+            title = t("删除这套配置？"),
             text = buildString {
-                append("「${profile.name.ifBlank { "未命名配置" }}」会被删掉，保存的密钥也一起删。")
+                append("「${profile.name.ifBlank { t("未命名配置") }}」会被删掉，保存的密钥也一起删。")
                 if (profile.isPrimary) {
-                    append("它现在是主用，删掉后如果没有主用了，记得把另一套设为主用。")
+                    append(t("它现在是主用，删掉后如果没有主用了，记得把另一套设为主用。"))
                 } else if (profile.isFallback) {
-                    append("它现在是备用，删掉后主用连不上时就没有自动切换了。")
+                    append(t("它现在是备用，删掉后主用连不上时就没有自动切换了。"))
                 }
                 if (profile.isBackground) {
-                    append("它还是后台模型，删掉后后台活改用聊天模型。")
+                    append(t("它还是后台模型，删掉后后台活改用聊天模型。"))
                 }
             },
-            confirmLabel = "删除",
+            confirmLabel = t("删除"),
             danger = true,
             onDismiss = { confirmDelete = null },
             onConfirm = {
@@ -1140,11 +1140,11 @@ private fun ModelProfileForm(
     fun save() {
         if (saving) return
         formError = when {
-            name.isBlank() -> "给这套配置起个名字吧，比如 DeepSeek。"
-            baseUrl.isBlank() -> "接口地址还没填。"
+            name.isBlank() -> t("给这套配置起个名字吧，比如 DeepSeek。")
+            baseUrl.isBlank() -> t("接口地址还没填。")
             !baseUrl.trim().startsWith("http://") &&
                 !baseUrl.trim().startsWith("https://") ->
-                "接口地址要以 http:// 或 https:// 开头。"
+                t("接口地址要以 http:// 或 https:// 开头。")
             model.isBlank() -> "模型名还没填，比如 $DEFAULT_MODEL_NAME。"
             else -> null
         }
@@ -1177,8 +1177,8 @@ private fun ModelProfileForm(
                 onSaved(initial == null)
             }.onFailure {
                 // 失败保留表单：已填内容（含刚输入的密钥）都不动，改好再保存。
-                formError = "保存失败：" + modelChineseError(it, "再试一次。") +
-                    " 你填的内容都还在，改好再保存。"
+                formError = t("保存失败：") + modelChineseError(it, t("再试一次。")) +
+                    t(" 你填的内容都还在，改好再保存。")
             }
             saving = false
         }
@@ -1195,12 +1195,12 @@ private fun ModelProfileForm(
                     fetchedModels = it
                     fetchedOnce = true
                     if (it.isEmpty()) {
-                        fetchError = "这个接口没返回可用模型，可以手动填模型名。"
+                        fetchError = t("这个接口没返回可用模型，可以手动填模型名。")
                     }
                 }
                 .onFailure {
-                    fetchError = "拉取失败：" + modelChineseError(it, "再试一次。") +
-                        " 表单内容都还在，也可以手动填模型名。"
+                    fetchError = t("拉取失败：") + modelChineseError(it, t("再试一次。")) +
+                        t(" 表单内容都还在，也可以手动填模型名。")
                 }
             fetching = false
         }
@@ -1212,40 +1212,40 @@ private fun ModelProfileForm(
     ) {
         item {
             ScreenHeader(
-                if (initial == null) "新增模型配置" else "编辑模型配置",
-                if (initial == null) "填好就能聊，之后随时能改" else "密钥留空就不改已保存的",
+                if (initial == null) t("新增模型配置") else t("编辑模型配置"),
+                if (initial == null) t("填好就能聊，之后随时能改") else t("密钥留空就不改已保存的"),
                 onCancel,
             )
             PaperCard {
-                LabeledField("配置名称", name, { name = it }, "比如 DeepSeek")
+                LabeledField(t("配置名称"), name, { name = it }, t("比如 DeepSeek"))
                 LabeledField(
-                    "接口地址", baseUrl, { baseUrl = it },
+                    t("接口地址"), baseUrl, { baseUrl = it },
                     "比如 $DEFAULT_BASE_URL",
                     keyboardType = KeyboardType.Uri,
                 )
-                LabeledField("模型名", model, { model = it }, "比如 $DEFAULT_MODEL_NAME")
+                LabeledField(t("模型名"), model, { model = it }, "比如 $DEFAULT_MODEL_NAME")
                 Text(
                     "默认模型是 $DEFAULT_MODEL_NAME；以前填的已停用模型会自动切换为它，" +
-                        "不用手动改。",
+                        t("不用手动改。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 LabeledField(
-                    "密钥", apiKey, { apiKey = it },
+                    t("密钥"), apiKey, { apiKey = it },
                     when {
-                        initial == null -> "填入你的 API 密钥（本地模型可留空）"
+                        initial == null -> t("填入你的 API 密钥（本地模型可留空）")
                         initial.apiKeySet && initial.apiKeyMasked.isNotBlank() ->
                             "已保存 ${initial.apiKeyMasked}，不填则不改"
-                        initial.apiKeySet -> "已保存，不填则不改"
-                        else -> "还没填密钥，填入你的 API 密钥"
+                        initial.apiKeySet -> t("已保存，不填则不改")
+                        else -> t("还没填密钥，填入你的 API 密钥")
                     },
                     password = true,
                     keyboardType = KeyboardType.Password,
                 )
                 Spacer(Modifier.height(10.dp))
-                Text("深度思考", style = MaterialTheme.typography.titleSmall)
+                Text(t("深度思考"), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "默认关，入戏更快。DeepSeek 默认开着且强度高，聊天剧场容易等很久；" +
-                        "关掉只影响思考过程，不影响人设。仅 DeepSeek 接口生效。",
+                    t("默认关，入戏更快。DeepSeek 默认开着且强度高，聊天剧场容易等很久；") +
+                        t("关掉只影响思考过程，不影响人设。仅 DeepSeek 接口生效。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(6.dp))
@@ -1255,17 +1255,17 @@ private fun ModelProfileForm(
                             Button(
                                 onClick = { thinkingMode = mode },
                                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                            ) { Text(label) }
+                            ) { Text(t(label)) }
                         } else {
-                            OutlinedButton(onClick = { thinkingMode = mode }) { Text(label) }
+                            OutlinedButton(onClick = { thinkingMode = mode }) { Text(t(label)) }
                         }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 SwitchRow(
-                    "回复温度",
+                    t("回复温度"),
                     if (tempOn) "越高越发散，越低越稳：${"%.1f".format(temp)}"
-                    else "用服务商默认；打开可自己调",
+                    else t("用服务商默认；打开可自己调"),
                     tempOn,
                 ) { tempOn = it }
                 if (tempOn) {
@@ -1276,7 +1276,7 @@ private fun ModelProfileForm(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "密钥只存本机，不随备份导出；列表里只显示已填和掩码。",
+                    t("密钥只存本机，不随备份导出；列表里只显示已填和掩码。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
@@ -1292,21 +1292,21 @@ private fun ModelProfileForm(
         if (initial == null) {
             item {
                 Text(
-                    "保存后，回到这套配置点「编辑」，就能拉取接口的模型列表点选填入；" +
-                        "也可以现在直接手填模型名。",
+                    t("保存后，回到这套配置点「编辑」，就能拉取接口的模型列表点选填入；") +
+                        t("也可以现在直接手填模型名。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
             }
         } else {
             item {
                 PaperCard {
-                    Text("从接口拉取模型", style = MaterialTheme.typography.titleMedium)
+                    Text(t("从接口拉取模型"), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         if (savedConfigChanged) {
-                            "接口地址或密钥改过了，先保存再拉取，拉到的才是新接口的列表。"
+                            t("接口地址或密钥改过了，先保存再拉取，拉到的才是新接口的列表。")
                         } else {
-                            "按已保存的地址和密钥拉取，点一个模型名就填进上面的模型名。"
+                            t("按已保存的地址和密钥拉取，点一个模型名就填进上面的模型名。")
                         },
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
@@ -1314,7 +1314,7 @@ private fun ModelProfileForm(
                     OutlinedButton(
                         onClick = { fetchModels() },
                         enabled = !fetching && !saving && !savedConfigChanged,
-                    ) { Text(if (fetching) "正在拉取…" else "拉取模型列表") }
+                    ) { Text(if (fetching) t("正在拉取…") else t("拉取模型列表")) }
                     fetchError?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -1326,7 +1326,7 @@ private fun ModelProfileForm(
                     if (fetchedOnce && fetchedModels.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "点选填入：",
+                            t("点选填入："),
                             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                         )
                     }
@@ -1348,7 +1348,7 @@ private fun ModelProfileForm(
                         )
                         if (modelName == model.trim()) {
                             Text(
-                                "已填入 ✓",
+                                t("已填入 ✓"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Palette.Accent,
                                 fontWeight = FontWeight.SemiBold,
@@ -1367,9 +1367,9 @@ private fun ModelProfileForm(
             ) {
                 Text(
                     when {
-                        saving -> "正在保存…"
-                        initial == null -> "新增配置"
-                        else -> "保存修改"
+                        saving -> t("正在保存…")
+                        initial == null -> t("新增配置")
+                        else -> t("保存修改")
                     }
                 )
             }
@@ -1378,7 +1378,7 @@ private fun ModelProfileForm(
                 onClick = onCancel,
                 enabled = !saving,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text("取消") }
+            ) { Text(t("取消")) }
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -1422,7 +1422,7 @@ private fun CharacterTransferCard(
             scope.launch {
                 runCatching {
                     val (file, skipped) =
-                        Api.exportCharacterBackup(character?.id ?: error("还没有角色"))
+                        Api.exportCharacterBackup(character?.id ?: error(t("还没有角色")))
                     // 加密与大 JSON 序列化移后台，不卡主线程（B批/D批）。
                     val text = withContext(Dispatchers.IO) {
                         encryptBackupTextIfNeeded(file, password)
@@ -1431,13 +1431,13 @@ private fun CharacterTransferCard(
                     skipped
                 }.onSuccess { skipped ->
                     showMessage(
-                        "已导出" + (character?.name ?: "这一位") +
-                            (if (password != null) "（已用口令加密，导入时要输口令，忘了就打不开了）。" else "。") +
-                            "这个文件只带TA一位，导入时会作为新角色加入。" +
+                        t("已导出") + (character?.name ?: t("这一位")) +
+                            (if (password != null) t("（已用口令加密，导入时要输口令，忘了就打不开了）。") else "。") +
+                            t("这个文件只带TA一位，导入时会作为新角色加入。") +
                             if (skipped > 0) "但有 $skipped 项数据未能包含进备份，详情见运行日志。" else ""
                     )
                 }.onFailure {
-                    showMessage(friendlyError(it, "导出失败，再试一次。"))
+                    showMessage(friendlyError(it, t("导出失败，再试一次。")))
                 }
                 exporting = false
             }
@@ -1455,14 +1455,14 @@ private fun CharacterTransferCard(
                 val text = readUriTextBounded(
                     context, uri,
                     maxBytes = MAX_BACKUP_BYTES,
-                    tooLargeMessage = "这个文件太大了（超过 50MB），不像单角色导出文件。请重新选一个。",
+                    tooLargeMessage = t("这个文件太大了（超过 50MB），不像单角色导出文件。请重新选一个。"),
                 )
                 withContext(Dispatchers.IO) {
                     val parsed = runCatching {
                         JSONObject(text.trim().trimStart('\uFEFF'))
                     }.getOrElse {
                         throw IllegalArgumentException(
-                            "这个文件读不出来，请选择从这里导出的单角色文件。"
+                            t("这个文件读不出来，请选择从这里导出的单角色文件。")
                         )
                     }
                     // 加密信封先弹口令框（name=null 标记），解开后再验形状；
@@ -1473,8 +1473,8 @@ private fun CharacterTransferCard(
                         val name = Api.characterBackupName(parsed)
                         if (name.isBlank()) {
                             throw IllegalArgumentException(
-                                "这不是单角色导出文件。请选择从这里导出的那一位角色文件；" +
-                                    "全量备份请用上面的「导入备份」。"
+                                t("这不是单角色导出文件。请选择从这里导出的那一位角色文件；") +
+                                    t("全量备份请用上面的「导入备份」。")
                             )
                         }
                         parsed to name
@@ -1489,18 +1489,18 @@ private fun CharacterTransferCard(
                     pendingImportName = name
                 }
             }.onFailure {
-                showMessage(friendlyError(it, "这个文件读不出来，请重新选一个。"))
+                showMessage(friendlyError(it, t("这个文件读不出来，请重新选一个。")))
             }
             importing = false
         }
     }
 
     PaperCard {
-        Text("分角色导出 / 导入", style = MaterialTheme.typography.titleMedium)
+        Text(t("分角色导出 / 导入"), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(
-            "只导出选中的一位，连同TA的聊天、记忆、世界书和日记，导出时可以选不加密或设口令加密；" +
-                "也可以把之前导出的单角色文件带回来，会作为新角色加入，不会覆盖现有的角色。",
+            t("只导出选中的一位，连同TA的聊天、记忆、世界书和日记，导出时可以选不加密或设口令加密；") +
+                t("也可以把之前导出的单角色文件带回来，会作为新角色加入，不会覆盖现有的角色。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
         if (characters.isNotEmpty()) {
@@ -1522,25 +1522,25 @@ private fun CharacterTransferCard(
                 },
                 enabled = !exporting && !importing && character != null,
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-            ) { Text(if (exporting) "正在导出…" else "导出这一位") }
+            ) { Text(if (exporting) t("正在导出…") else t("导出这一位")) }
             OutlinedButton(
                 onClick = { if (!exporting && !importing) importPicker() },
                 enabled = !exporting && !importing,
-            ) { Text(if (importing) "正在读取…" else "导入一位角色") }
+            ) { Text(if (importing) t("正在读取…") else t("导入一位角色")) }
         }
     }
 
     BackupEncryptionDialogs(
-        exportTitle = "导出「${character?.name ?: "这一位"}」",
+        exportTitle = "导出「${character?.name ?: t("这一位")}」",
         showExportEncryption = showExportEncryption,
         onDismissExportEncryption = { showExportEncryption = false },
         onChooseExportEncryption = { password ->
             showExportEncryption = false
             exportPassword = password
             exporting = true
-            val safeName = (character?.name ?: "角色")
+            val safeName = (character?.name ?: t("角色"))
                 .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "")
-                .ifBlank { "角色" }
+                .ifBlank { t("角色") }
             val date = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
             exportCreator("tazai-$safeName-$date.json")
         },
@@ -1565,8 +1565,8 @@ private fun CharacterTransferCard(
                             val name = Api.characterBackupName(plain)
                             if (name.isBlank()) {
                                 throw IllegalArgumentException(
-                                    "这不是单角色导出文件。请选择从这里导出的那一位角色文件；" +
-                                        "全量备份请用上面的「导入备份」。"
+                                    t("这不是单角色导出文件。请选择从这里导出的那一位角色文件；") +
+                                        t("全量备份请用上面的「导入备份」。")
                                 )
                             }
                             plain to name
@@ -1587,9 +1587,9 @@ private fun CharacterTransferCard(
     pendingImport?.let { file ->
         ConfirmDialog(
             title = "导入「$pendingImportName」？",
-            text = "TA会作为一位新角色加入，聊天、记忆和世界书一起带回来；" +
-                "不会覆盖现有的角色，也不会改你的模型和全局设置。",
-            confirmLabel = "导入",
+            text = t("TA会作为一位新角色加入，聊天、记忆和世界书一起带回来；") +
+                t("不会覆盖现有的角色，也不会改你的模型和全局设置。"),
+            confirmLabel = t("导入"),
             onDismiss = { if (!importing) pendingImport = null },
             onConfirm = {
                 if (importing) return@ConfirmDialog
@@ -1608,13 +1608,13 @@ private fun CharacterTransferCard(
                             onCharacterImported()
                             Api.logEventAsync(
                                 "character_import_success",
-                                "单角色备份导入成功（新增 1 位角色）",
+                                t("单角色备份导入成功（新增 1 位角色）"),
                             )
                         }
                         .onFailure {
                             val message =
-                                friendlyError(it, "导入失败，请确认这是单角色导出文件。")
-                            showMessage(message + "已选的文件还在，可以再试一次。")
+                                friendlyError(it, t("导入失败，请确认这是单角色导出文件。"))
+                            showMessage(message + t("已选的文件还在，可以再试一次。"))
                             Api.logEventAsync(
                                 "character_import_failed",
                                 "单角色备份导入失败：$message",
@@ -1652,7 +1652,7 @@ private fun decryptBackupWithPassword(envelope: JSONObject, password: String): J
 /** 打开加密备份失败的提示：中文报错原样，其余走通用翻译。 */
 private fun backupUnlockErrorText(e: Throwable): String =
     (e as? IllegalArgumentException)?.message?.takeIf { it.isNotBlank() }
-        ?: friendlyError(e, "这份加密备份打不开，请确认口令后再试。")
+        ?: friendlyError(e, t("这份加密备份打不开，请确认口令后再试。"))
 
 /** 验全量备份形状，返回角色数；形状不对抛中文报错（明文/解密后共用）。 */
 private fun validateFullBackup(parsed: JSONObject): Int {
@@ -1662,18 +1662,18 @@ private fun validateFullBackup(parsed: JSONObject): Int {
             .equals("character", ignoreCase = true)
     ) {
         throw IllegalArgumentException(
-            "这是单角色导出文件，不能从这里恢复。请用下面「分角色导出 / 导入」" +
-                "里的「导入一位角色」，TA 会作为新角色加入，不会动现有的角色。"
+            t("这是单角色导出文件，不能从这里恢复。请用下面「分角色导出 / 导入」") +
+                t("里的「导入一位角色」，TA 会作为新角色加入，不会动现有的角色。")
         )
     }
     if (parsed.optString("app") != "tazai") {
-        throw IllegalArgumentException("这不是《朝守暮候》的备份文件，没法导入。")
+        throw IllegalArgumentException(t("这不是《朝守暮候》的备份文件，没法导入。"))
     }
     if (parsed.optInt("backup_version", -1) != 1) {
-        throw IllegalArgumentException("备份版本不支持，请用当前版本重新导出。")
+        throw IllegalArgumentException(t("备份版本不支持，请用当前版本重新导出。"))
     }
     val characters = parsed.optJSONArray("characters")
-        ?: throw IllegalArgumentException("备份里没有角色数据，文件可能损坏。")
+        ?: throw IllegalArgumentException(t("备份里没有角色数据，文件可能损坏。"))
     return characters.length()
 }
 
@@ -1732,18 +1732,18 @@ fun DataScreen(
                 ).edit().putString("last_backup_at", nowText).apply()
                 showMessage(
                     (if (password != null) {
-                        "备份已加密导出，导入时要输口令，忘了就打不开了。"
+                        t("备份已加密导出，导入时要输口令，忘了就打不开了。")
                     } else {
-                        "备份已导出。"
-                    }) + "密钥不在备份里，换手机后要重新填。" + when {
+                        t("备份已导出。")
+                    }) + t("密钥不在备份里，换手机后要重新填。") + when {
                         skipped > 0 -> "但有 $skipped 项数据未能包含进备份，详情见运行日志。"
-                        incomplete -> "但备份可能不完整，详情见运行日志。"
+                        incomplete -> t("但备份可能不完整，详情见运行日志。")
                         else -> ""
                     }
                 )
             }.onFailure {
                 showMessage(
-                    friendlyError(it, "备份导出失败，再试一次。")
+                    friendlyError(it, t("备份导出失败，再试一次。"))
                 )
             }
             exporting = false
@@ -1759,7 +1759,7 @@ fun DataScreen(
         if (importing) return
         importing = true
         scope.launch {
-            val modeLabel = if (mode == "replace") "覆盖恢复" else "合并导入"
+            val modeLabel = if (mode == "replace") t("覆盖恢复") else t("合并导入")
             var failureMessage: String? = null
             val result = runCatching { Api.importBackup(backup, mode) }
             result
@@ -1782,9 +1782,9 @@ fun DataScreen(
                 .onFailure {
                     // 失败保留已选备份，可以换一种方式或直接重试，不用重选文件。
                     val message =
-                        friendlyError(it, "导入失败，请确认这是《朝守暮候》的备份文件。")
+                        friendlyError(it, t("导入失败，请确认这是《朝守暮候》的备份文件。"))
                     failureMessage = message
-                    showMessage(message + "已选的备份还在，可以再试一次。")
+                    showMessage(message + t("已选的备份还在，可以再试一次。"))
                 }
             importing = false
             // 成功/失败都记一笔运行日志，方便事后排查。后台记：
@@ -1801,7 +1801,7 @@ fun DataScreen(
             } else {
                 Api.logEventAsync(
                     "backup_import_failed",
-                    "备份导入失败（$modeLabel）：${failureMessage ?: "导入失败。"}",
+                    "备份导入失败（$modeLabel）：${failureMessage ?: t("导入失败。")}",
                 )
             }
         }
@@ -1815,14 +1815,14 @@ fun DataScreen(
                 val text = readUriTextBounded(
                     context, uri,
                     maxBytes = MAX_BACKUP_BYTES,
-                    tooLargeMessage = "这个备份文件太大了（超过 50MB），请确认选对了文件。",
+                    tooLargeMessage = t("这个备份文件太大了（超过 50MB），请确认选对了文件。"),
                 )
                 withContext(Dispatchers.IO) {
                     val parsed = runCatching {
                         JSONObject(text.trim().trimStart('\uFEFF'))
                     }.getOrElse {
                         throw IllegalArgumentException(
-                            "这个文件读不出来，请确认是《朝守暮候》的备份 JSON。"
+                            t("这个文件读不出来，请确认是《朝守暮候》的备份 JSON。")
                         )
                     }
                     // 加密信封先弹口令框（count=-1 标记），解开后再验形状；
@@ -1846,7 +1846,7 @@ fun DataScreen(
                     // 选错文件/文件损坏也算导入失败，同样记一笔
                     // （只记原因，不记文件名和文件内容）。
                     val message =
-                        friendlyError(it, "这个文件读不出来，请确认是备份 JSON。")
+                        friendlyError(it, t("这个文件读不出来，请确认是备份 JSON。"))
                     showMessage(message)
                     Api.logEventAsync(
                         "backup_import_failed",
@@ -1879,25 +1879,25 @@ fun DataScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("数据与备份", "全部在本机，不经过任何服务器（模型接口除外）", onBack)
+            ScreenHeader(t("数据与备份"), t("全部在本机，不经过任何服务器（模型接口除外）"), onBack)
             Text(
-                "角色、聊天、记忆、世界书都存在这台手机的本地数据库里。覆盖安装新版本不会丢数据；" +
-                    "系统自动备份已关闭，整库和密钥都不会随系统备份带走，换手机或重装前先手动导出备份。",
+                t("角色、聊天、记忆、世界书都存在这台手机的本地数据库里。覆盖安装新版本不会丢数据；") +
+                    t("系统自动备份已关闭，整库和密钥都不会随系统备份带走，换手机或重装前先手动导出备份。"),
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
         }
         item {
             SettingsSectionCard(
-                "全量备份", "把所有 TA、对话、记忆和设置打包成一个文件，自己保管",
+                t("全量备份"), t("把所有 TA、对话、记忆和设置打包成一个文件，自己保管"),
                 highlighted = section == "full",
             ) {
                 Text(
-                    "上次备份：${lastBackupAt.ifBlank { "尚未备份" }}",
+                    "上次备份：${lastBackupAt.ifBlank { t("尚未备份") }}",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "模型密钥不进备份文件（加密也不带），恢复后要重新填。",
+                    t("模型密钥不进备份文件（加密也不带），恢复后要重新填。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -1908,21 +1908,21 @@ fun DataScreen(
                     },
                     enabled = !exporting && !importing,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text(if (exporting) "正在导出…" else "立即备份") }
+                ) { Text(if (exporting) t("正在导出…") else t("立即备份")) }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { if (!exporting && !importing) importLauncher() },
                     enabled = !exporting && !importing,
-                ) { Text(if (importing) "正在导入…" else "从备份恢复") }
+                ) { Text(if (importing) t("正在导入…") else t("从备份恢复")) }
                 Text(
-                    "合并导入把备份里的角色加进来，不动现有的；覆盖恢复用备份替换现在的一切。",
+                    t("合并导入把备份里的角色加进来，不动现有的；覆盖恢复用备份替换现在的一切。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
         }
         item {
             SettingsSectionCard(
-                "分角色导出", "只导出一个 TA 的资料与记忆，不影响其他 TA",
+                t("分角色导出"), t("只导出一个 TA 的资料与记忆，不影响其他 TA"),
                 highlighted = section == "character",
             ) {
                 CharacterTransferCard(characters, showMessage, onImported)
@@ -1930,11 +1930,11 @@ fun DataScreen(
         }
         item {
             SettingsSectionCard(
-                "备份加密", "给备份文件加密，恢复时需要输入备份密码，忘了无法找回",
+                t("备份加密"), t("给备份文件加密，恢复时需要输入备份密码，忘了无法找回"),
                 highlighted = section == "encryption",
             ) {
                 Text(
-                    "导出时可选不加密或设口令加密；加密备份导入时先输口令，错口令不会动现有数据。",
+                    t("导出时可选不加密或设口令加密；加密备份导入时先输口令，错口令不会动现有数据。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -1945,12 +1945,12 @@ fun DataScreen(
                     },
                     enabled = !exporting && !importing,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text("导出并选择加密") }
+                ) { Text(t("导出并选择加密")) }
             }
         }
         item {
             SettingsSectionCard(
-                "占用总览", "清理只清聊天，记忆、日记和关系不受影响",
+                t("占用总览"), t("清理只清聊天，记忆、日记和关系不受影响"),
                 highlighted = section == "usage",
             ) {
                 DataUsageCard(characters, showMessage)
@@ -1960,7 +1960,7 @@ fun DataScreen(
     }
 
     BackupEncryptionDialogs(
-        exportTitle = "导出备份",
+        exportTitle = t("导出备份"),
         showExportEncryption = showExportEncryption,
         onDismissExportEncryption = { showExportEncryption = false },
         onChooseExportEncryption = { password ->
@@ -2000,7 +2000,7 @@ fun DataScreen(
                         importPasswordError = backupUnlockErrorText(it)
                         Api.logEventAsync(
                             "backup_import_failed",
-                            "备份导入失败（打开加密备份）：${importPasswordError ?: "口令不对。"}",
+                            "备份导入失败（打开加密备份）：${importPasswordError ?: t("口令不对。")}",
                         )
                     }
                     unlocking = false
@@ -2011,7 +2011,7 @@ fun DataScreen(
 
     pendingImport?.let { backup ->
         ThemedDialog(
-            title = "导入备份",
+            title = t("导入备份"),
             onDismiss = { if (!importing) pendingImport = null },
             content = {
                 Column {
@@ -2025,13 +2025,13 @@ fun DataScreen(
                         enabled = !importing,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                    ) { Text("合并导入（保留现有角色）") }
+                    ) { Text(t("合并导入（保留现有角色）")) }
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = { confirmReplace = true },
                         enabled = !importing,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("覆盖恢复（替换现在的一切）", color = Palette.Danger) }
+                    ) { Text(t("覆盖恢复（替换现在的一切）"), color = Palette.Danger) }
                 }
             },
             buttons = {
@@ -2045,16 +2045,16 @@ fun DataScreen(
                         contentColor = Palette.Ink,
                     ),
                     border = null,
-                ) { Text("取消") }
+                ) { Text(t("取消")) }
             },
         )
     }
 
     if (confirmReplace) {
         ConfirmDialog(
-            title = "真的要覆盖恢复？",
-            text = "现在这台手机上的全部角色、聊天、记忆和世界书都会被备份内容替换，删掉的找不回来。建议先导出一份当前备份再继续。",
-            confirmLabel = "覆盖恢复",
+            title = t("真的要覆盖恢复？"),
+            text = t("现在这台手机上的全部角色、聊天、记忆和世界书都会被备份内容替换，删掉的找不回来。建议先导出一份当前备份再继续。"),
+            confirmLabel = t("覆盖恢复"),
             danger = true,
             onDismiss = { confirmReplace = false },
             onConfirm = {
@@ -2099,8 +2099,8 @@ fun LogsScreen(
             }
             .onFailure {
                 // 刷新失败保留已显示的旧日志，只提示，不把页面清空。
-                loadError = friendlyError(it, "日志读取失败，再试一次。")
-                if (logText != null) showMessage(loadError ?: "日志读取失败，再试一次。")
+                loadError = friendlyError(it, t("日志读取失败，再试一次。"))
+                if (logText != null) showMessage(loadError ?: t("日志读取失败，再试一次。"))
             }
         refreshing = false
     }
@@ -2119,11 +2119,11 @@ fun LogsScreen(
                     text
                 }.onSuccess { text ->
                     showMessage(
-                        if (text.isBlank()) "日志已导出（当前没有日志内容）。"
-                        else "日志已导出。"
+                        if (text.isBlank()) t("日志已导出（当前没有日志内容）。")
+                        else t("日志已导出。")
                     )
                 }.onFailure {
-                    showMessage(friendlyError(it, "日志导出失败，再试一次。"))
+                    showMessage(friendlyError(it, t("日志导出失败，再试一次。")))
                 }
                 exporting = false
             }
@@ -2131,7 +2131,7 @@ fun LogsScreen(
         onCancelled = { exporting = false },
     )
 
-    var logFilter by remember { mutableStateOf("全部") }
+    var logFilter by remember { mutableStateOf(t("全部")) }
     val shownLog = remember(logText, logFilter) {
         val text = logText.orEmpty()
         when (logFilter) {
@@ -2156,11 +2156,11 @@ fun LogsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("运行日志", "出问题时先看这里；反馈问题时把日志导出发过来", onBack)
+            ScreenHeader(t("运行日志"), t("出问题时先看这里；反馈问题时把日志导出发过来"), onBack)
         }
         item {
             SettingsSectionCard(
-                "查看日志", "只记关键事件，不记对话内容和密钥",
+                t("查看日志"), t("只记关键事件，不记对话内容和密钥"),
                 highlighted = section == "view",
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2170,32 +2170,32 @@ fun LogsScreen(
                                 onClick = { logFilter = f },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Palette.Accent),
-                            ) { Text(f) }
+                            ) { Text(t(f)) }
                         } else {
-                            OutlinedButton(onClick = { logFilter = f }) { Text(f) }
+                            OutlinedButton(onClick = { logFilter = f }) { Text(t(f)) }
                         }
                     }
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(
                         onClick = { scope.launch { refreshLogs() } },
                         enabled = !busy,
-                    ) { Text(if (refreshing) "刷新中…" else "刷新") }
+                    ) { Text(if (refreshing) t("刷新中…") else t("刷新")) }
                 }
                 Spacer(Modifier.height(10.dp))
                 when {
-                    logText == null && loadError == null -> LoadingRow("正在读取日志…")
+                    logText == null && loadError == null -> LoadingRow(t("正在读取日志…"))
                     logText == null -> {
-                        Text(loadError ?: "日志读取失败，再试一次。",
+                        Text(loadError ?: t("日志读取失败，再试一次。"),
                             style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
                         Spacer(Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = { scope.launch { refreshLogs() } },
                             enabled = !busy,
-                        ) { Text("重试") }
+                        ) { Text(t("重试")) }
                     }
                     shownLog.isBlank() -> Text(
-                        if (logText.isNullOrBlank()) "暂无日志，应用运行后关键事件会记在这里。"
-                        else "这一类暂时没有记录。",
+                        if (logText.isNullOrBlank()) t("暂无日志，应用运行后关键事件会记在这里。")
+                        else t("这一类暂时没有记录。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                     else -> SelectionContainer {
@@ -2211,7 +2211,7 @@ fun LogsScreen(
         }
         item {
             SettingsSectionCard(
-                "导出与清理", "导出的日志不含对话内容和密钥",
+                t("导出与清理"), t("导出的日志不含对话内容和密钥"),
                 highlighted = section == "export",
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2224,14 +2224,14 @@ fun LogsScreen(
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                    ) { Text(if (exporting) "导出中…" else "导出日志") }
+                    ) { Text(if (exporting) t("导出中…") else t("导出日志")) }
                     OutlinedButton(
                         onClick = { confirmClear = true },
                         enabled = !busy && !logText.isNullOrBlank(),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            if (clearing) "清空中…" else "清空日志",
+                            if (clearing) t("清空中…") else t("清空日志"),
                             color = Palette.Danger,
                         )
                     }
@@ -2243,9 +2243,9 @@ fun LogsScreen(
 
     if (confirmClear) {
         ConfirmDialog(
-            title = "清空运行日志？",
-            text = "清空后这些记录就找不回来了。如果正要排查问题，建议先导出一份再清空。",
-            confirmLabel = "清空",
+            title = t("清空运行日志？"),
+            text = t("清空后这些记录就找不回来了。如果正要排查问题，建议先导出一份再清空。"),
+            confirmLabel = t("清空"),
             danger = true,
             onDismiss = { confirmClear = false },
             onConfirm = {
@@ -2257,10 +2257,10 @@ fun LogsScreen(
                         .onSuccess {
                             logText = ""
                             loadError = null
-                            showMessage("日志已清空。")
+                            showMessage(t("日志已清空。"))
                         }
                         .onFailure {
-                            showMessage(friendlyError(it, "清空失败，再试一次。"))
+                            showMessage(friendlyError(it, t("清空失败，再试一次。")))
                         }
                     clearing = false
                 }
@@ -2276,8 +2276,8 @@ private fun weatherTimeLabel(iso: String): String {
         val local = instant.atZone(java.time.ZoneId.systemDefault())
         val today = java.time.LocalDate.now()
         val day = when (local.toLocalDate()) {
-            today -> "今天"
-            today.minusDays(1) -> "昨天"
+            today -> t("今天")
+            today.minusDays(1) -> t("昨天")
             else -> "${local.monthValue}月${local.dayOfMonth}日"
         }
         day + " " + String.format("%02d:%02d", local.hour, local.minute)

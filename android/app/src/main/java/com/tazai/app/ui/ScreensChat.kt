@@ -169,7 +169,7 @@ fun ChatScreen(
             }
             .onFailure {
                 loadFailed = true
-                showMessage(friendlyError(it, "消息加载失败。"))
+                showMessage(friendlyError(it, t("消息加载失败。")))
             }
         loading = false
     }
@@ -185,7 +185,7 @@ fun ChatScreen(
                 messages.addAll(0, fresh)
                 hasMore = older.size >= PAGE_SIZE
             }
-            .onFailure { showMessage(friendlyError(it, "更早的消息没加载出来，再上滑试试。")) }
+            .onFailure { showMessage(friendlyError(it, t("更早的消息没加载出来，再上滑试试。"))) }
         loadingOlder = false
     }
 
@@ -296,7 +296,7 @@ fun ChatScreen(
                         // 发送期间新打的字保留不动。
                         if (input.trim() == text) input = ""
                         if (result.streamTruncated) {
-                            showMessage("回复中途断了，已保留出到的部分；长按这条可以重新生成。")
+                            showMessage(t("回复中途断了，已保留出到的部分；长按这条可以重新生成。"))
                         }
                     }
                 }
@@ -307,7 +307,7 @@ fun ChatScreen(
                     // 失败不清空输入：原文留着，点重试或直接再发都可以。
                     if (input.isBlank()) input = text
                     if (e is ApiException && e.code == "no_api_key") {
-                        showMessage("还没填模型密钥，先去「我」里填一下。你的话还留着。")
+                        showMessage(t("还没填模型密钥，先去「我」里填一下。你的话还留着。"))
                         onNeedModelSettings()
                     } else {
                         showMessage(friendlyError(e, "${character.name}没回上，再试一次。"))
@@ -350,7 +350,7 @@ fun ChatScreen(
                     .background(Palette.AccentSoft.copy(alpha = 0.45f))
             )
             if (loading) {
-                LoadingRow("正在翻你们的聊天…")
+                LoadingRow(t("正在翻你们的聊天…"))
             } else if (loadFailed && messages.isEmpty()) {
                 Column(
                     Modifier.fillMaxSize().padding(32.dp),
@@ -358,12 +358,12 @@ fun ChatScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        "聊天没能打开。",
+                        t("聊天没能打开。"),
                         style = MaterialTheme.typography.bodyLarge, color = Palette.Muted,
                     )
                     Spacer(Modifier.height(14.dp))
                     OutlinedButton(onClick = { scope.launch { loadMessages() } }) {
-                        Text("重新加载")
+                        Text(t("重新加载"))
                     }
                 }
             } else if (messages.isEmpty()) {
@@ -437,7 +437,7 @@ fun ChatScreen(
                         item(key = "older-hint") {
                             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 Text(
-                                    if (loadingOlder) "正在翻更早的聊天…" else "上滑看更早的聊天",
+                                    if (loadingOlder) t("正在翻更早的聊天…") else t("上滑看更早的聊天"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Palette.Muted,
                                 )
@@ -491,28 +491,28 @@ fun ChatScreen(
     menuTarget?.let { target ->
         val isAssistant = target.role == "assistant"
         val items = buildList {
-            add(ThemedMenuItem("↩", "引用") {
+            add(ThemedMenuItem("↩", t("引用")) {
                 menuTarget = null
                 quoteTarget = target
             })
             add(ThemedMenuItem("📌", "让${character.pronoun}记住这句") {
                 menuTarget = null
                 if (target.id <= 0) {
-                    showMessage("这条还没存好，稍后再试。")
+                    showMessage(t("这条还没存好，稍后再试。"))
                 } else {
                     scope.launch {
                         runCatching { Api.rememberMessage(character.id, target.id) }
-                            .onSuccess { showMessage("记住了，这句不会淡忘。") }
-                            .onFailure { showMessage(friendlyError(it, "没能记住，再试一次。")) }
+                            .onSuccess { showMessage(t("记住了，这句不会淡忘。")) }
+                            .onFailure { showMessage(friendlyError(it, t("没能记住，再试一次。"))) }
                     }
                 }
             })
             if (isAssistant) {
-                add(ThemedMenuItem("↻", if (regenerating) "重新生成中…" else "重新生成") {
+                add(ThemedMenuItem("↻", if (regenerating) t("重新生成中…") else t("重新生成")) {
                     if (regenerating) return@ThemedMenuItem
                     menuTarget = null
                     if (target.id <= 0) {
-                        showMessage("这条还没存好，稍后再试。")
+                        showMessage(t("这条还没存好，稍后再试。"))
                     } else {
                         regenerating = true
                         scope.launch {
@@ -523,28 +523,28 @@ fun ChatScreen(
                                         idx >= 0 && newReply.isNotBlank() -> {
                                             messages[idx] =
                                                 messages[idx].copy(content = newReply)
-                                            showMessage("换了一句。")
+                                            showMessage(t("换了一句。"))
                                         }
                                         // 没真换上就不报喜，原文保留。
-                                        else -> showMessage("重新生成没成功，原来的还在。")
+                                        else -> showMessage(t("重新生成没成功，原来的还在。"))
                                     }
                                 }
                                 .onFailure {
-                                    showMessage(friendlyError(it, "重新生成没成功，原来的还在。"))
+                                    showMessage(friendlyError(it, t("重新生成没成功，原来的还在。")))
                                 }
                             regenerating = false
                         }
                     }
                 })
             }
-            add(ThemedMenuItem("🗑", "删除") {
+            add(ThemedMenuItem("🗑", t("删除")) {
                 menuTarget = null
                 deleteTarget = target
             })
-            add(ThemedMenuItem("⧉", "复制") {
+            add(ThemedMenuItem("⧉", t("复制")) {
                 menuTarget = null
                 clipboard.setText(AnnotatedString(target.content))
-                showMessage("已复制。")
+                showMessage(t("已复制。"))
             })
         }
         ChatLongPressMenu(items = items, onDismiss = { menuTarget = null })
@@ -552,9 +552,9 @@ fun ChatScreen(
 
     deleteTarget?.let { target ->
         ConfirmDialog(
-            title = "删除这条消息？",
-            text = "删掉后聊天记录里就看不到了。",
-            confirmLabel = "删除",
+            title = t("删除这条消息？"),
+            text = t("删掉后聊天记录里就看不到了。"),
+            confirmLabel = t("删除"),
             danger = true,
             onDismiss = { deleteTarget = null },
             onConfirm = {
@@ -565,7 +565,7 @@ fun ChatScreen(
                     scope.launch {
                         runCatching { Api.deleteMessage(character.id, target.id) }
                             .onSuccess { messages.removeAll { it.id == target.id } }
-                            .onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
+                            .onFailure { showMessage(friendlyError(it, t("删除没成功，再试一次。"))) }
                     }
                 }
             },
@@ -712,11 +712,11 @@ private fun ChatHeader(
                         onMenuOpenChange(false)
                         onOpenJournal()
                     },
-                    ThemedMenuItem("🎭", "进入小剧场") {
+                    ThemedMenuItem("🎭", t("进入小剧场")) {
                         onMenuOpenChange(false)
                         onOpenTheater()
                     },
-                    ThemedMenuItem("🗑", "清理聊天记录") {
+                    ThemedMenuItem("🗑", t("清理聊天记录")) {
                         onMenuOpenChange(false)
                         onClearMessages()
                     },
@@ -782,7 +782,7 @@ private fun ChatRowItem(
                                 (if (msg.quoteRole == "assistant") {
                                     character.name
                                 } else {
-                                    "我"
+                                    t("我")
                                 }) + "：" + msg.quoteContent,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Palette.Muted,
@@ -835,11 +835,11 @@ private fun ChatBottomBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "上一句没发出去，输入还留着。",
+                t("上一句没发出去，输入还留着。"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 modifier = Modifier.weight(1f),
             )
-            OutlinedButton(onClick = { onRetry() }) { Text("重试发送") }
+            OutlinedButton(onClick = { onRetry() }) { Text(t("重试发送")) }
         }
     }
 
@@ -852,7 +852,7 @@ private fun ChatBottomBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "引用" + (if (quote.role == "assistant") character.name else "我") +
+                t("引用") + (if (quote.role == "assistant") character.name else t("我")) +
                     "：「" + quote.content + "」",
                 style = MaterialTheme.typography.bodySmall,
                 color = Palette.Muted,
@@ -912,7 +912,7 @@ private fun ChatBottomBar(
                 contentColor = Color.White,
             ),
             shape = RoundedCornerShape(22.dp),
-        ) { Text("发送") }
+        ) { Text(t("发送")) }
     }
 
     if (emojiOpen) {

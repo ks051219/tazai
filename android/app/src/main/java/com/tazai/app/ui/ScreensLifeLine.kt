@@ -68,7 +68,7 @@ fun LifeLineCard(
     Spacer(Modifier.height(14.dp))
     PaperCard {
         Text(
-            if (weekly != null) "这周的生活" else "一起的小事",
+            if (weekly != null) t("这周的生活") else t("一起的小事"),
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
         )
         if (weekly != null) {
@@ -100,16 +100,16 @@ fun LifeLineCard(
                         scope.launch {
                             runCatching { Api.respondSharedMoment(invite.id, "done") }
                                 .onSuccess {
-                                    showMessage("记下了，这是你们一起做的小事。")
+                                    showMessage(t("记下了，这是你们一起做的小事。"))
                                     reload()
                                 }
-                                .onFailure { showMessage(friendlyError(it, "没记上，再试一次。")) }
+                                .onFailure { showMessage(friendlyError(it, t("没记上，再试一次。"))) }
                             busy = false
                         }
                     },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text("一起吧") }
+                ) { Text(t("一起吧")) }
                 Spacer(Modifier.width(10.dp))
                 OutlinedButton(
                     onClick = {
@@ -118,20 +118,20 @@ fun LifeLineCard(
                         scope.launch {
                             runCatching { Api.respondSharedMoment(invite.id, "decline") }
                                 .onSuccess {
-                                    showMessage("好，下次再说。")
+                                    showMessage(t("好，下次再说。"))
                                     reload()
                                 }
-                                .onFailure { showMessage(friendlyError(it, "没记上，再试一次。")) }
+                                .onFailure { showMessage(friendlyError(it, t("没记上，再试一次。"))) }
                             busy = false
                         }
                     },
                     enabled = !busy,
-                ) { Text("下次吧") }
+                ) { Text(t("下次吧")) }
             }
         }
         if (doneMoments.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            Text("一起做过的小事", fontWeight = FontWeight.SemiBold)
+            Text(t("一起做过的小事"), fontWeight = FontWeight.SemiBold)
             doneMoments.forEach { moment ->
                 Text(
                     "· ${moment.title}",
@@ -141,7 +141,7 @@ fun LifeLineCard(
         }
         if (data.keepsakes.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            Text("心愿纪念物", fontWeight = FontWeight.SemiBold)
+            Text(t("心愿纪念物"), fontWeight = FontWeight.SemiBold)
             data.keepsakes.take(3).forEach { keepsake ->
                 Spacer(Modifier.height(4.dp))
                 Text(

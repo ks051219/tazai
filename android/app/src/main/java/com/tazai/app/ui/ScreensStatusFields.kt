@@ -65,7 +65,7 @@ fun StatusFieldsScreen(
             .onSuccess { fields = it }
             .onFailure {
                 loadFailed = true
-                showMessage(friendlyError(it, "状态字段加载失败。"))
+                showMessage(friendlyError(it, t("状态字段加载失败。")))
             }
         loading = false
     }
@@ -112,20 +112,20 @@ fun StatusFieldsScreen(
                 onClick = { if (!saving) creating = true },
                 enabled = !saving && !loading,
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-            ) { Text("＋ 加一个字段") }
+            ) { Text(t("＋ 加一个字段")) }
             Spacer(Modifier.height(8.dp))
             if (loading) {
                 LoadingRow()
             } else if (loadFailed && fields.isEmpty()) {
-                EmptyState("没能打开", "状态字段没加载出来，点下面重新试一次。")
+                EmptyState(t("没能打开"), t("状态字段没加载出来，点下面重新试一次。"))
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = { scope.launch { reload() } }) {
-                    Text("重新加载")
+                    Text(t("重新加载"))
                 }
             } else if (fields.isEmpty()) {
                 EmptyState(
-                    "还没有状态字段",
-                    "加一个试试：字段名写「心情」，值写「有点想你」。",
+                    t("还没有状态字段"),
+                    t("加一个试试：字段名写「心情」，值写「有点想你」。"),
                 )
             }
         }
@@ -134,30 +134,30 @@ fun StatusFieldsScreen(
                 Row {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            field.label.ifBlank { "未命名状态" },
+                            field.label.ifBlank { t("未命名状态") },
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            field.value.ifBlank { "（还没填值）" },
+                            field.value.ifBlank { t("（还没填值）") },
                             style = MaterialTheme.typography.bodyMedium,
                             color = Palette.Muted,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "分寸 · ${levelLabel(field.level)}" +
-                                if (field.enabled) "" else " · 已停用",
+                                if (field.enabled) "" else t(" · 已停用"),
                             style = MaterialTheme.typography.bodySmall,
                             color = Palette.Accent,
                         )
                     }
                 }
                 SwitchRow(
-                    title = "启用这个字段",
+                    title = t("启用这个字段"),
                     hint = if (field.enabled) {
                         "会按上面的分寸出现在${character.pronoun}的状态里。"
                     } else {
-                        "停用中，不会出现。"
+                        t("停用中，不会出现。")
                     },
                     checked = field.enabled,
                     enabled = !saving,
@@ -183,7 +183,7 @@ fun StatusFieldsScreen(
                                     it.copy(enabled = !enabled)
                                 } else it
                             }
-                            showMessage(friendlyError(it, "保存失败，再试一次。"))
+                            showMessage(friendlyError(it, t("保存失败，再试一次。")))
                         }
                         saving = false
                     }
@@ -192,12 +192,12 @@ fun StatusFieldsScreen(
                     OutlinedButton(
                         onClick = { if (!saving) editing = field },
                         enabled = !saving,
-                    ) { Text("编辑") }
+                    ) { Text(t("编辑")) }
                     TextButton(
                         onClick = { if (!saving) deleting = field },
                         enabled = !saving,
                     ) {
-                        Text("删除", color = Palette.Danger)
+                        Text(t("删除"), color = Palette.Danger)
                     }
                 }
             }
@@ -231,11 +231,11 @@ fun StatusFieldsScreen(
                         // 成功才关表单；失败时表单和输入都留着，可改可重试。
                         creating = false
                         editing = null
-                        showMessage("状态字段保存好了。")
+                        showMessage(t("状态字段保存好了。"))
                         reload()
                     }.onFailure {
                         showMessage(
-                            friendlyError(it, "保存失败。") + "填的内容还在，可以再试一次。"
+                            friendlyError(it, t("保存失败。")) + t("填的内容还在，可以再试一次。")
                         )
                     }
                     saving = false
@@ -246,9 +246,9 @@ fun StatusFieldsScreen(
 
     deleting?.let { field ->
         ConfirmDialog(
-            title = "删掉这个状态字段？",
-            text = "「${field.label.ifBlank { "未命名状态" }}」会被删除，之后就不再出现在${character.pronoun}的状态里。",
-            confirmLabel = "删除",
+            title = t("删掉这个状态字段？"),
+            text = "「${field.label.ifBlank { t("未命名状态") }}」会被删除，之后就不再出现在${character.pronoun}的状态里。",
+            confirmLabel = t("删除"),
             danger = true,
             onDismiss = { if (!saving) deleting = null },
             onConfirm = {
@@ -259,10 +259,10 @@ fun StatusFieldsScreen(
                         .onSuccess {
                             deleting = null
                             fields = fields.filter { it.id != field.id }
-                            showMessage("删掉了。")
+                            showMessage(t("删掉了。"))
                         }
                         .onFailure {
-                            showMessage(friendlyError(it, "删除失败，再试一次。"))
+                            showMessage(friendlyError(it, t("删除失败，再试一次。")))
                         }
                     saving = false
                 }
@@ -287,26 +287,26 @@ private fun StatusFieldEditor(
     }
 
     ThemedDialog(
-        title = if (initial == null) "加一个状态字段" else "编辑状态字段",
+        title = if (initial == null) t("加一个状态字段") else t("编辑状态字段"),
         onDismiss = onDismiss,
         content = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                LabeledField("字段名", label, { label = it.take(24) }, "比如：心情")
+                LabeledField(t("字段名"), label, { label = it.take(24) }, t("比如：心情"))
                 LabeledField(
-                    "值", value, { value = it.take(120) },
-                    "比如：有点想你",
+                    t("值"), value, { value = it.take(120) },
+                    t("比如：有点想你"),
                     singleLine = false, minLines = 2,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "分寸",
+                    t("分寸"),
                     style = MaterialTheme.typography.labelMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(8.dp))
                 ChoiceChips(
                     if (theaterLevelAvailable) listOf("日常", "暧昧", "只在剧场")
                     else listOf("日常", "暧昧"),
-                    if (!theaterLevelAvailable && level == "L2") "日常" else levelLabel(level),
+                    if (!theaterLevelAvailable && level == "L2") t("日常") else levelLabel(level),
                 ) { choice ->
                     level = when (choice) {
                         "暧昧" -> "L1"
@@ -317,18 +317,18 @@ private fun StatusFieldEditor(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     if (theaterLevelAvailable) {
-                        "日常随处可见；暧昧跟随你们的关系；只在剧场，日常聊天永远不会出现。"
+                        t("日常随处可见；暧昧跟随你们的关系；只在剧场，日常聊天永远不会出现。")
                     } else {
-                        "日常随处可见；暧昧跟随你们的关系。"
+                        t("日常随处可见；暧昧跟随你们的关系。")
                     },
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
-                SwitchRow("启用这个字段", "", enabled) { enabled = it }
+                SwitchRow(t("启用这个字段"), "", enabled) { enabled = it }
             }
         },
         buttons = {
             DialogButtons(
-                confirmLabel = if (saving) "保存中…" else "保存",
+                confirmLabel = if (saving) t("保存中…") else t("保存"),
                 onDismiss = onDismiss,
                 onConfirm = { onSave(label.trim(), value.trim(), enabled, level) },
                 confirmEnabled = label.isNotBlank() && !saving,

@@ -246,7 +246,7 @@ fun TheaterScreen(
                     "theater_enter_failed",
                     "场景单加载失败：${it.javaClass.simpleName} ${it.message?.take(200)}",
                 )
-                showMessage(friendlyError(it, "场景单加载失败，退出重进再试。"))
+                showMessage(friendlyError(it, t("场景单加载失败，退出重进再试。")))
             }
         loadingScenes = false
     }
@@ -277,7 +277,7 @@ fun TheaterScreen(
                     openingsFull = mergeOpenings(it.theaterOpening, it.alternateGreetings)
                     action(openingsFull)
                 }
-                .onFailure { showMessage(friendlyError(it, "开场白加载失败。")) }
+                .onFailure { showMessage(friendlyError(it, t("开场白加载失败。"))) }
         }
     }
 
@@ -306,10 +306,10 @@ fun TheaterScreen(
                         else -> greetingIndex
                     }
                 }
-                showMessage(if (deletedIndex != null) "开场白删掉了。" else "开场白保存好了。")
+                showMessage(if (deletedIndex != null) t("开场白删掉了。") else t("开场白保存好了。"))
                 done(true)
             }.onFailure {
-                showMessage(friendlyError(it, "开场白保存失败。"))
+                showMessage(friendlyError(it, t("开场白保存失败。")))
                 done(false)
             }
             greetingSaving = false
@@ -363,20 +363,20 @@ fun TheaterScreen(
             showMessage(
                 chineseErrorText(
                     e.message,
-                    "这一个场景的分寸当前不可用。",
+                    t("这一个场景的分寸当前不可用。"),
                 )
             )
         } else if (e is ApiException && e.code == "no_api_key") {
-            showMessage("还没填模型密钥，先去「我」里填一下。写好的场景还留着。")
+            showMessage(t("还没填模型密钥，先去「我」里填一下。写好的场景还留着。"))
         } else {
             // 开演失败不清空自定义场景表单，改完或直接再点一次即可。
-            showMessage(friendlyError(e, "没能开演，再试一次。"))
+            showMessage(friendlyError(e, t("没能开演，再试一次。")))
         }
     }
 
     fun personaReady(): Boolean {
         if (selectedPersonaId == -1L && newPersonaName.isBlank()) {
-            showMessage("先给这个身份起个名字，或者选「我自己」。")
+            showMessage(t("先给这个身份起个名字，或者选「我自己」。"))
             return false
         }
         return true
@@ -386,7 +386,7 @@ fun TheaterScreen(
         if (starting || !personaReady()) return
         if (scene.locked) {
             showMessage(
-                chineseErrorText(scene.lockReason, "这一个场景还锁着，暂时演不了。")
+                chineseErrorText(scene.lockReason, t("这一个场景还锁着，暂时演不了。"))
             )
             return
         }
@@ -485,7 +485,7 @@ fun TheaterScreen(
                     if (generation == stageGate.generation) {
                         stageLoading = false
                         pendingStage = null
-                        showMessage(friendlyError(it, "续演没接上，再试一次。"))
+                        showMessage(friendlyError(it, t("续演没接上，再试一次。")))
                     }
                 }
             if (generation == stageGate.generation) starting = false
@@ -559,7 +559,7 @@ fun TheaterScreen(
                         // 成功才清空输入，且只清刚发出去的那句。
                         if (fromInput && input.trim() == trimmed) input = ""
                         if (reply.streamTruncated) {
-                            showMessage("这一段中途断了，已保留出到的部分；可以接着演，或重发上一句。")
+                            showMessage(t("这一段中途断了，已保留出到的部分；可以接着演，或重发上一句。"))
                         }
                     }
                 }
@@ -571,9 +571,9 @@ fun TheaterScreen(
                     // 失败不清空：手写的台词回到输入框，选项也恢复。
                     if (fromInput && input.isBlank()) input = trimmed
                     if (e is ApiException && e.code == "no_api_key") {
-                        showMessage("还没填模型密钥，先去「我」里填一下。你的台词还留着。")
+                        showMessage(t("还没填模型密钥，先去「我」里填一下。你的台词还留着。"))
                     } else {
-                        showMessage(friendlyError(e, "这一句没接上，再试一次。"))
+                        showMessage(friendlyError(e, t("这一句没接上，再试一次。")))
                     }
                 }
             if (stillCurrent()) {
@@ -594,12 +594,12 @@ fun TheaterScreen(
             runCatching { Api.theaterEnd(character.id, s.sessionId, carryToDaily) }
                 .onSuccess { glow ->
                     if (stillCurrent()) {
-                        afterglow = glow.ifBlank { "这一个场景落下了，余韵还在心里慢慢散。" }
+                        afterglow = glow.ifBlank { t("这一个场景落下了，余韵还在心里慢慢散。") }
                     }
                 }
                 .onFailure {
                     if (stillCurrent()) {
-                        showMessage(friendlyError(it, "落幕没成功，再点一次落场景。"))
+                        showMessage(friendlyError(it, t("落幕没成功，再点一次落场景。")))
                     }
                 }
             if (stillCurrent()) ending = false
@@ -636,9 +636,9 @@ fun TheaterScreen(
                         .onSuccess {
                             personas = personas.filterNot { it.id == persona.id }
                             if (selectedPersonaId == persona.id) selectedPersonaId = 0L
-                            showMessage("已删除身份「" + persona.name + "」。")
+                            showMessage(t("已删除身份「") + persona.name + "」。")
                         }
-                        .onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
+                        .onFailure { showMessage(friendlyError(it, t("删除没成功，再试一次。"))) }
                 }
             },
             onResume = { resumeActive() },
@@ -656,8 +656,8 @@ fun TheaterScreen(
                         theaterLevelAvailable = result.theaterLevelAvailable
                         globalChoicesEnabled = result.choicesEnabled
                         serialProgress = result.serialProgress
-                        showMessage("这一个场景保存好了。")
-                    }.onFailure { showMessage(friendlyError(it, "保存没成功，再试一次。")) }
+                        showMessage(t("这一个场景保存好了。"))
+                    }.onFailure { showMessage(friendlyError(it, t("保存没成功，再试一次。"))) }
                 }
             },
             onDeleteScene = { scene ->
@@ -672,8 +672,8 @@ fun TheaterScreen(
                         theaterLevelAvailable = result.theaterLevelAvailable
                         globalChoicesEnabled = result.choicesEnabled
                         serialProgress = result.serialProgress
-                        showMessage("已删除「" + scene.title + "」。")
-                    }.onFailure { showMessage(friendlyError(it, "删除没成功，再试一次。")) }
+                        showMessage(t("已删除「") + scene.title + "」。")
+                    }.onFailure { showMessage(friendlyError(it, t("删除没成功，再试一次。"))) }
                 }
             },
             onAddGreeting = { loadOpeningsThen { addingGreeting = true } },
@@ -735,7 +735,7 @@ fun TheaterScreen(
                         serialProgress = it.serialProgress
                     }
                 }
-                showMessage("这一个场景先留着，回来点「继续这一个场景」就能续演。")
+                showMessage(t("这一个场景先留着，回来点「继续这一个场景」就能续演。"))
             },
             onSend = { send(it) },
             onRetry = { send("", retry = true) },
@@ -744,7 +744,7 @@ fun TheaterScreen(
 
     if (addingGreeting) {
         OpeningEditorDialog(
-            title = "新增开场白",
+            title = t("新增开场白"),
             initial = "",
             saving = greetingSaving,
             onDismiss = { if (!greetingSaving) addingGreeting = false },
@@ -933,12 +933,12 @@ private fun TheaterDialogs(
 ) {
     if (confirmEnd) {
         ThemedDialog(
-            title = "落幕吗？",
+            title = t("落幕吗？"),
             onDismiss = onDismissConfirmEnd,
             dark = true,
             content = {
                 Text(
-                    "落场景后这一个场景就收尾了。余韵可以带回日常，也可以就留在剧场、日常不提。误触的话，继续演就好。",
+                    t("落场景后这一个场景就收尾了。余韵可以带回日常，也可以就留在剧场、日常不提。误触的话，继续演就好。"),
                     color = Palette.TheaterText.copy(alpha = 0.75f),
                     fontSize = 15.sp,
                     lineHeight = 23.sp,
@@ -954,17 +954,17 @@ private fun TheaterDialogs(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Palette.Accent, contentColor = Color.White,
                         ),
-                    ) { Text("继续演") }
+                    ) { Text(t("继续演")) }
                     OutlinedButton(
                         onClick = { onEndShow(true) },
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(16.dp),
-                    ) { Text("结束，余韵带入日常") }
+                    ) { Text(t("结束，余韵带入日常")) }
                     OutlinedButton(
                         onClick = { onEndShow(false) },
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(16.dp),
-                    ) { Text("结束，就留在剧场") }
+                    ) { Text(t("结束，就留在剧场")) }
                 }
             },
         )
@@ -972,7 +972,7 @@ private fun TheaterDialogs(
 
     afterglow?.let { glow ->
         ThemedDialog(
-            title = "余韵",
+            title = t("余韵"),
             onDismiss = onCloseAfterglow,
             dark = true,
             content = {
@@ -993,7 +993,7 @@ private fun TheaterDialogs(
                         containerColor = Palette.Accent,
                         contentColor = Color.White,
                     ),
-                ) { Text("回到日常") }
+                ) { Text(t("回到日常")) }
             },
         )
     }
@@ -1017,7 +1017,7 @@ private fun TheaterStageHeader(
         Column(Modifier.weight(1f)) {
             // 标题不再截断，长标题换行完整显示。
             Text(
-                "${character.name} · ${current.title.ifBlank { "小剧场" }}",
+                "${character.name} · ${current.title.ifBlank { t("小剧场") }}",
                 style = MaterialTheme.typography.titleMedium,
                 color = palette.text,
             )
@@ -1031,11 +1031,11 @@ private fun TheaterStageHeader(
         }
         // 顶部只留「离开 / 落幕」：离开保留续演，落场景走确认。
         TextButton(onClick = { onLeave() }, enabled = !ending) {
-            Text("离开", color = palette.text.copy(alpha = 0.7f))
+            Text(t("离开"), color = palette.text.copy(alpha = 0.7f))
         }
         TextButton(onClick = { onConfirmEnd() }, enabled = !ending && !sending) {
             Text(
-                if (ending) "正在落幕…" else "落幕",
+                if (ending) t("正在落幕…") else t("落幕"),
                 color = Palette.Accent,
             )
         }
@@ -1063,7 +1063,7 @@ private fun TheaterStatusPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (statusExpanded) "状态栏" else
+                    if (statusExpanded) t("状态栏") else
                         statusFields.take(3).joinToString(" · ") { "${it.label} ${it.value}" },
                     color = Palette.Accent,
                     style = MaterialTheme.typography.labelMedium,
@@ -1071,7 +1071,7 @@ private fun TheaterStatusPanel(
                     maxLines = 1,
                 )
                 Text(
-                    if (statusExpanded) "收起 ▴" else "展开 ▾",
+                    if (statusExpanded) t("收起 ▴") else t("展开 ▾"),
                     color = palette.text.copy(alpha = 0.6f),
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1101,7 +1101,7 @@ private fun TheaterStatusRow(palette: TheaterPalette, field: StatusField) {
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                field.label.ifBlank { "状态" },
+                field.label.ifBlank { t("状态") },
                 color = palette.text.copy(alpha = 0.6f),
                 fontSize = 12.sp,
                 modifier = Modifier.width(72.dp),
@@ -1217,7 +1217,7 @@ private fun TheaterStageLines(
                     }
                 } else {
                     Text(
-                        if (ending) "正在落幕…" else "${character.pronoun}在入戏…",
+                        if (ending) t("正在落幕…") else "${character.pronoun}在入戏…",
                         color = palette.text.copy(alpha = 0.6f),
                         fontFamily = FontFamily.Serif,
                         fontSize = 15.sp,
@@ -1381,7 +1381,7 @@ private fun TheaterFailedRetry(palette: TheaterPalette, failedText: String?, sen
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "上一句没接上，台词还留着。",
+                t("上一句没接上，台词还留着。"),
                 color = palette.text.copy(alpha = 0.7f),
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f),
@@ -1394,7 +1394,7 @@ private fun TheaterFailedRetry(palette: TheaterPalette, failedText: String?, sen
                     contentColor = palette.text,
                     containerColor = palette.card,
                 ),
-            ) { Text("重试发送") }
+            ) { Text(t("重试发送")) }
         }
     }
 }
@@ -1405,7 +1405,7 @@ private fun TheaterChoices(palette: TheaterPalette, choices: List<String>, sendi
     if (sending && !ending) {
         // 0.1.14：正文出完、选项还没到时先占位，不让底部突然多出一截。
         Text(
-            "你可以这样说，或这样做",
+            t("你可以这样说，或这样做"),
             color = palette.text.copy(alpha = 0.6f),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -1422,7 +1422,7 @@ private fun TheaterChoices(palette: TheaterPalette, choices: List<String>, sendi
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Text(
-                    if (it == 0) "选项正在生成…" else "　",
+                    if (it == 0) t("选项正在生成…") else "　",
                     color = palette.text.copy(alpha = 0.45f),
                     fontFamily = FontFamily.Serif,
                     fontSize = 15.sp,
@@ -1434,7 +1434,7 @@ private fun TheaterChoices(palette: TheaterPalette, choices: List<String>, sendi
     }
     if (!sending && !ending && choices.isNotEmpty()) {
         Text(
-            "你可以这样说，或这样做",
+            t("你可以这样说，或这样做"),
             color = palette.text.copy(alpha = 0.6f),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -1485,14 +1485,14 @@ private fun TheaterInputRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TheaterSmallButton(
-            label = if (choicesOn) "选项 · 开" else "选项 · 关",
+            label = if (choicesOn) t("选项 · 开") else t("选项 · 关"),
             active = choicesOn,
             textColor = palette.text,
             cardColor = palette.card,
             onClick = onToggleChoices,
         )
         TheaterSmallButton(
-            label = if (warmPaper) "深茶墨" else "暖纸",
+            label = if (warmPaper) t("深茶墨") else t("暖纸"),
             active = warmPaper,
             textColor = palette.text,
             cardColor = palette.card,
@@ -1506,7 +1506,7 @@ private fun TheaterInputRow(
             modifier = Modifier.weight(1f),
             placeholder = {
                 Text(
-                    "写你的台词或动作…",
+                    t("写你的台词或动作…"),
                     color = palette.text.copy(alpha = 0.45f),
                 )
             },
@@ -1536,6 +1536,6 @@ private fun TheaterInputRow(
                 disabledContentColor = palette.sendDisabledContent,
             ),
             shape = RoundedCornerShape(22.dp),
-        ) { Text("发送") }
+        ) { Text(t("发送")) }
     }
 }

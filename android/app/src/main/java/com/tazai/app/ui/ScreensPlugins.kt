@@ -117,7 +117,7 @@ fun PluginsScreen(
                     loadError = null
                 }
                 .onFailure {
-                    val message = friendlyError(it, "扩展包列表加载失败。")
+                    val message = friendlyError(it, t("扩展包列表加载失败。"))
                     if (plugins.isEmpty()) loadError = message else showMessage(message)
                 }
             loading = false
@@ -141,7 +141,7 @@ fun PluginsScreen(
                 // 先按字节读入（上限 40MB）：zip 容器走解包，JSON 走原路。
                 val bytes = withContext(Dispatchers.IO) {
                     val stream = context.contentResolver.openInputStream(uri)
-                        ?: throw IllegalArgumentException("这个文件打不开，请确认选对了文件。")
+                        ?: throw IllegalArgumentException(t("这个文件打不开，请确认选对了文件。"))
                     stream.use { input ->
                         val out = java.io.ByteArrayOutputStream()
                         val buf = ByteArray(8192)
@@ -152,7 +152,7 @@ fun PluginsScreen(
                             total += n
                             if (total > 40L * 1024 * 1024) {
                                 throw IllegalArgumentException(
-                                    "这个插件包太大了（超过 40MB），请确认选对了文件。"
+                                    t("这个插件包太大了（超过 40MB），请确认选对了文件。")
                                 )
                             }
                             out.write(buf, 0, n)
@@ -180,8 +180,8 @@ fun PluginsScreen(
                         runCatching { JSONObject(zip.pluginJson.trim().trimStart('\uFEFF')) }
                             .getOrElse {
                                 throw IllegalArgumentException(
-                                    "这个 zip 里的包说明读不出来，请确认是《朝守暮候》扩展包。" +
-                                        "Markdown 内容包也要带 JSON 的包说明。"
+                                    t("这个 zip 里的包说明读不出来，请确认是《朝守暮候》扩展包。") +
+                                        t("Markdown 内容包也要带 JSON 的包说明。")
                                 )
                             }
                     }
@@ -195,7 +195,7 @@ fun PluginsScreen(
                 } else {
                     if (bytes.size > MAX_PLUGIN_BYTES) {
                         throw IllegalArgumentException(
-                            "这个插件包太大了（超过 16MB），请确认选对了文件。"
+                            t("这个插件包太大了（超过 16MB），请确认选对了文件。")
                         )
                     }
                     val text = bytes.toString(Charsets.UTF_8)
@@ -203,9 +203,9 @@ fun PluginsScreen(
                         runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
                             .getOrElse {
                                 throw IllegalArgumentException(
-                                    "这个文件读不出来，请确认是《朝守暮候》扩展包 JSON 或 zip。" +
-                                        "单个 Markdown 文件不能直接装，请选打包好的 zip" +
-                                        "（里面带 JSON 包说明和 Markdown 内容）。"
+                                    t("这个文件读不出来，请确认是《朝守暮候》扩展包 JSON 或 zip。") +
+                                        t("单个 Markdown 文件不能直接装，请选打包好的 zip") +
+                                        t("（里面带 JSON 包说明和 Markdown 内容）。")
                                 )
                             }
                     }
@@ -226,7 +226,7 @@ fun PluginsScreen(
                     preview = pv
                 }
             }.onFailure {
-                showMessage(friendlyError(it, "扩展包读不出来。"))
+                showMessage(friendlyError(it, t("扩展包读不出来。")))
             }
             busy = false
         }
@@ -245,8 +245,8 @@ fun PluginsScreen(
             if (text != null) {
                 scope.launch {
                     runCatching { writeUriTextSafely(context, uri, text) }
-                        .onSuccess { showMessage("插件包已导出，可以分享给别人导入。") }
-                        .onFailure { showMessage(friendlyError(it, "导出失败。")) }
+                        .onSuccess { showMessage(t("插件包已导出，可以分享给别人导入。")) }
+                        .onFailure { showMessage(friendlyError(it, t("导出失败。"))) }
                 }
             }
         },
@@ -258,19 +258,19 @@ fun PluginsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("已导入的扩展包", "按类切换查看；点「导入」选文件添加新包", onBack)
+            ScreenHeader(t("已导入的扩展包"), t("按类切换查看；点「导入」选文件添加新包"), onBack)
             SettingsSectionCard(
-                "导入新包", "直接选文件；导入前会先校验，校验不过不会改动现有数据",
+                t("导入新包"), t("直接选文件；导入前会先校验，校验不过不会改动现有数据"),
                 highlighted = section == "import",
             ) {
-                Text("扩展包是什么", style = MaterialTheme.typography.titleMedium)
+                Text(t("扩展包是什么"), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "扩展包分四类：角色扩展（导入后一位新 TA 入住，不覆盖已养成的 TA）、剧情扩展（剧场场景与连载）、" +
-                        "生活扩展（世界书、生活事件与模板）、功能扩展；规则包单独一类。都不带可执行代码，" +
-                        "内容也可以是 Markdown 文档（打包在 zip 里，包说明仍是 JSON）。导入前先给你看包里有什么、" +
-                        "给谁用，你确认了才装；指令类内容默认不生效，你勾选了才开。角色扩展入住后不在下面列表里，" +
-                        "删 TA 走角色自己的删除；其他扩展卸载会删掉包带进来的全部内容，你自己建的和角色卡的内容不受影响。",
+                    t("扩展包分四类：角色扩展（导入后一位新 TA 入住，不覆盖已养成的 TA）、剧情扩展（剧场场景与连载）、") +
+                        t("生活扩展（世界书、生活事件与模板）、功能扩展；规则包单独一类。都不带可执行代码，") +
+                        t("内容也可以是 Markdown 文档（打包在 zip 里，包说明仍是 JSON）。导入前先给你看包里有什么、") +
+                        t("给谁用，你确认了才装；指令类内容默认不生效，你勾选了才开。角色扩展入住后不在下面列表里，") +
+                        t("删 TA 走角色自己的删除；其他扩展卸载会删掉包带进来的全部内容，你自己建的和角色卡的内容不受影响。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(14.dp))
@@ -278,7 +278,7 @@ fun PluginsScreen(
                     onClick = { if (!busy) importPicker() },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text(if (busy) "正在读取…" else "导入扩展包") }
+                ) { Text(if (busy) t("正在读取…") else t("导入扩展包")) }
             }
         }
         item {
@@ -294,47 +294,47 @@ fun PluginsScreen(
                         Button(
                             onClick = { typeFilter = t },
                             colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                        ) { Text("$t $count") }
+                        ) { Text("${LangStore.translate(t)} $count") }
                     } else {
-                        OutlinedButton(onClick = { typeFilter = t }) { Text("$t $count") }
+                        OutlinedButton(onClick = { typeFilter = t }) { Text("${LangStore.translate(t)} $count") }
                     }
                 }
             }
             Text(
-                "角色扩展入住后就是一位 TA，在手账里管理，不出现在这里。",
+                t("角色扩展入住后就是一位 TA，在手账里管理，不出现在这里。"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
         }
         item { PluginPackEditor(showMessage) }
         when {
-            loading -> item { LoadingRow("正在打开扩展包…") }
+            loading -> item { LoadingRow(t("正在打开扩展包…")) }
             loadError != null -> item {
-                EmptyState("扩展包没加载出来", loadError ?: "")
+                EmptyState(t("扩展包没加载出来"), loadError ?: "")
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = { loading = true; reload() }) { Text("再试一次") }
+                OutlinedButton(onClick = { loading = true; reload() }) { Text(t("再试一次")) }
             }
             typeFilter == "角色" -> item {
                 SettingsSectionCard(
-                    "角色扩展", "导入后会创建一个新的 TA，不会覆盖已经在生活的 TA",
+                    t("角色扩展"), t("导入后会创建一个新的 TA，不会覆盖已经在生活的 TA"),
                     highlighted = section == "character",
                 ) {
                     Text(
-                        "还没有角色扩展包待导入。角色扩展入住后就是一位 TA，" +
-                            "在手账里管理，不出现在这里；点上方「导入扩展包」选角色包文件入住。",
+                        t("还没有角色扩展包待导入。角色扩展入住后就是一位 TA，") +
+                            t("在手账里管理，不出现在这里；点上方「导入扩展包」选角色包文件入住。"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                 }
             }
             plugins.isEmpty() -> item {
-                EmptyState("还没装扩展包", "导入剧情或生活扩展后，它的场景会出现在小剧场选场景页，世界书会参与对话；角色扩展导入后直接入住成新 TA。")
+                EmptyState(t("还没装扩展包"), t("导入剧情或生活扩展后，它的场景会出现在小剧场选场景页，世界书会参与对话；角色扩展导入后直接入住成新 TA。"))
             }
             plugins.none { it.inPluginCategory(typeFilter) } -> item {
                 EmptyState(
-                    "这类还没装包",
+                    t("这类还没装包"),
                     if (typeFilter == "规则") {
-                        "规则包装好后会出现在这里，和剧情、生活包分开管。"
+                        t("规则包装好后会出现在这里，和剧情、生活包分开管。")
                     } else {
-                        "点上方「导入扩展包」选文件添加。"
+                        t("点上方「导入扩展包」选文件添加。")
                     },
                 )
             }
@@ -354,7 +354,7 @@ fun PluginsScreen(
                             runCatching {
                                 Api.pluginSetCharacterEnabled(plugin.id, characterId, enabled)
                             }.onSuccess { reload() }
-                                .onFailure { showMessage(friendlyError(it, "开关没改成。")) }
+                                .onFailure { showMessage(friendlyError(it, t("开关没改成。"))) }
                         }
                     },
                     onInstructionToggle = { instructionId, enabled ->
@@ -366,7 +366,7 @@ fun PluginsScreen(
                         scope.launch {
                             runCatching { Api.pluginSetInstructions(plugin.id, next) }
                                 .onSuccess { reload() }
-                                .onFailure { showMessage(friendlyError(it, "词包开关没改成。")) }
+                                .onFailure { showMessage(friendlyError(it, t("词包开关没改成。"))) }
                         }
                     },
                     onApplyStatusTemplate = { templateId, characterId ->
@@ -378,7 +378,7 @@ fun PluginsScreen(
                                     "已应用：新增 $added 个状态字段" +
                                         if (skipped > 0) "，同名跳过 $skipped 个。" else "。"
                                 )
-                            }.onFailure { showMessage(friendlyError(it, "应用失败。")) }
+                            }.onFailure { showMessage(friendlyError(it, t("应用失败。"))) }
                         }
                     },
                     onExport = {
@@ -388,7 +388,7 @@ fun PluginsScreen(
                                     exportText = pkg.toString(2)
                                     exportCreator("${plugin.name}-插件包.json")
                                 }
-                                .onFailure { showMessage(friendlyError(it, "导出失败。")) }
+                                .onFailure { showMessage(friendlyError(it, t("导出失败。"))) }
                         }
                     },
                     onUninstall = { uninstallTarget = plugin },
@@ -441,7 +441,7 @@ fun PluginsScreen(
                                         enabledCharacterIds.isEmpty() &&
                                             !pv.isThemeOnlyPreview() ->
                                             "「${pv.name}」装好了，还没给任何 TA 打开，" +
-                                                "去下面管理里开。"
+                                                t("去下面管理里开。")
                                         pv.alreadyInstalled ->
                                             "插件已更新到 ${pv.version}。"
                                         else -> "插件「${pv.name}」装好了。"
@@ -453,7 +453,7 @@ fun PluginsScreen(
                                 scope.launch { ThemeStore.refresh(context) }
                             }
                             .onFailure {
-                                showMessage(friendlyError(it, "安装失败，原有数据没动。"))
+                                showMessage(friendlyError(it, t("安装失败，原有数据没动。")))
                             }
                         busy = false
                     }
@@ -502,7 +502,7 @@ fun PluginsScreen(
                             charBody = null
                             mismatchAck = null
                         }
-                        .onFailure { showMessage(friendlyError(it, "入住失败，原有数据没动。")) }
+                        .onFailure { showMessage(friendlyError(it, t("入住失败，原有数据没动。"))) }
                     busy = false
                 }
             },
@@ -512,10 +512,10 @@ fun PluginsScreen(
     uninstallTarget?.let { target ->
         ConfirmDialog(
             title = "卸载「${target.name}」？",
-            text = "这个包带进来的场景、世界书、词包、模板、场景图附件和连载进度会被全部删除。" +
-                "已经应用到角色身上的状态字段会保留（剧场级字段没装时不再显示）。" +
-                "聊天和剧场记录不会删，你自己建的内容和角色卡内容不受影响。",
-            confirmLabel = "卸载并删除",
+            text = t("这个包带进来的场景、世界书、词包、模板、场景图附件和连载进度会被全部删除。") +
+                t("已经应用到角色身上的状态字段会保留（剧场级字段没装时不再显示）。") +
+                t("聊天和剧场记录不会删，你自己建的内容和角色卡内容不受影响。"),
+            confirmLabel = t("卸载并删除"),
             danger = true,
             onDismiss = { uninstallTarget = null },
             onConfirm = {
@@ -523,12 +523,12 @@ fun PluginsScreen(
                 scope.launch {
                     runCatching { Api.pluginUninstall(target.id) }
                         .onSuccess {
-                            showMessage("插件已卸载，它的数据已删除。")
+                            showMessage(t("插件已卸载，它的数据已删除。"))
                             reload()
                             // 主题包被卸：正在用的主题自动退回暖纸/深茶墨。
                             scope.launch { ThemeStore.refresh(context) }
                         }
-                        .onFailure { showMessage(friendlyError(it, "卸载失败。")) }
+                        .onFailure { showMessage(friendlyError(it, t("卸载失败。"))) }
                 }
             },
         )
@@ -586,7 +586,7 @@ private fun PluginCard(
                 )
             }
             TextButton(onClick = onToggleExpand) {
-                Text(if (expanded) "收起" else "管理")
+                Text(if (expanded) t("收起") else t("管理"))
             }
         }
         if (expanded) {
@@ -610,7 +610,7 @@ private fun PluginCardDetail(
 ) {
     Spacer(Modifier.height(10.dp))
     if (plugin.instructions.isNotEmpty()) {
-        Text("词包（指令内容）", style = MaterialTheme.typography.titleSmall)
+        Text(t("词包（指令内容）"), style = MaterialTheme.typography.titleSmall)
         plugin.instructions.forEach { instruction ->
             SwitchRow(
                 title = instruction.name,
@@ -628,19 +628,19 @@ private fun PluginCardDetail(
         val scoped = scopedPluginCharacters(plugin.characters)
         if (scoped.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            Text("对哪些角色生效", style = MaterialTheme.typography.titleSmall)
+            Text(t("对哪些角色生效"), style = MaterialTheme.typography.titleSmall)
             if (plugin.appliesTo?.mode == "character_packages" ||
                 plugin.appliesTo?.mode == "selected"
             ) {
                 Text(
-                    "只列这个包范围内的 TA，范围外的不生效。",
+                    t("只列这个包范围内的 TA，范围外的不生效。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
             scoped.forEach { character ->
                 SwitchRow(
                     title = character.name.ifBlank { "角色 ${character.characterId}" },
-                    hint = if (character.enabled) "对 TA 生效" else "已对 TA 关闭",
+                    hint = if (character.enabled) t("对 TA 生效") else t("已对 TA 关闭"),
                     checked = character.enabled,
                     enabled = !busy,
                 ) { enabled -> onCharacterToggle(character.characterId, enabled) }
@@ -649,7 +649,7 @@ private fun PluginCardDetail(
     }
     if (plugin.personalityTemplates.isNotEmpty()) {
         Spacer(Modifier.height(6.dp))
-        Text("性格模板", style = MaterialTheme.typography.titleSmall)
+        Text(t("性格模板"), style = MaterialTheme.typography.titleSmall)
         plugin.personalityTemplates.forEach { template ->
             Text(
                 "· ${template.name}" +
@@ -658,13 +658,13 @@ private fun PluginCardDetail(
             )
         }
         Text(
-            "性格模板已存好，捏新角色时可以在顶部选用填充。",
+            t("性格模板已存好，捏新角色时可以在顶部选用填充。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
     }
     if (plugin.statusTemplates.isNotEmpty()) {
         Spacer(Modifier.height(6.dp))
-        Text("状态字段模板", style = MaterialTheme.typography.titleSmall)
+        Text(t("状态字段模板"), style = MaterialTheme.typography.titleSmall)
         plugin.statusTemplates.forEach { template ->
             StatusTemplateRow(plugin, template.id, template.name, template.detail, busy) {
                 characterId -> onApplyStatusTemplate(template.id, characterId)
@@ -673,9 +673,9 @@ private fun PluginCardDetail(
     }
     Spacer(Modifier.height(12.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(onClick = onExport, enabled = !busy) { Text("导出分享") }
+        OutlinedButton(onClick = onExport, enabled = !busy) { Text(t("导出分享")) }
         OutlinedButton(onClick = onUninstall, enabled = !busy) {
-            Text("卸载", color = Palette.Danger)
+            Text(t("卸载"), color = Palette.Danger)
         }
     }
 }
@@ -700,7 +700,7 @@ private fun StatusTemplateRow(
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
             }
         }
-        TextButton(onClick = { picking = true }, enabled = !busy) { Text("应用到角色") }
+        TextButton(onClick = { picking = true }, enabled = !busy) { Text(t("应用到角色")) }
     }
     if (picking) {
         ThemedDialog(
@@ -710,7 +710,7 @@ private fun StatusTemplateRow(
                 Column {
                     val scoped = scopedPluginCharacters(plugin.characters)
                     if (scoped.isEmpty()) {
-                        Text("这个包范围内还没有角色。", color = Palette.Muted)
+                        Text(t("这个包范围内还没有角色。"), color = Palette.Muted)
                     }
                     scoped.forEach { character ->
                         TextButton(onClick = {
@@ -721,14 +721,14 @@ private fun StatusTemplateRow(
                         }
                     }
                     Text(
-                        "同名字段会跳过，不覆盖角色已有的值。应用后字段归角色自己，卸载插件不会删。",
+                        t("同名字段会跳过，不覆盖角色已有的值。应用后字段归角色自己，卸载插件不会删。"),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                 }
             },
             buttons = {
                 DialogButtons(
-                    confirmLabel = "知道了",
+                    confirmLabel = t("知道了"),
                     onDismiss = { picking = false },
                     onConfirm = { picking = false },
                 )
@@ -738,7 +738,7 @@ private fun StatusTemplateRow(
 }
 
 private fun instructionHint(instruction: PluginInstruction): String {
-    val kind = if (instruction.kind == "instruction") "指令词包" else "文风词包"
+    val kind = if (instruction.kind == "instruction") t("指令词包") else t("文风词包")
     return "$kind · ${instruction.level}"
 }
 
@@ -779,7 +779,7 @@ private fun PluginImportConfirmDialog(
                 InitialMemoriesSection(preview.initialMemories)
                 if (themeOnly) {
                     Spacer(Modifier.height(12.dp))
-                    Text("给谁用", style = MaterialTheme.typography.titleSmall)
+                    Text(t("给谁用"), style = MaterialTheme.typography.titleSmall)
                     ThemeBindingHint()
                 } else {
                     PluginScopePicker(preview, characters, selectedCharacters)
@@ -789,7 +789,7 @@ private fun PluginImportConfirmDialog(
         },
         buttons = {
             DialogButtons(
-                confirmLabel = if (busy) "正在安装…" else if (preview.alreadyInstalled) "覆盖更新" else "安装",
+                confirmLabel = if (busy) t("正在安装…") else if (preview.alreadyInstalled) t("覆盖更新") else t("安装"),
                 onDismiss = onDismiss,
                 onConfirm = {
                     onConfirm(checked.toList(), selectedCharacters.toList())
@@ -815,16 +815,16 @@ private fun PluginPackEditor(showMessage: (String) -> Unit) {
         }
     }
     if (!installed) return
-    SectionTitle("插件包词包")
+    SectionTitle(t("插件包词包"))
     PaperCard {
         Text(
-            "来自已装插件包的剧场级词包，与角色资料页的剧场提示词共存、互不覆盖。" +
-                "只在小剧场演出时生效，日常聊天永远不读。",
+            t("来自已装插件包的剧场级词包，与角色资料页的剧场提示词共存、互不覆盖。") +
+                t("只在小剧场演出时生效，日常聊天永远不读。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
         LabeledField(
-            "词包内容", promptPack, { promptPack = it },
-            "把剧场级词包内容粘在这里",
+            t("词包内容"), promptPack, { promptPack = it },
+            t("把剧场级词包内容粘在这里"),
             singleLine = false, minLines = 5,
         )
         Spacer(Modifier.height(10.dp))
@@ -833,12 +833,12 @@ private fun PluginPackEditor(showMessage: (String) -> Unit) {
                 scope.launch {
                     runCatching {
                         Api.putSettings(JSONObject().put("prompt_pack", promptPack))
-                    }.onSuccess { promptPack = it.promptPack; showMessage("词包保存好了。") }
-                        .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+                    }.onSuccess { promptPack = it.promptPack; showMessage(t("词包保存好了。")) }
+                        .onFailure { showMessage(friendlyError(it, t("保存失败。"))) }
                 }
             },
             colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-        ) { Text("保存词包") }
+        ) { Text(t("保存词包")) }
     }
 }
 
@@ -852,7 +852,7 @@ private fun CharacterExtensionConfirmDialog(
         com.tazai.app.data.ModeSwitches) -> Unit,
 ) {
     var relationship by remember(preview.name) {
-        mutableStateOf(preview.relationshipSuggestion.ifBlank { "陌生人" })
+        mutableStateOf(preview.relationshipSuggestion.ifBlank { t("陌生人") })
     }
     var mode by remember { mutableStateOf("long") }
     var modeSwitches by remember {
@@ -871,14 +871,14 @@ private fun CharacterExtensionConfirmDialog(
                 CharacterExtensionMeta(preview)
                 Spacer(Modifier.height(12.dp))
                 LabeledField(
-                    "你们的关系起点", relationship, { relationship = it },
-                    "比如 陌生人、朋友、恋人、青梅竹马",
+                    t("你们的关系起点"), relationship, { relationship = it },
+                    t("比如 陌生人、朋友、恋人、青梅竹马"),
                 )
                 Spacer(Modifier.height(6.dp))
                 GenderDropdown(gender, { gender = it })
                 if (gender.isBlank()) {
                     Text(
-                        "这个包没写明性别，选一个才能入住，不会默认按「女」。",
+                        t("这个包没写明性别，选一个才能入住，不会默认按「女」。"),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
                     )
                 }
@@ -886,7 +886,7 @@ private fun CharacterExtensionConfirmDialog(
                 ModePicker(mode, modeSwitches, { m, sw -> mode = m; modeSwitches = sw })
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "下面三项默认关，勾选才生效：",
+                    t("下面三项默认关，勾选才生效："),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 if (preview.theaterRulesChars > 0) {
@@ -898,7 +898,7 @@ private fun CharacterExtensionConfirmDialog(
                 if (preview.statusLabels.isNotEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(enableStatus, { enableStatus = it })
-                        Text("状态字段（演出时显示状态栏）")
+                        Text(t("状态字段（演出时显示状态栏）"))
                     }
                 }
                 if (preview.regexCount > 0) {
@@ -911,7 +911,7 @@ private fun CharacterExtensionConfirmDialog(
         },
         buttons = {
             DialogButtons(
-                confirmLabel = if (busy) "正在入住…" else "确认入住",
+                confirmLabel = if (busy) t("正在入住…") else t("确认入住"),
                 onDismiss = onDismiss,
                 onConfirm = {
                     onConfirm(
@@ -932,7 +932,7 @@ private fun CharacterExtensionMeta(preview: CharacterExtensionPreview) {
     val meta = listOf(
         preview.gender.takeIf { it.isNotBlank() } ?: "",
         preview.age?.let { "$it 岁" } ?: "",
-        if (preview.hasAvatar) "带头像" else "无头像",
+        if (preview.hasAvatar) t("带头像") else t("无头像"),
     ).filter { it.isNotBlank() }.joinToString(" · ")
     Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
     Spacer(Modifier.height(3.dp))
@@ -952,7 +952,7 @@ Text(
 if (preview.statusLabels.isNotEmpty()) {
     Spacer(Modifier.height(6.dp))
     Text(
-        "状态字段：" + preview.statusLabels.joinToString("、"),
+        t("状态字段：") + preview.statusLabels.joinToString("、"),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
 }
@@ -1008,7 +1008,7 @@ private fun PluginImportMeta(
 Spacer(Modifier.height(10.dp))
 Text(
     // 条目数以后端预览校验为准（Markdown 内容包也一样）。
-    "包里有：" + preview.countsText(),
+    t("包里有：") + preview.countsText(),
     style = MaterialTheme.typography.bodyMedium,
 )
 if (markdownCount > 0 && preview.markdownCount == 0) {
@@ -1047,9 +1047,9 @@ private fun PluginInstructionList(
 ) {
     if (instructions.isNotEmpty()) {
         Spacer(Modifier.height(14.dp))
-        Text("指令内容（词包）", style = MaterialTheme.typography.titleSmall)
+        Text(t("指令内容（词包）"), style = MaterialTheme.typography.titleSmall)
         Text(
-            "词包会直接影响角色说话方式，默认不生效。你确认内容没问题再勾选开启，装好后也能在管理里改。",
+            t("词包会直接影响角色说话方式，默认不生效。你确认内容没问题再勾选开启，装好后也能在管理里改。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
         instructions.forEach { instruction ->

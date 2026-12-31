@@ -28,19 +28,19 @@ fun IdentityFields(
     onPronounChange: (String) -> Unit,
     intro: String,
     onIntroChange: (String) -> Unit,
-    introLabel: String = "一句话设定（选填）",
-    introHint: String = "比如：夜里睡不着的人，喜欢被惦记",
+    introLabel: String = t("一句话设定（选填）"),
+    introHint: String = t("比如：夜里睡不着的人，喜欢被惦记"),
 ) {
     Column {
         Spacer(Modifier.height(6.dp))
-        Text("性别", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
+        Text(t("性别"), style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         ChoiceChips(USER_GENDERS, userGenderLabel(gender)) { label ->
             onGenderChange(userGenderValue(label))
         }
         LabeledField(
-            "代词（选填）", pronoun, { onPronounChange(it.take(12)) },
-            "比如：她 / 他 / TA，不填按性别自动",
+            t("代词（选填）"), pronoun, { onPronounChange(it.take(12)) },
+            t("比如：她 / 他 / TA，不填按性别自动"),
         )
         LabeledField(
             introLabel, intro, { onIntroChange(it.take(200)) }, introHint,
@@ -60,13 +60,13 @@ fun GenderConfirmDialog(
     onDismiss: () -> Unit,
 ) {
     ThemedDialog(
-        title = "确认性别",
+        title = t("确认性别"),
         onDismiss = onDismiss,
         content = {
             Column {
                 Text(
-                    "没能从设定里判出「${characterName.ifBlank { "这位 TA" }}」的性别。" +
-                        "选一个再继续，之后在角色资料里还能改；不选不会按「女」处理。",
+                    "没能从设定里判出「${characterName.ifBlank { t("这位 TA") }}」的性别。" +
+                        t("选一个再继续，之后在角色资料里还能改；不选不会按「女」处理。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -75,8 +75,8 @@ fun GenderConfirmDialog(
         },
         buttons = {
             DialogButtons(
-                confirmLabel = "先不选",
-                dismissLabel = "返回",
+                confirmLabel = t("先不选"),
+                dismissLabel = t("返回"),
                 onDismiss = onDismiss,
                 onConfirm = onDismiss,
             )

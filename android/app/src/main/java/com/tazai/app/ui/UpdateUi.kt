@@ -309,38 +309,38 @@ private fun UpdateGhostButton(label: String, onClick: () -> Unit) {
 private fun UpdateCheckingBody(onCancel: () -> Unit) {
     val context = LocalContext.current
     UpdateIconTile("↻")
-    UpdateTitle("正在检查更新…")
+    UpdateTitle(t("正在检查更新…"))
     UpdateSub("当前版本 v${AppUpdate.currentVersionName(context)}")
     Spacer(Modifier.height(16.dp))
-    UpdateGhostButton("取消", onCancel)
+    UpdateGhostButton(t("取消"), onCancel)
 }
 
 @Composable
 private fun UpdateLatestBody(onDismiss: () -> Unit) {
     val context = LocalContext.current
     UpdateIconTile("✓", ok = true)
-    UpdateTitle("已是最新版本")
+    UpdateTitle(t("已是最新版本"))
     UpdateSub(
         "当前版本 v${AppUpdate.currentVersionName(context)}，暂时没有更新。\n" +
-            "有新版时点这里就能直接下载。",
+            t("有新版时点这里就能直接下载。"),
     )
     Spacer(Modifier.height(20.dp))
-    UpdatePrimaryButton("知道了") { onDismiss() }
+    UpdatePrimaryButton(t("知道了")) { onDismiss() }
 }
 
 @Composable
 private fun UpdateFailedBody(onRetry: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     UpdateIconTile("⚠", warn = true)
-    UpdateTitle("检查失败")
+    UpdateTitle(t("检查失败"))
     UpdateSub(
         "没连上更新服务器，可能是网络不稳。\n" +
             "当前版本 v${AppUpdate.currentVersionName(context)} 不受影响。",
     )
     Spacer(Modifier.height(20.dp))
-    UpdatePrimaryButton("重试") { onRetry() }
+    UpdatePrimaryButton(t("重试")) { onRetry() }
     Spacer(Modifier.height(8.dp))
-    UpdateGhostButton("关闭", onDismiss)
+    UpdateGhostButton(t("关闭"), onDismiss)
 }
 
 /** 有新版：版本号变化 + 更新内容 + 下载安装（进度/许可/失败都在卡内）。 */
@@ -364,7 +364,7 @@ private fun UpdateNewBody(
     }
 
     UpdateIconTile("↓")
-    UpdateTitle("发现新版本")
+    UpdateTitle(t("发现新版本"))
     Spacer(Modifier.height(10.dp))
     Row(
         Modifier.fillMaxWidth(),
@@ -400,7 +400,7 @@ private fun UpdateNewBody(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             Text(
-                "更新内容",
+                t("更新内容"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
             Spacer(Modifier.height(4.dp))
@@ -428,8 +428,8 @@ private fun UpdateNewBody(
     if (needPermission) {
         Spacer(Modifier.height(12.dp))
         Text(
-            "还差一步：系统需要你允许《朝守暮候》安装应用。" +
-                "点下面按钮去开启，回来再点「下载安装」。",
+            t("还差一步：系统需要你允许《朝守暮候》安装应用。") +
+                t("点下面按钮去开启，回来再点「下载安装」。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
         )
@@ -437,15 +437,15 @@ private fun UpdateNewBody(
 
     Spacer(Modifier.height(20.dp))
     if (needPermission) {
-        UpdatePrimaryButton("去开启许可") {
+        UpdatePrimaryButton(t("去开启许可")) {
             AppUpdate.openInstallPermissionSettings(context)
         }
     } else {
         UpdatePrimaryButton(
             label = if (downloading) {
                 if (progress >= 0f) "正在下载… ${(progress * 100).toInt()}%"
-                else "正在下载…"
-            } else "下载安装",
+                else t("正在下载…")
+            } else t("下载安装"),
             enabled = !downloading,
             progress = if (downloading) progress else null,
         ) {
@@ -463,18 +463,18 @@ private fun UpdateNewBody(
                     setDownloading(false)
                     runCatching { AppUpdate.installApk(context, file) }
                         .onSuccess { onDismiss() }
-                        .onFailure { error = "没能打开系统安装器，请稍后再试。" }
+                        .onFailure { error = t("没能打开系统安装器，请稍后再试。") }
                 }.onFailure {
                     setDownloading(false)
                     if (it !is kotlinx.coroutines.CancellationException) {
-                        error = friendlyError(it, "下载失败，稍后再试。")
+                        error = friendlyError(it, t("下载失败，稍后再试。"))
                     }
                 }
             }
         }
     }
     Spacer(Modifier.height(8.dp))
-    UpdateGhostButton(if (downloading) "取消下载" else "稍后再说") {
+    UpdateGhostButton(if (downloading) t("取消下载") else t("稍后再说")) {
         if (downloading) {
             downloadJob?.cancel()
             setDownloading(false)
@@ -485,7 +485,7 @@ private fun UpdateNewBody(
     }
     Spacer(Modifier.height(10.dp))
     Text(
-        "覆盖安装不丢数据" + if (info.sizeBytes > 0) {
+        t("覆盖安装不丢数据") + if (info.sizeBytes > 0) {
             " · 安装包约 ${"%.0f".format(info.sizeBytes / 1024.0 / 1024.0)} MB"
         } else "",
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
@@ -509,12 +509,12 @@ private fun AutoUpdateCheckRow() {
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                "自动检查更新",
+                t("自动检查更新"),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "打开应用时查一轮，有新版才弹窗",
+                t("打开应用时查一轮，有新版才弹窗"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
         }
