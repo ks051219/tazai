@@ -1821,6 +1821,9 @@ data class PluginCharacterState(
     val characterId: Long,
     val name: String,
     val enabled: Boolean,
+    // 0.2.0：是否在包声明的适用范围内；后端没标为 null（照列），
+    // 标了 false 的管理页不列开关（范围外后端也拒绝启用）。
+    val inScope: Boolean? = null,
 )
 
 data class PluginTemplateInfo(val id: String, val name: String, val detail: String, val description: String = "")
@@ -1852,6 +1855,10 @@ data class InstalledPluginInfo(
     val statusTemplates: List<PluginTemplateInfo>,
     val characters: List<PluginCharacterState>,
     val attachmentCount: Int = 0,
+    // 0.2.0：适用范围声明 / 签名状态 / 类别（规则包 category=rule）。
+    val appliesTo: AppliesTo? = null,
+    val signatureStatus: String = "",
+    val category: String = "",
 )
 
 data class PluginPreview(
@@ -1879,6 +1886,15 @@ data class PluginPreview(
     val installedVersion: String,
     val attachmentCount: Int = 0,
     val attachmentTotalBytes: Long = 0,
+    // 0.2.0：适用范围声明、后端预选的 TA、签名状态、类别、
+    // 初始记忆明细、Markdown 内容文件数、可选 TA 列表（后端带才有）。
+    val appliesTo: AppliesTo? = null,
+    val preselectedCharacterIds: List<Long> = emptyList(),
+    val signatureStatus: String = "",
+    val category: String = "",
+    val initialMemories: List<InitialMemory> = emptyList(),
+    val markdownCount: Int = 0,
+    val scopeCharacters: List<ScopeCharacter> = emptyList(),
 )
 
 private fun parsePluginInstructions(o: JSONObject): List<PluginInstruction> {
@@ -1904,7 +1920,7 @@ fun parsePluginPreview(o: JSONObject): PluginPreview = PluginPreview(
     id = o.optSafeText("id").trim(),
     name = o.optSafeText("name").trim(),
     version = o.optSafeText("version").trim(),
-    author = o.optSafeText("author").trim(),
+    author = parsePackageAuthor(o),
     description = o.optSafeText("description").trim(),
     sceneCount = o.pluginCount("scenes"),
     worldCount = o.pluginCount("world_entries"),
@@ -1929,6 +1945,14 @@ fun parsePluginPreview(o: JSONObject): PluginPreview = PluginPreview(
     installedVersion = o.optSafeText("installed_version").trim(),
     attachmentCount = o.optInt("attachment_count", 0).coerceAtLeast(0),
     attachmentTotalBytes = o.optLong("attachment_total_bytes", 0L).coerceAtLeast(0L),
+    appliesTo = parseAppliesToField(o),
+    preselectedCharacterIds = parseCharacterIdList(o, "preselected_character_ids"),
+    signatureStatus = parseSignatureStatus(o),
+    category = o.optSafeText("category").trim()
+        .ifBlank { o.optJSONObject("manifest")?.optSafeText("category")?.trim().orEmpty() },
+    initialMemories = parseInitialMemories(o),
+    markdownCount = parseMarkdownCount(o),
+    scopeCharacters = parseScopeCharacters(o),
 )
 
 private fun parsePluginTemplates(o: JSONObject, key: String): List<PluginTemplateInfo> {
@@ -1962,6 +1986,12 @@ fun parseInstalledPlugin(o: JSONObject): InstalledPluginInfo? {
                 cid,
                 item.optSafeText("name").trim(),
                 item.optFlexibleBoolean("enabled", true),
+                inScope = when {
+                    item.has("in_scope") -> item.optFlexibleBoolean("in_scope", true)
+                    item.has("in_applies_to") ->
+                        item.optFlexibleBoolean("in_applies_to", true)
+                    else -> null
+                },
             )
         }
     } ?: emptyList()
@@ -1969,7 +1999,7 @@ fun parseInstalledPlugin(o: JSONObject): InstalledPluginInfo? {
         id = id,
         name = o.optSafeText("name").trim(),
         version = o.optSafeText("version").trim(),
-        author = o.optSafeText("author").trim(),
+        author = parsePackageAuthor(o),
         description = o.optSafeText("description").trim(),
         sceneCount = o.pluginCount("scenes"),
         worldCount = o.pluginCount("world_entries"),
@@ -1995,6 +2025,10 @@ fun parseInstalledPlugin(o: JSONObject): InstalledPluginInfo? {
         statusTemplates = parsePluginTemplates(o, "status_field_templates"),
         characters = characters,
         attachmentCount = o.optInt("attachment_count", 0).coerceAtLeast(0),
+        appliesTo = parseAppliesToField(o),
+        signatureStatus = parseSignatureStatus(o),
+        category = o.optSafeText("category").trim()
+            .ifBlank { o.optJSONObject("manifest")?.optSafeText("category")?.trim().orEmpty() },
     )
 }
 
@@ -2115,6 +2149,10 @@ data class CharacterExtensionPreview(
     val unsupported: List<String>,
     val warnings: List<String>,
     val duplicateName: String?,
+    // 0.2.0：作者、签名状态、初始记忆明细（预览明示）。
+    val author: String = "",
+    val signatureStatus: String = "",
+    val initialMemories: List<InitialMemory> = emptyList(),
 )
 
 fun parseCharacterExtensionPreview(o: JSONObject): CharacterExtensionPreview {
@@ -2155,6 +2193,9 @@ fun parseCharacterExtensionPreview(o: JSONObject): CharacterExtensionPreview {
         warnings = strings("warnings"),
         duplicateName = o.optJSONObject("duplicate")?.optSafeText("name")?.trim()
             ?.takeIf { it.isNotEmpty() },
+        author = parsePackageAuthor(o),
+        signatureStatus = parseSignatureStatus(o),
+        initialMemories = parseInitialMemories(o),
     )
 }
 

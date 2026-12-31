@@ -20,3 +20,5 @@ jni = "0.21"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"
 futures-core = "0.3"
+# 0.2.0 作者签名验章（纯 Rust，安卓交叉编译无 C 依赖）
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

@@ -2900,7 +2900,45 @@ fn load_regex_rules_counted(
 }
 
 fn load_regex_rules(conn: &Connection, character_id: i64) -> Vec<ParsedRegexRule> {
-    load_regex_rules_counted(conn, character_id).0
+    let mut rules = load_regex_rules_counted(conn, character_id).0;
+    // 0.2.0 规则包 regex 规则接入同一条正则替换链：排在角色自有
+    // 规则之后、按 priority 降序（冲突已在 rules_for_character
+    // 按同 id 取最高/后装解决），placement=2（作用于 TA 输出），
+    // level=L0。包对该角色关闭/卸载后自动不再生效，不落库复制。
+    for rule in crate::plugins::rules_for_character(conn, character_id, "regex") {
+        rules.push(ParsedRegexRule {
+            name: if rule.title.is_empty() { rule.rule_id.clone() } else { rule.title.clone() },
+            find_regex: rule.content.clone(),
+            replace_string: rule.replacement.clone(),
+            placement: "2".to_string(),
+            enabled: true,
+            level: Level::L0,
+        });
+    }
+    rules
+}
+
+/// 规则包文本规则注入（0.2.0）：theater 进剧场提示、status 进
+/// 日常状态提示，均按 priority 降序，标题+正文逐条列明。
+fn rule_pack_context(
+    conn: &Connection,
+    character_id: i64,
+    kind: &str,
+    user_name: &str,
+    char_name: &str,
+) -> String {
+    let mut out = String::new();
+    for rule in crate::plugins::rules_for_character(conn, character_id, kind) {
+        out.push_str(&format!(
+            "【规则·{}】{}\n",
+            if rule.title.is_empty() { &rule.rule_id } else { &rule.title },
+            truncate_chars(
+                &expand_macros(rule.content.trim(), user_name, char_name),
+                4000,
+            )
+        ));
+    }
+    out
 }
 
 fn insert_regex_rule(
@@ -3118,6 +3156,10 @@ fn merge_and_apply_status(
 /// 日常 prompt 注入自定义状态：L0/L1 可进日常、L2 永不进日常；
 /// 措辞要求模糊带过，不要像报数据一样念出来。
 fn append_daily_status_fields(system: &mut String, conn: &Connection, c: &CharacterRow) {
+    // 0.2.0：status 规则进日常状态提示（无状态字段时也注入）。
+    system.push_str(&rule_pack_context(
+        conn, c.id, "status", &user_name_of(conn), &c.name,
+    ));
     let allowed = |l: Level| daily_level_allowed(l);
     let pairs = enabled_status_pairs(conn, c.id, &allowed);
     if pairs.is_empty() {
@@ -6163,11 +6205,11 @@ async fn list_memories(
     apply_memory_decay(&conn, id);
     let mut stmt = conn
         .prepare(
-            "SELECT CAST(id AS INTEGER),COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(importance AS REAL),0.5),COALESCE(CAST(strength AS REAL),0.8),COALESCE(CAST(level AS TEXT),'L0'),COALESCE(CAST(last_touched AS TEXT),''),COALESCE(CAST(created_at AS TEXT),'') FROM memories \
+            "SELECT CAST(id AS INTEGER),COALESCE(CAST(content AS TEXT),''),COALESCE(CAST(importance AS REAL),0.5),COALESCE(CAST(strength AS REAL),0.8),COALESCE(CAST(level AS TEXT),'L0'),COALESCE(CAST(last_touched AS TEXT),''),COALESCE(CAST(created_at AS TEXT),''),COALESCE(CAST(source AS TEXT),'') FROM memories \
              WHERE character_id=?1 ORDER BY strength DESC, id DESC",
         )
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
-    let mut rows: Vec<(i64, String, f64, f64, String, String, String)> = Vec::new();
+    let mut rows: Vec<(i64, String, f64, f64, String, String, String, String)> = Vec::new();
     let mut skipped = 0usize;
     for row in stmt
         .query_map([id], |r| {
@@ -6179,6 +6221,7 @@ async fn list_memories(
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
+                r.get(7)?,
             ))
         })
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?
@@ -6203,7 +6246,7 @@ async fn list_memories(
     let mut long_term = Vec::new();
     let mut fading = Vec::new();
     let mut archived = Vec::new();
-    for (mid, content, importance, strength, level, last_touched, created_at) in rows {
+    for (mid, content, importance, strength, level, last_touched, created_at, source) in rows {
         let age_days = days_since(&created_at);
         let idle_days = days_since(&last_touched);
         let (layer, layer_label) = memory_layer(importance, strength, age_days, idle_days);
@@ -6215,6 +6258,8 @@ async fn list_memories(
             "importance": importance,
             "strength": strength,
             "level": level,
+            // 0.2.0：initial_memory=角色包初始记忆，空=日常形成。
+            "source": source,
             "layer": layer,
             "layer_label": layer_label,
             "group": layer,
@@ -7210,7 +7255,9 @@ fn plugin_summary_json(conn: &Connection, p: &crate::plugins::InstalledPlugin) -
                 characters.push(json!({
                     "character_id": cid,
                     "name": name,
-                    "enabled": crate::plugins::plugin_enabled_for(conn, &p.id, cid),
+                    "enabled": crate::plugins::plugin_enabled_for_plugin(conn, p, cid),
+                    // 0.2.0：范围外 TA 界面不列开关（后端也会拒绝启用）。
+                    "in_scope": crate::plugins::plugin_in_scope(conn, p, cid),
                 }));
             }
         }
@@ -7219,9 +7266,19 @@ fn plugin_summary_json(conn: &Connection, p: &crate::plugins::InstalledPlugin) -
         "id": p.id,
         "name": p.name,
         "version": p.version,
-        "author": p.author,
+        // 0.2.0：author 优先签名作者，其次包声明作者；两者分开给。
+        "author": if p.signature_author.is_empty() { &p.author } else { &p.signature_author },
+        "package_author": p.author,
+        "signature_author": p.signature_author,
+        "signature_status": p.signature_status,
+        "applies_to": p.applies_to,
+        "category": crate::plugins::package_category(&p.manifest),
+        "categories": crate::plugins::package_categories(&p.manifest),
         "description": p.description,
         "counts": crate::plugins::content_counts(&p.manifest),
+        "rules": p.manifest.get("contents")
+            .and_then(|c| c.get("rule_pack"))
+            .and_then(|rp| rp.get("rules")).cloned().unwrap_or_else(|| json!([])),
         "instructions": crate::plugins::instruction_items(&p.manifest),
         "enabled_instructions": p.enabled_instructions,
         // 0.1.15：主题/随机事件明细随插件列表下发，前端读 manifest
@@ -7280,17 +7337,34 @@ async fn list_plugins_handler(
         // 随机事件明细与逐角色开关表，「我」页看数量够用。
         let character_total: i64 = conn.query_row(
             "SELECT COUNT(*) FROM characters", [], |r| r.get(0)).unwrap_or(0);
+        let character_ids: Vec<i64> = {
+            let mut ids = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0)) {
+                    ids = rows.flatten().collect();
+                }
+            }
+            ids
+        };
         let items: Vec<Value> = plugins.iter().map(|p| {
-            let enabled_count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM characters c WHERE NOT EXISTS (\
-                   SELECT 1 FROM plugin_character_enabled e \
-                   WHERE e.plugin_id=?1 AND e.character_id=c.id AND e.enabled=0)",
-                [&p.id], |r| r.get(0)).unwrap_or(0);
+            // 0.2.0：启用数按 applies_to 判定（selected 缺行=关，
+            // character_packages 只数范围内的），不再一律缺行算开。
+            let enabled_count = character_ids.iter()
+                .filter(|cid| crate::plugins::plugin_enabled_for_plugin(&conn, p, **cid))
+                .count() as i64;
             json!({
                 "id": p.id,
                 "name": p.name,
                 "version": p.version,
-                "author": p.author,
+                "author": if p.signature_author.is_empty() { &p.author } else { &p.signature_author },
+                "package_author": p.author,
+                "signature_author": p.signature_author,
+                "signature_status": p.signature_status,
+                "applies_to": p.applies_to,
+                "category": crate::plugins::package_category(&p.manifest),
+                "categories": crate::plugins::package_categories(&p.manifest),
                 "counts": crate::plugins::content_counts(&p.manifest),
                 "attachment_count": crate::plugins::attachment_count(&conn, &p.id),
                 "enabled_character_count": enabled_count,
@@ -7336,57 +7410,8 @@ fn plugin_attachments_of(
 // 绝不覆盖已养成 TA，角色扩展不进普通已装扩展列表。
 
 fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
-            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g; g = f; f = e; e = d.wrapping_add(t1);
-            d = c; c = b; b = a; a = t1.wrapping_add(t2);
-        }
-        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
-    }
-    h.iter().map(|v| format!("{v:08x}")).collect()
+    crate::plugins::sha256_hex(data)
 }
-
 fn ext_str<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(|x| x.as_str()).unwrap_or("")
 }
@@ -7427,6 +7452,26 @@ fn validate_character_extension(body: &Value) -> Result<(Value, Option<Vec<u8>>)
     }
     if ext_str(&m, "package_id").trim().is_empty() {
         return Err("这个角色包缺少包编号，已拒绝导入。".into());
+    }
+    // 0.2.0 混合格式：manifest 顶层 markdown 引用 MD 内容文件
+    // （人设/日常/剧场规则/世界书/开场/初始记忆），展开后走同一
+    // 套校验；验章对象是原始 manifest + MD 指纹。旧包无引用不变。
+    let markdown_files = crate::plugins::parse_markdown_files(body)?;
+    let original_manifest = m.clone();
+    let mut m = m;
+    let (md_fingerprints, _md_warnings) =
+        crate::plugins::expand_character_markdown(&mut m, &markdown_files)?;
+    let signature_info =
+        crate::plugins::verify_signature(&original_manifest, &md_fingerprints);
+    // 初始记忆（0.2.0）：限条数/长度，超限整包拒绝；规范化后
+    // 写回 manifest，预览明细与入住落库共用同一份。
+    let initial_memories = crate::plugins::validate_initial_memories(&m)?;
+    if !initial_memories.is_empty() {
+        m["character"]["initial_memories"] = json!(initial_memories);
+    }
+    m["signature_status"] = json!(signature_info.status);
+    if !signature_info.author.is_empty() {
+        m["signature_author"] = json!(signature_info.author);
     }
     let character = m.get("character").cloned().unwrap_or(Value::Null);
     if ext_str(&character, "name").trim().is_empty() {
@@ -7481,6 +7526,15 @@ fn validate_character_extension(body: &Value) -> Result<(Value, Option<Vec<u8>>)
     let manifest_hash = files.get("manifest.json").and_then(|v| v.as_str()).unwrap_or("");
     if manifest_hash.to_lowercase() != sha256_hex(raw.as_bytes()) {
         return Err("这个角色包指纹对不上，文件可能已损坏，已拒绝导入。".into());
+    }
+    // 0.2.0：被引用的 MD 文件必须在 checksums 里逐一对指纹。
+    for (path, hex) in &md_fingerprints {
+        let want = files.get(path).and_then(|v| v.as_str()).unwrap_or("");
+        if want.to_lowercase() != *hex {
+            return Err(format!(
+                "这个角色包的 MD 文件「{path}」指纹对不上或校验文件没覆盖它，已拒绝导入。"
+            ));
+        }
     }
     let avatar_name = character.get("avatar").and_then(|v| v.as_str()).unwrap_or("");
     let avatar_b64 = body.get("avatar_base64").and_then(|v| v.as_str()).unwrap_or("");
@@ -7548,6 +7602,17 @@ fn character_extension_preview_json(conn: &Connection, m: &Value) -> Value {
             .map(|r| ext_str(r, "address_term_suggestion")).unwrap_or(""),
         "met_days_suggestion": m.get("relationship_start")
             .and_then(|r| r.get("met_days_suggestion")).cloned().unwrap_or(Value::Null),
+        // 0.2.0：初始记忆明细 + 作者签名状态/作者随预览下发。
+        "initial_memories": m.get("character")
+            .and_then(|c| c.get("initial_memories")).cloned().unwrap_or_else(|| json!([])),
+        "signature_status": m.get("signature_status").cloned()
+            .unwrap_or_else(|| json!("unsigned")),
+        "signature_author": ext_str(m, "signature_author"),
+        "author": if ext_str(m, "signature_author").is_empty() {
+            ext_str(m, "author")
+        } else {
+            ext_str(m, "signature_author")
+        },
         "core_anchor_count": ext_arr(m, "core_anchors").len(),
         "coverage": report.get("coverage").cloned().unwrap_or(Value::Null),
         "dropped": report.get("dropped").cloned().unwrap_or(json!([])),
@@ -7565,12 +7630,19 @@ async fn get_character_layers(
 ) -> ApiResult {
     let conn = state.conn()?;
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
-    let manifest: Value = conn.query_row(
-        "SELECT manifest_json FROM character_extensions WHERE character_id=?1",
-        [id], |r| r.get::<_, String>(0),
+    let (manifest, sig_status, sig_author): (Value, String, String) = conn.query_row(
+        "SELECT manifest_json,COALESCE(signature_status,'unsigned'),\
+         COALESCE(signature_author,'') FROM character_extensions WHERE character_id=?1",
+        [id], |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        )),
     ).optional().ok().flatten()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or(Value::Null);
+        .map(|(raw, st, au)| (
+            serde_json::from_str(&raw).unwrap_or(Value::Null), st, au,
+        ))
+        .unwrap_or((Value::Null, "unsigned".to_string(), String::new()));
     let labels = [
         ("daily_persona", "日常人设", LAYER_PERSONA_CAP),
         ("daily_life", "TA的日常", LAYER_LIFE_CAP),
@@ -7598,6 +7670,10 @@ async fn get_character_layers(
         carried("theater_rules", LAYER_RULES_CAP)
     } else { 0 };
     Ok(ok_json(json!({
+        // 0.2.0：角色包作者签名状态/作者（入住时验章落列）。
+        "signature_status": sig_status,
+        "signature_author": sig_author,
+        "author": sig_author,
         "has_layers": !c.layers.is_empty(),
         "description_chars": c.description.chars().count(),
         "layers": layers,
@@ -7794,15 +7870,36 @@ async fn character_extension_install(
                 enable_regex as i64, ext_level(r)],
         ).map_err(db_err)?;
     }
+    // 0.2.0 初始记忆入住：写进 memories 并标来源 initial_memory，
+    // importance 1-5 映射到记忆重要性 0.2-1.0；与 TA 之后自己
+    // 形成的记忆同表，衰减/手账口径一致。
+    let initial_memories = crate::plugins::validate_initial_memories(&m)
+        .map_err(|e| bad_request(&e))?;
+    for mem in &initial_memories {
+        let importance = mem["importance"].as_i64().unwrap_or(3) as f64 / 5.0;
+        tx.execute(
+            "INSERT INTO memories(character_id,content,importance,strength,level,last_touched,created_at,source) \
+             VALUES(?1,?2,?3,?4,'L0',?5,?5,'initial_memory')",
+            params![
+                id,
+                mem["content"].as_str().unwrap_or_default(),
+                importance,
+                importance.max(0.8),
+                now,
+            ],
+        ).map_err(db_err)?;
+    }
     tx.execute(
-        "INSERT INTO character_extensions(character_id,package_id,source_sha256,manifest_json,created_at) \
-         VALUES(?1,?2,?3,?4,?5)",
+        "INSERT INTO character_extensions(character_id,package_id,source_sha256,manifest_json,created_at,signature_status,signature_author) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![
             id,
             ext_str(&m, "package_id"),
             m.get("source").map(|s| ext_str(s, "sha256")).unwrap_or(""),
             body.get("manifest_raw").and_then(|v| v.as_str()).unwrap_or(""),
             now,
+            ext_str(&m, "signature_status"),
+            ext_str(&m, "signature_author"),
         ],
     ).map_err(db_err)?;
     // 0.1.11 分层存放：人设/日常/剧场规则分开存并标来源，
@@ -7854,16 +7951,25 @@ async fn character_extension_install(
     app_log(&state.db_path, "INFO", "extensions.character.install",
         &format!("角色扩展已入住：新 TA id={id}"));
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
-    Ok((StatusCode::CREATED, Json(character_detail(&c))).into_response())
+    let mut detail = character_detail(&c);
+    detail["initial_memories_imported"] = json!(initial_memories.len());
+    detail["signature_status"] = json!(ext_str(&m, "signature_status"));
+    detail["signature_author"] = json!(ext_str(&m, "signature_author"));
+    Ok((StatusCode::CREATED, Json(detail)).into_response())
 }
 
 /// 导入预览：只校验不写库。指令类（词包）逐条列出，默认不生效。
 async fn plugin_preview(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> ApiResult {
     let package = plugin_package_of(&body);
-    let (manifest, warnings) = crate::plugins::validate_package(&package).map_err(|m| {
-        app_log(&state.db_path, "WARN", "plugins.preview", &format!("插件包校验失败：{m}"));
-        bad_request(&m)
-    })?;
+    // 0.2.0 混合格式：zip 内 MD 内容文件以 markdown_files 送来。
+    let markdown_files = crate::plugins::parse_markdown_files(&body)
+        .map_err(|m| bad_request(&m))?;
+    let (manifest, warnings) =
+        crate::plugins::validate_package_with_markdown(&package, &markdown_files)
+            .map_err(|m| {
+                app_log(&state.db_path, "WARN", "plugins.preview", &format!("插件包校验失败：{m}"));
+                bad_request(&m)
+            })?;
     let attachments = plugin_attachments_of(&body)?;
     let summary = attachments.as_ref()
         .map(|a| crate::plugins::attachments_summary(a))
@@ -7872,13 +7978,31 @@ async fn plugin_preview(State(state): State<Arc<AppState>>, Json(body): Json<Val
     let attachment_total_bytes = summary["total_bytes"].as_u64().unwrap_or(0);
     let conn = state.conn()?;
     let existing = crate::plugins::get_plugin(&conn, manifest["id"].as_str().unwrap_or_default());
+    let signature_author = manifest["signature_author"].as_str().unwrap_or_default();
     Ok(ok_json(json!({
         "id": manifest["id"],
         "name": manifest["name"],
         "version": manifest["version"],
-        "author": manifest["author"],
+        // 0.2.0 契约：applies_to/预选/签名状态/作者随预览下发，
+        // 导入确认页据此明示「给谁用」，不无声全开。
+        "author": if signature_author.is_empty() {
+            manifest["author"].clone()
+        } else {
+            json!(signature_author)
+        },
+        "package_author": manifest["author"],
+        "signature_author": signature_author,
+        "signature_status": manifest["signature_status"],
+        "applies_to": manifest.get("applies_to").cloned().unwrap_or(Value::Null),
+        "preselected_character_ids":
+            crate::plugins::preselected_character_ids(&conn, &manifest),
+        "category": crate::plugins::package_category(&manifest),
+        "categories": crate::plugins::package_categories(&manifest),
         "description": manifest["description"],
         "counts": crate::plugins::content_counts(&manifest),
+        "rules": manifest.get("contents")
+            .and_then(|c| c.get("rule_pack"))
+            .and_then(|rp| rp.get("rules")).cloned().unwrap_or_else(|| json!([])),
         "themes": manifest.get("contents")
             .and_then(|c| c.get("themes")).cloned().unwrap_or_else(|| json!([])),
         "random_events": manifest.get("contents")
@@ -7899,21 +8023,50 @@ async fn plugin_install(
     Json(body): Json<Value>,
 ) -> ApiResult {
     let package = plugin_package_of(&body);
-    let (manifest, warnings) = crate::plugins::validate_package(&package).map_err(|m| {
-        app_log(&state.db_path, "WARN", "plugins.install", &format!("插件包校验失败：{m}"));
-        bad_request(&m)
-    })?;
+    let markdown_files = crate::plugins::parse_markdown_files(&body)
+        .map_err(|m| bad_request(&m))?;
+    let (manifest, warnings) =
+        crate::plugins::validate_package_with_markdown(&package, &markdown_files)
+            .map_err(|m| {
+                app_log(&state.db_path, "WARN", "plugins.install", &format!("插件包校验失败：{m}"));
+                bad_request(&m)
+            })?;
     let enable: Vec<String> = body
         .get("enable_instructions")
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default();
+    // 0.2.0：导入确认选中的 TA。带了就为全部现有角色写显式行
+    // （选中 1/未选 0）；没带保持旧行为（按 applies_to 缺行判定）。
+    let enabled_character_ids: Option<Vec<i64>> = match body.get("enabled_character_ids") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) => {
+            let mut ids: Vec<i64> = Vec::new();
+            for v in a {
+                let Some(id) = v.as_i64() else {
+                    return Err(bad_request("enabled_character_ids 必须是角色 id 整数数组。"));
+                };
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            Some(ids)
+        }
+        Some(_) => {
+            return Err(bad_request("enabled_character_ids 必须是角色 id 整数数组。"));
+        }
+    };
     let attachments = plugin_attachments_of(&body)?;
     let mut conn = state.conn()?;
     let tx = conn.transaction()
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e.to_string()))?;
     crate::plugins::install_plugin_preserving_edits(&tx, &manifest, &enable)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    if let Some(ids) = &enabled_character_ids {
+        let pid = manifest["id"].as_str().unwrap_or_default();
+        crate::plugins::apply_install_character_selection(&tx, pid, ids)
+            .map_err(|m| bad_request(&m))?;
+    }
     if let Some(attachments) = &attachments {
         let pid = manifest["id"].as_str().unwrap_or_default();
         crate::plugins::store_attachments(&tx, pid, attachments)
@@ -8007,16 +8160,22 @@ async fn plugin_set_character_enabled(
     Json(body): Json<Value>,
 ) -> ApiResult {
     let conn = state.conn()?;
-    if crate::plugins::get_plugin(&conn, &id).is_none() {
+    let Some(plugin) = crate::plugins::get_plugin(&conn, &id) else {
         return Err(not_found("这个插件没有装。"));
-    }
+    };
     if load_character(&conn, cid)?.is_none() {
         return Err(not_found("角色不存在。"));
+    }
+    // 0.2.0 定版：范围外的 TA 后端直接拒绝（界面不列）。
+    if !crate::plugins::plugin_in_scope(&conn, &plugin, cid) {
+        return Err(bad_request(
+            "这个扩展包声明只给指定角色包入住的 TA 用，这位 TA 不在适用范围内。",
+        ));
     }
     let enabled = opt_bool(&body, "enabled")
         .ok_or_else(|| bad_request("缺少 enabled（true/false）。"))?;
     crate::plugins::set_plugin_enabled_for(&conn, &id, cid, enabled)
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        .map_err(|e| bad_request(&e))?;
     Ok(ok_json(json!({"ok": true, "plugin_id": id, "character_id": cid, "enabled": enabled})))
 }
 
@@ -8397,6 +8556,8 @@ async fn theater_turn(
         let mut system = base_system_stable(c, &user_name, &identity, false);
         system.push_str(&with_pronoun(THEATER_STYLE_GUIDE, &c.gender));
         system.push_str(&plugin_pack_context(&conn, c.id, &allowed, true, &user_name, &c.name));
+        // 0.2.0：theater 规则进剧场提示（priority 降序）。
+        system.push_str(&rule_pack_context(&conn, c.id, "theater", &user_name, &c.name));
         system.push_str(&life_pack_context(&conn, c, local_time, &user_name));
         // 0.1.15 随机事件（剧场 scope，本场 level 内才注入，不串账）。
         system.push_str(&random_event_context(
@@ -11448,7 +11609,7 @@ fn export_character_json(
         "SELECT CAST(id AS INTEGER),COALESCE(CAST(content AS TEXT),''),\
          COALESCE(CAST(importance AS REAL),0.5),COALESCE(CAST(strength AS REAL),0.8),\
          COALESCE(CAST(level AS TEXT),'L0'),COALESCE(CAST(last_touched AS TEXT),''),\
-         COALESCE(CAST(created_at AS TEXT),'') FROM memories \
+         COALESCE(CAST(created_at AS TEXT),''),COALESCE(CAST(source AS TEXT),'') FROM memories \
          WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
         id,
         |r| {
@@ -11460,6 +11621,7 @@ fn export_character_json(
                 "level": r.get::<_, String>(4)?,
                 "last_touched": r.get::<_, String>(5)?,
                 "created_at": r.get::<_, String>(6)?,
+                "source": r.get::<_, String>(7)?,
             }))
         },
     )?;
@@ -11733,13 +11895,16 @@ fn export_character_json(
         "layer_key": k, "text": t, "source_kind": s, "enabled": e,
     })).collect();
     let extension_export: Option<Value> = conn.query_row(
-        "SELECT package_id,source_sha256,manifest_json,created_at \
+        "SELECT package_id,source_sha256,manifest_json,created_at,\
+         COALESCE(signature_status,'unsigned'),COALESCE(signature_author,'') \
          FROM character_extensions WHERE character_id=?1",
         [id], |r| Ok(json!({
             "package_id": r.get::<_, String>(0)?,
             "source_sha256": r.get::<_, String>(1)?,
             "manifest_json": r.get::<_, String>(2)?,
             "created_at": r.get::<_, String>(3)?,
+            "signature_status": r.get::<_, String>(4)?,
+            "signature_author": r.get::<_, String>(5)?,
         }))).optional().ok().flatten();
     let mut exported = json!({
         "id": c.id,
@@ -12743,8 +12908,20 @@ fn import_backup_value_inner(
                 let mut parsed = Vec::new();
                 for item in items {
                     let package = item.get("package").cloned().unwrap_or_else(|| item.clone());
-                    let (manifest, _warnings) = crate::plugins::validate_package(&package)
+                    let (mut manifest, _warnings) = crate::plugins::validate_package(&package)
                         .map_err(|m| bad_request(&format!("备份里的插件包校验不过：{m}")))?;
+                    // 0.2.0：备份里带了验章结果就以它为准（规范化包
+                    // 重算会把 verified 降成 mismatch）；没带才用重算值。
+                    if let Some(st) = item.get("signature_status").and_then(|v| v.as_str()) {
+                        if matches!(st, "verified" | "unsigned" | "mismatch") {
+                            manifest["signature_status"] = json!(st);
+                        }
+                    }
+                    if let Some(au) = item.get("signature_author").and_then(|v| v.as_str()) {
+                        if !au.trim().is_empty() {
+                            manifest["signature_author"] = json!(au.trim());
+                        }
+                    }
                     let enabled: Vec<String> = item
                         .get("enabled_instructions")
                         .and_then(|v| v.as_array())
@@ -13239,8 +13416,8 @@ fn import_backup_value_inner(
                 }
             };
             tx.execute(
-                "INSERT INTO memories(character_id,content,importance,strength,level,last_touched,created_at) \
-                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO memories(character_id,content,importance,strength,level,last_touched,created_at,source) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
                     new_id,
                     content,
@@ -13248,7 +13425,12 @@ fn import_backup_value_inner(
                     clamp01(v_f64(m, "strength", 0.8)),
                     v_level(m).as_str(),
                     touched,
-                    created
+                    created,
+                    if v_str(m, "source") == "initial_memory" {
+                        "initial_memory"
+                    } else {
+                        ""
+                    }
                 ],
             )
             .map_err(db_err)?;
@@ -13649,16 +13831,23 @@ fn import_backup_value_inner(
             let manifest_json = v_str(ext, "manifest_json");
             if !manifest_json.is_empty() && manifest_json.len() <= 20 * 1024 * 1024 {
                 tx.execute(
-                    "INSERT INTO character_extensions(character_id,package_id,source_sha256,manifest_json,created_at) \
-                     VALUES(?1,?2,?3,?4,?5) \
+                    "INSERT INTO character_extensions(character_id,package_id,source_sha256,manifest_json,created_at,signature_status,signature_author) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7) \
                      ON CONFLICT(character_id) DO UPDATE SET \
                      package_id=excluded.package_id,source_sha256=excluded.source_sha256,\
-                     manifest_json=excluded.manifest_json",
+                     manifest_json=excluded.manifest_json,\
+                     signature_status=excluded.signature_status,\
+                     signature_author=excluded.signature_author",
                     params![new_id,
                         truncate_chars(&v_str(ext, "package_id"), 200),
                         truncate_chars(&v_str(ext, "source_sha256"), 128),
                         manifest_json,
-                        truncate_chars(&v_str(ext, "created_at"), 40)],
+                        truncate_chars(&v_str(ext, "created_at"), 40),
+                        match v_str(ext, "signature_status").as_str() {
+                            "verified" | "mismatch" => v_str(ext, "signature_status"),
+                            _ => "unsigned".to_string(),
+                        },
+                        truncate_chars(&v_str(ext, "signature_author"), 80)],
                 ).map_err(db_err)?;
             }
         }
@@ -13701,8 +13890,15 @@ fn import_backup_value_inner(
             for (old_cid, en) in character_enabled {
                 match character_id_map.iter().find(|(old, _)| old == old_cid) {
                     Some((_, new_cid)) => {
-                        crate::plugins::set_plugin_enabled_for(&tx, plugin_id, *new_cid, *en)
-                            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+                        // 0.2.0：备份里范围外 TA 的启用行跳过计数，
+                        // 不让一份备份因适用范围整份恢复失败。
+                        if crate::plugins::set_plugin_enabled_for(
+                            &tx, plugin_id, *new_cid, *en,
+                        )
+                        .is_err()
+                        {
+                            skipped.plugins += 1;
+                        }
                     }
                     None => skipped.plugins += 1,
                 }
@@ -15455,4 +15651,116 @@ mod tests {
             assert!(validate_backup_value(&bad, "merge").is_err(), "{bad}");
         }
     }
+    #[test]
+    fn character_markdown_signature_initial_020() {
+        // 角色包混合格式：人设/世界书/初始记忆写 MD，manifest 引用；
+        // checksums 覆盖 MD；签名覆盖 MD 指纹，改 MD 检出 mismatch。
+        use ed25519_dalek::{Signer, SigningKey};
+        let persona_md = "# 日常人设\n\n性格明快，做事利落。\n";
+        let memories_md = "# 初始记忆\n\n## 第一次见面\n- importance: 5\n\n她记得对方买了海盐可颂。\n\n## 面团\n\n她养了一只叫面团的猫。\n";
+        let mut manifest = json!({
+            "format": "chaoshou-extension", "format_version": 1,
+            "package_type": "character", "package_id": "pkg-020-md",
+            "character": {"name": "小满", "gender": "女", "age": 25,
+                "summary": "面包房姑娘", "avatar": null},
+            "markdown": [
+                {"type": "daily_persona", "file": "persona.md"},
+                {"type": "initial_memories", "file": "memories.md"}
+            ],
+            "theater": {"openings": [{"title": "初见", "content": "你好。",
+                                      "level": "L0"}]},
+            "world_book": [],
+            "core_anchors": [{"category": "性格",
+                "source_field": "daily_persona", "text": "性格明快"}],
+            "source": {"sha256": "src020", "original_creation": false}
+        });
+        let fingerprints = vec![
+            ("persona.md".to_string(), sha256_hex(persona_md.as_bytes())),
+            ("memories.md".to_string(), sha256_hex(memories_md.as_bytes())),
+        ];
+        let key = SigningKey::from_bytes(&[9u8; 32]);
+        let payload = crate::plugins::signature_payload(&manifest, &fingerprints);
+        manifest["signature"] = json!({
+            "algorithm": "ed25519", "author": "工具作者",
+            "public_key": base64_encode(key.verifying_key().as_bytes()),
+            "signature": base64_encode(&key.sign(&payload).to_bytes()),
+        });
+        let raw = manifest.to_string();
+        let body = json!({
+            "manifest_raw": raw,
+            "checksums": {"algorithm": "SHA-256", "files": {
+                "manifest.json": sha256_hex(raw.as_bytes()),
+                "persona.md": sha256_hex(persona_md.as_bytes()),
+                "memories.md": sha256_hex(memories_md.as_bytes()),
+            }},
+            "markdown_files": [
+                {"path": "persona.md", "content": persona_md},
+                {"path": "memories.md", "content": memories_md},
+            ]
+        });
+        let (m, _) = validate_character_extension(&body).unwrap();
+        assert_eq!(m["daily_persona"]["text"], "性格明快，做事利落。");
+        assert_eq!(m["character"]["initial_memories"].as_array().unwrap().len(), 2);
+        assert_eq!(m["character"]["initial_memories"][0]["importance"], 5);
+        assert_eq!(m["signature_status"], "verified");
+        assert_eq!(m["signature_author"], "工具作者");
+        // MD 被改且 checksums 跟着改：指纹关过了，签名关检出 mismatch。
+        let tampered_md = memories_md.replace("海盐可颂", "白吐司");
+        let mut bad = body.clone();
+        bad["markdown_files"][1]["content"] = json!(tampered_md);
+        bad["checksums"]["files"]["memories.md"] =
+            json!(sha256_hex(tampered_md.as_bytes()));
+        let (m, _) = validate_character_extension(&bad).unwrap();
+        assert_eq!(m["signature_status"], "mismatch");
+        // checksums 没覆盖 MD：整包拒绝。
+        let mut no_cover = body.clone();
+        no_cover["checksums"]["files"].as_object_mut().unwrap()
+            .remove("memories.md");
+        assert!(validate_character_extension(&no_cover).is_err());
+        // 初始记忆超限整包拒绝。
+        let mut over = manifest.clone();
+        over["markdown"] = json!([{"type": "daily_persona", "file": "persona.md"}]);
+        over["character"]["initial_memories"] = json!(
+            (0..51).map(|i| json!({"content": format!("记忆{i}")}))
+                .collect::<Vec<_>>());
+        let raw2 = over.to_string();
+        let body2 = json!({
+            "manifest_raw": raw2,
+            "checksums": {"algorithm": "SHA-256", "files": {
+                "manifest.json": sha256_hex(raw2.as_bytes()),
+                "persona.md": sha256_hex(persona_md.as_bytes()),
+            }},
+            "markdown_files": [{"path": "persona.md", "content": persona_md}]
+        });
+        assert!(validate_character_extension(&body2).is_err());
+    }
+
+    #[test]
+    fn extension_examples_020_validate() {
+        // 0.2.0 新增示例包必须与现行校验对得上。
+        for raw in [
+            include_str!("../../docs/extensions/示例-规则包.json"),
+            include_str!("../../docs/extensions/示例-适用范围-导入时挑人.json"),
+        ] {
+            let package: Value = serde_json::from_str(raw).unwrap();
+            crate::plugins::validate_package(&package).unwrap();
+        }
+        let package: Value = serde_json::from_str(
+            include_str!("../../docs/extensions/示例-MD内容包/plugin.json")).unwrap();
+        let files = vec![
+            crate::plugins::MarkdownFile {
+                path: "world.md".into(),
+                content: include_str!("../../docs/extensions/示例-MD内容包/world.md").into(),
+            },
+            crate::plugins::MarkdownFile {
+                path: "rules.md".into(),
+                content: include_str!("../../docs/extensions/示例-MD内容包/rules.md").into(),
+            },
+        ];
+        let (manifest, _) =
+            crate::plugins::validate_package_with_markdown(&package, &files).unwrap();
+        assert_eq!(crate::plugins::content_counts(&manifest)["world_entries"], 2);
+        assert_eq!(crate::plugins::content_counts(&manifest)["rules"], 2);
+    }
+
 }

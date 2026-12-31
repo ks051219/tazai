@@ -47,7 +47,8 @@
 //!
 //! 存储：整包规范化后存 plugins.manifest_json 一行，内容运行时从包里读；
 //! 卸载删这一行 + 按角色启用记录，即只删包带进来的东西，用户自建与
-//! 角色卡内容（独立表）一根汗毛不动。按角色启用缺行=启用，关掉才落行。
+//! 角色卡内容（独立表）一根汗毛不动。按角色启用见 applies_to 声明（0.2.0）：无声明/all 缺行=启用；
+//! selected 只认显式启用行；character_packages 只对指定角色包入住的 TA。
 
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -267,6 +268,12 @@ pub struct InstalledPlugin {
     pub enabled_instructions: Vec<String>,
     pub installed_at: String,
     pub updated_at: String,
+    /// 0.2.0 适用范围声明（None=无声明的存量包，现状缺行启用）。
+    pub applies_to: Option<Value>,
+    /// 0.2.0 作者签名验章结果：verified/unsigned/mismatch。
+    pub signature_status: String,
+    /// 签名里的作者名（无签名为空串；与 manifest author 分开存）。
+    pub signature_author: String,
 }
 
 fn s(v: &Value, key: &str) -> String {
@@ -442,13 +449,1049 @@ fn validate_font_name(raw: &str, theme_name: &str) -> Result<String, String> {
     Ok(font)
 }
 
+// ---------- 0.2.0 扩展包定版：适用范围 / 作者签名 / MD 内容 / 规则包 ----------
+// 默认原则：没声明的，不猜、不全开、不写死。
+
+/// 规则包上限（0.2.0）。
+const MAX_RULES: usize = 200;
+/// MD 内容文件上限：单个 1MB、总数 50 个、合计 4MB，超限整包拒绝。
+pub const MAX_MARKDOWN_FILES: usize = 50;
+pub const MAX_MARKDOWN_FILE_BYTES: usize = 1024 * 1024;
+pub const MAX_MARKDOWN_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+
+/// 规范化 applies_to 声明。无声明返回 None（存量包现状：缺行启用）；
+/// 声明了就严格校验，写错整包拒绝，不猜作者本意。
+pub fn normalize_applies_to(raw: &Value) -> Result<Option<Value>, String> {
+    match raw.get("applies_to") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let obj = v.as_object().ok_or_else(|| {
+                "applies_to 必须是对象，如 {\"mode\":\"all\"}、{\"mode\":\"selected\"} \
+                 或 {\"mode\":\"character_packages\",\"package_ids\":[\"角色包id\"]}。"
+                    .to_string()
+            })?;
+            let mode = obj
+                .get("mode")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .trim();
+            if !matches!(mode, "all" | "selected" | "character_packages") {
+                return Err(format!(
+                    "applies_to.mode 只能是 all（全部 TA）/selected（导入时挑）/\
+                     character_packages（指定角色包），收到「{mode}」。"
+                ));
+            }
+            let mut package_ids: Vec<String> = Vec::new();
+            if let Some(ids) = obj.get("package_ids") {
+                let arr = ids.as_array().ok_or_else(|| {
+                    "applies_to.package_ids 必须是角色包 id 字符串数组。".to_string()
+                })?;
+                if arr.len() > 100 {
+                    return Err("applies_to.package_ids 太多（上限 100 个），整包拒绝。".into());
+                }
+                for id in arr {
+                    let id = id.as_str().unwrap_or("").trim().to_string();
+                    if !valid_slug(&id) {
+                        return Err(format!(
+                            "applies_to.package_ids 里有不合法的角色包 id「{id}」。"
+                        ));
+                    }
+                    if !package_ids.contains(&id) {
+                        package_ids.push(id);
+                    }
+                }
+            }
+            if mode == "character_packages" && package_ids.is_empty() {
+                return Err(
+                    "applies_to.mode=character_packages 必须写 package_ids（指定哪些角色包入住的 TA），不能空着猜。"
+                        .into(),
+                );
+            }
+            if mode != "character_packages" && !package_ids.is_empty() {
+                return Err(
+                    "applies_to.package_ids 只在 mode=character_packages 时有意义，其它模式请删掉它。"
+                        .into(),
+                );
+            }
+            Ok(Some(if mode == "character_packages" {
+                json!({"mode": mode, "package_ids": package_ids})
+            } else {
+                json!({"mode": mode})
+            }))
+        }
+    }
+}
+
+/// manifest 里的 applies_to（规范化后或原始均可读；读不出当无声明，
+/// 但导入校验已把写错的整包拒绝，这里只服务存量数据）。
+pub fn applies_to_of(manifest: &Value) -> Option<Value> {
+    normalize_applies_to(manifest).ok().flatten()
+}
+
+pub fn applies_to_mode(manifest: &Value) -> String {
+    applies_to_of(manifest)
+        .and_then(|a| a["mode"].as_str().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+/// SHA-256 hex（手写实现，与角色包 checksums 同口径，不引新依赖）。
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|v| format!("{v:08x}")).collect()
+}
+
+/// 规范化 JSON 序列化（签名对象）：对象键按字典序（Unicode 码点序，
+/// 即 Rust String 序）递归排序、无空白；数组保序；字符串按 JSON
+/// 转义（serde_json 口径：只转义引号/反斜杠/控制字符，非 ASCII
+/// 原样 UTF-8）；数字用最短十进制（整数无小数点）。工具侧必须
+/// 按同一算法复算，细节见开发手册 0.2.0 签名章节。
+pub fn canonical_json(v: &Value) -> String {
+    let mut out = String::new();
+    write_canonical(v, &mut out);
+    out
+}
+
+fn write_canonical(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => {
+            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()))
+        }
+        Value::Array(a) => {
+            out.push('[');
+            for (i, item) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(obj) => {
+            let mut keys: Vec<&String> = obj.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into()));
+                out.push(':');
+                write_canonical(&obj[*key], out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// 手写 base64 解码（标准字母表，容忍缺省填充与空白），减依赖。
+pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|c| !c.is_ascii_whitespace() && *c != b'=')
+        .collect();
+    if clean.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4 + 3);
+    for chunk in clean.chunks(4) {
+        let mut acc: u32 = 0;
+        for (i, c) in chunk.iter().enumerate() {
+            acc |= val(*c)? << (18 - 6 * i);
+        }
+        out.push((acc >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((acc >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(acc as u8);
+        }
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone)]
+pub struct SignatureInfo {
+    /// verified / unsigned / mismatch（mismatch 不强拦，只提示）。
+    pub status: String,
+    /// signature.author（无签名为空串）。
+    pub author: String,
+}
+
+/// 签名对象字节：manifest 去掉 signature 字段后的规范化序列化；
+/// 有 MD 内容文件时再注入保留字段 _markdown_sha256
+/// （{相对路径: 文件 UTF-8 字节的 SHA-256 hex}），MD 改一个字
+/// 签名就对不上。fingerprints 为 (路径, hex) 列表。
+pub fn signature_payload(manifest: &Value, fingerprints: &[(String, String)]) -> Vec<u8> {
+    let mut obj = manifest.as_object().cloned().unwrap_or_default();
+    obj.remove("signature");
+    // 后端写入的验章结果不进签名对象（导出再导入不自相矛盾）。
+    obj.remove("signature_status");
+    if !fingerprints.is_empty() {
+        let mut map = serde_json::Map::new();
+        for (path, hex) in fingerprints {
+            map.insert(path.clone(), json!(hex));
+        }
+        obj.insert("_markdown_sha256".to_string(), Value::Object(map));
+    }
+    canonical_json(&Value::Object(obj)).into_bytes()
+}
+
+/// 验章：无 signature 字段 = unsigned；字段畸形/公钥或签名长度不对/
+/// 验不过 = mismatch（不整包拒绝，预览与列表明示，由用户决定）。
+pub fn verify_signature(manifest: &Value, fingerprints: &[(String, String)]) -> SignatureInfo {
+    let Some(sig) = manifest.get("signature").filter(|v| !v.is_null()) else {
+        return SignatureInfo { status: "unsigned".into(), author: String::new() };
+    };
+    let author = truncate_chars(&s(sig, "author"), 80);
+    let mismatch = SignatureInfo { status: "mismatch".into(), author: author.clone() };
+    if s(sig, "algorithm") != "ed25519" {
+        return mismatch;
+    }
+    let Some(pubkey) = base64_decode(&s(sig, "public_key")).filter(|b| b.len() == 32) else {
+        return mismatch;
+    };
+    let Some(signature) = base64_decode(&s(sig, "signature")).filter(|b| b.len() == 64) else {
+        return mismatch;
+    };
+    let mut pubkey_arr = [0u8; 32];
+    pubkey_arr.copy_from_slice(&pubkey);
+    let mut sig_arr = [0u8; 64];
+    sig_arr.copy_from_slice(&signature);
+    let Ok(key) = ed25519_dalek::VerifyingKey::from_bytes(&pubkey_arr) else {
+        return mismatch;
+    };
+    let sig_obj = ed25519_dalek::Signature::from_bytes(&sig_arr);
+    let payload = signature_payload(manifest, fingerprints);
+    if key.verify_strict(&payload, &sig_obj).is_ok() {
+        SignatureInfo { status: "verified".into(), author }
+    } else {
+        mismatch
+    }
+}
+
+/// 一个 MD 内容文件（前端解 zip 后以文本送来，UTF-8 原样）。
+#[derive(Debug, Clone)]
+pub struct MarkdownFile {
+    pub path: String,
+    pub content: String,
+}
+
+/// MD 相对路径校验：只收包内相对 .md 路径，拒绝绝对路径/穿越/反斜杠。
+pub fn validate_markdown_path(raw: &str) -> Result<String, String> {
+    let path = raw.trim();
+    if path.is_empty() || path.chars().count() > 200 {
+        return Err(format!("MD 文件路径不合法「{raw}」。"));
+    }
+    if path.starts_with('/') || path.contains('\\') || path.contains(':') {
+        return Err(format!(
+            "MD 文件路径只收包内相对路径（如 world.md、docs/rules.md），收到「{raw}」。"
+        ));
+    }
+    if !path.to_ascii_lowercase().ends_with(".md") {
+        return Err(format!("MD 内容文件必须以 .md 结尾，收到「{raw}」。"));
+    }
+    if path.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return Err(format!("MD 文件路径不合法「{raw}」（不能有空段或 ..）。"));
+    }
+    Ok(path.to_string())
+}
+
+/// 从请求体解析 markdown_files：数组 [{path, content}] 或对象
+/// {路径: 文本} 两种都认；没带返回空。超限/重复路径整包拒绝。
+pub fn parse_markdown_files(body: &Value) -> Result<Vec<MarkdownFile>, String> {
+    let mut out: Vec<MarkdownFile> = Vec::new();
+    let mut push = |path_raw: &str, content: &str, out: &mut Vec<MarkdownFile>| {
+        let path = validate_markdown_path(path_raw)?;
+        if content.len() > MAX_MARKDOWN_FILE_BYTES {
+            return Err(format!("MD 文件「{path}」太大了（上限 1MB），整包拒绝。"));
+        }
+        if out.iter().any(|f| f.path == path) {
+            return Err(format!("MD 文件「{path}」重复了，整包拒绝。"));
+        }
+        out.push(MarkdownFile { path, content: content.to_string() });
+        Ok::<(), String>(())
+    };
+    match body.get("markdown_files") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(items)) => {
+            for item in items {
+                let path = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let content = item.get("content").and_then(|v| v.as_str()).ok_or_else(|| {
+                    format!("markdown_files 里「{path}」缺少 content 文本。")
+                })?;
+                push(path, content, &mut out)?;
+            }
+        }
+        Some(Value::Object(map)) => {
+            for (path, content) in map {
+                let content = content.as_str().ok_or_else(|| {
+                    format!("markdown_files 里「{path}」必须是文本。")
+                })?;
+                push(path, content, &mut out)?;
+            }
+        }
+        Some(_) => {
+            return Err("markdown_files 必须是数组 [{path,content}] 或对象 {路径:文本}。".into())
+        }
+    }
+    if out.len() > MAX_MARKDOWN_FILES {
+        return Err(format!("MD 文件太多（上限 {MAX_MARKDOWN_FILES} 个），整包拒绝。"));
+    }
+    if out.iter().map(|f| f.content.len()).sum::<usize>() > MAX_MARKDOWN_TOTAL_BYTES {
+        return Err("MD 文件合计太大了（上限 4MB），整包拒绝。".into());
+    }
+    Ok(out)
+}
+
+/// MD 分节解析：`# 一级标题` 是文档名（忽略）；`## 二级标题` 开一条，
+/// 标题即条目标题；正文开头的 `- key: value` 行是元信息（到第一行
+/// 非元信息为止），其余是正文。没有二级标题时整篇是一条（标题取
+/// 一级标题，没有则空）。返回 (标题, 元信息, 正文)。
+pub fn parse_markdown_sections(
+    content: &str,
+) -> Vec<(String, Vec<(String, String)>, String)> {
+    let mut doc_title = String::new();
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    let mut preamble: Vec<String> = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim_end();
+        if let Some(rest) = trimmed.strip_prefix("## ") {
+            sections.push((rest.trim().to_string(), Vec::new()));
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            if doc_title.is_empty() && sections.is_empty() {
+                doc_title = rest.trim().to_string();
+            } else if let Some((_, lines)) = sections.last_mut() {
+                lines.push(trimmed.to_string());
+            }
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(trimmed.to_string());
+        } else {
+            preamble.push(trimmed.to_string());
+        }
+    }
+    let raw_sections: Vec<(String, Vec<String>)> = if sections.is_empty() {
+        vec![(doc_title, preamble)]
+    } else {
+        sections
+    };
+    raw_sections
+        .into_iter()
+        .map(|(title, lines)| {
+            let mut meta: Vec<(String, String)> = Vec::new();
+            let mut idx = 0;
+            while idx < lines.len() {
+                let line = lines[idx].trim();
+                if line.is_empty() && meta.is_empty() {
+                    idx += 1;
+                    continue;
+                }
+                let Some(rest) = line.strip_prefix("- ") else { break };
+                let Some((key, value)) = rest
+                    .split_once(':')
+                    .or_else(|| rest.split_once('：'))
+                else {
+                    break;
+                };
+                let key = key.trim().to_ascii_lowercase();
+                if key.is_empty()
+                    || !key.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                {
+                    break;
+                }
+                meta.push((key, value.trim().to_string()));
+                idx += 1;
+            }
+            let body = lines[idx..].join("\n").trim().to_string();
+            (title, meta, body)
+        })
+        .collect()
+}
+
+fn meta_get<'a>(meta: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    meta.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+fn meta_i64(meta: &[(String, String)], key: &str) -> Option<i64> {
+    meta_get(meta, key).and_then(|v| v.trim().parse::<i64>().ok())
+}
+
+fn meta_f64(meta: &[(String, String)], key: &str) -> Option<f64> {
+    meta_get(meta, key).and_then(|v| v.trim().parse::<f64>().ok())
+}
+
+fn meta_bool(meta: &[(String, String)], key: &str) -> Option<bool> {
+    match meta_get(meta, key).map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("true" | "1" | "yes") => Some(true),
+        Some("false" | "0" | "no") => Some(false),
+        _ => None,
+    }
+}
+
+/// manifest 顶层 markdown 引用表：[{type, file, ...默认值}]。
+/// 返回 (type, 规范化路径, 引用对象)。没声明返回空。
+fn markdown_refs(manifest: &Value) -> Result<Vec<(String, String, Value)>, String> {
+    match manifest.get("markdown") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            if items.len() > MAX_MARKDOWN_FILES {
+                return Err(format!(
+                    "markdown 引用太多（上限 {MAX_MARKDOWN_FILES} 个），整包拒绝。"
+                ));
+            }
+            let mut out = Vec::new();
+            for item in items {
+                if !item.is_object() {
+                    return Err("markdown 引用必须是对象，如 {\"type\":\"world_entries\",\"file\":\"world.md\"}。".into());
+                }
+                let ty = s(item, "type");
+                if ty.is_empty() {
+                    return Err("markdown 引用缺少 type（这个 MD 文件装什么内容）。".into());
+                }
+                let file = validate_markdown_path(&s(item, "file"))?;
+                out.push((ty, file, item.clone()));
+            }
+            Ok(out)
+        }
+        Some(_) => Err("markdown 必须是引用数组 [{type,file}]。".into()),
+    }
+}
+
+/// 按引用表取 MD 文件并算指纹；引用了却没送来整包拒绝（不猜、不跳过）。
+/// 返回 (指纹表, 未被引用的文件路径)。
+fn collect_markdown(
+    manifest: &Value,
+    files: &[MarkdownFile],
+) -> Result<(Vec<(String, String, Value)>, Vec<(String, String)>, Vec<String>), String> {
+    let refs = markdown_refs(manifest)?;
+    let mut fingerprints: Vec<(String, String)> = Vec::new();
+    for (_, file, _) in &refs {
+        let Some(found) = files.iter().find(|f| &f.path == file) else {
+            return Err(format!(
+                "这个包引用了 MD 文件「{file}」但包里没找到，已整包拒绝（请确认 zip 里有这个文件）。"
+            ));
+        };
+        if !fingerprints.iter().any(|(p, _)| p == file) {
+            fingerprints.push((file.clone(), sha256_hex(found.content.as_bytes())));
+        }
+    }
+    let unused: Vec<String> = files
+        .iter()
+        .filter(|f| !refs.iter().any(|(_, file, _)| file == &f.path))
+        .map(|f| f.path.clone())
+        .collect();
+    Ok((refs, fingerprints, unused))
+}
+
+fn md_file_content<'a>(files: &'a [MarkdownFile], path: &str) -> &'a str {
+    files
+        .iter()
+        .find(|f| f.path == path)
+        .map(|f| f.content.as_str())
+        .unwrap_or("")
+}
+
+/// 引用对象里的默认值（kind/level/priority/period 等标量），
+/// 条目元信息没写时用它；元信息写了以元信息为准。
+fn ref_default<'a>(reference: &'a Value, key: &str) -> Option<&'a Value> {
+    reference.get(key).filter(|v| !v.is_null())
+}
+
+fn ref_default_str(reference: &Value, key: &str) -> Option<String> {
+    ref_default(reference, key).and_then(|v| match v {
+        Value::String(t) => Some(t.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    })
+}
+
+/// 把插件包 manifest 的 MD 引用展开进 contents（与 JSON 内容合并，
+/// MD 条目追加在后），展开后删掉 markdown 引用表——规范化包是
+/// 自包含 JSON，备份/导出再导入不需要 MD 文件。返回指纹表与警告。
+fn expand_plugin_markdown(
+    manifest: &mut Value,
+    files: &[MarkdownFile],
+) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+    let (refs, fingerprints, unused) = collect_markdown(manifest, files)?;
+    let mut warnings: Vec<String> = unused
+        .iter()
+        .map(|p| format!("MD 文件「{p}」没有被 manifest 引用，已忽略。"))
+        .collect();
+    if refs.is_empty() {
+        return Ok((fingerprints, warnings));
+    }
+    if !manifest.get("contents").map(|c| c.is_object()).unwrap_or(false) {
+        if manifest.get("contents").is_some() && !manifest["contents"].is_null() {
+            return Err("contents 必须是对象。".into());
+        }
+        manifest["contents"] = json!({});
+    }
+    for (ty, file, reference) in &refs {
+        let content = md_file_content(files, file);
+        let sections = parse_markdown_sections(content);
+        let kind_default = ref_default_str(reference, "kind");
+        let level_default = ref_default_str(reference, "level");
+        let period_default = ref_default_str(reference, "period");
+        let priority_default = ref_default(reference, "priority")
+            .and_then(|v| v.as_i64());
+        let mut entries: Vec<Value> = Vec::new();
+        for (title, meta, body) in &sections {
+            let id = meta_get(meta, "id").map(|v| v.to_string());
+            let level = meta_get(meta, "level")
+                .map(|v| v.to_string())
+                .or_else(|| level_default.clone());
+            let mut entry = serde_json::Map::new();
+            if let Some(id) = id {
+                entry.insert("id".into(), json!(id));
+            }
+            match ty.as_str() {
+                "world_entries" | "world_book" => {
+                    let keywords = meta_get(meta, "keywords")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| title.clone());
+                    entry.insert("keywords".into(), json!(keywords));
+                    if let Some(v) = meta_get(meta, "secondary_keywords") {
+                        entry.insert("secondary_keywords".into(), json!(v));
+                    }
+                    entry.insert("content".into(), json!(body));
+                    if let Some(v) = meta_bool(meta, "is_constant") {
+                        entry.insert("is_constant".into(), json!(v));
+                    }
+                    if let Some(v) = meta_f64(meta, "probability") {
+                        entry.insert("probability".into(), json!(v));
+                    }
+                    if let Some(v) = meta_i64(meta, "depth") {
+                        entry.insert("depth".into(), json!(v));
+                    }
+                }
+                "scenes" => {
+                    entry.insert("title".into(), json!(title));
+                    if let Some(v) = meta_get(meta, "subtitle") {
+                        entry.insert("subtitle".into(), json!(v));
+                    }
+                    if let Some(v) = meta_i64(meta, "min_stage") {
+                        entry.insert("min_stage".into(), json!(v));
+                    }
+                    entry.insert("scene_prompt".into(), json!(body));
+                }
+                "prompt_packs" => {
+                    entry.insert("name".into(), json!(title));
+                    let kind = meta_get(meta, "kind")
+                        .map(|v| v.to_string())
+                        .or_else(|| kind_default.clone());
+                    if let Some(kind) = kind {
+                        entry.insert("kind".into(), json!(kind));
+                    }
+                    entry.insert("content".into(), json!(body));
+                }
+                "life_events" => {
+                    let period = meta_get(meta, "period")
+                        .map(|v| v.to_string())
+                        .or_else(|| period_default.clone());
+                    if let Some(period) = period {
+                        entry.insert("period".into(), json!(period));
+                    }
+                    entry.insert(
+                        "text".into(),
+                        json!(if body.is_empty() { title.clone() } else { body.clone() }),
+                    );
+                }
+                "personality_templates" => {
+                    entry.insert("name".into(), json!(title));
+                    if let Some(v) = meta_get(meta, "summary") {
+                        entry.insert("summary".into(), json!(v));
+                    }
+                    entry.insert("description".into(), json!(body));
+                }
+                "rule_pack" | "rules" => {
+                    entry.insert("title".into(), json!(title));
+                    let kind = meta_get(meta, "kind")
+                        .map(|v| v.to_string())
+                        .or_else(|| kind_default.clone());
+                    match kind {
+                        Some(kind) => {
+                            entry.insert("kind".into(), json!(kind));
+                        }
+                        None => {
+                            return Err(format!(
+                                "MD 规则「{title}」（{file}）没声明 kind：元信息写 - kind: theater/status/regex，或在 manifest 引用里给默认 kind。不声明不猜，整包拒绝。"
+                            ))
+                        }
+                    }
+                    entry.insert("content".into(), json!(body));
+                    if let Some(v) = meta_get(meta, "replacement") {
+                        entry.insert("replacement".into(), json!(v));
+                    }
+                    let priority = meta_i64(meta, "priority").or(priority_default);
+                    if let Some(v) = priority {
+                        entry.insert("priority".into(), json!(v));
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "markdown 引用 type「{other}」不认识（可用：world_entries/scenes/prompt_packs/life_events/personality_templates/rule_pack），整包拒绝，不悄悄丢内容。"
+                    ))
+                }
+            }
+            if let Some(level) = level {
+                entry.insert("level".into(), json!(level));
+            }
+            entries.push(Value::Object(entry));
+        }
+        let key = match ty.as_str() {
+            "world_book" => "world_entries",
+            "rules" => "rule_pack",
+            other => other,
+        };
+        if key == "rule_pack" {
+            // rule_pack 是对象 {rules:[...]}，MD 规则追加进 rules。
+            let existing = manifest["contents"].get("rule_pack").cloned();
+            let mut rules: Vec<Value> = match existing {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(a)) => a,
+                Some(Value::Object(o)) => o
+                    .get("rules")
+                    .and_then(|r| r.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
+                Some(_) => return Err("contents.rule_pack 必须是对象 {\"rules\":[...]}。".into()),
+            };
+            rules.extend(entries);
+            manifest["contents"]["rule_pack"] = json!({"rules": rules});
+        } else {
+            let existing = manifest["contents"].get(key).cloned();
+            let mut arr: Vec<Value> = match existing {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(a)) => a,
+                Some(_) => return Err(format!("contents.{key} 必须是数组。")),
+            };
+            arr.extend(entries);
+            manifest["contents"][key] = json!(arr);
+        }
+    }
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.remove("markdown");
+    }
+    let _ = &mut warnings;
+    Ok((fingerprints, warnings))
+}
+
+/// 把角色包 manifest 的 MD 引用展开进角色字段。文本型
+/// （daily_persona/daily_life/theater_rules）整篇是正文，与 JSON
+/// 里已有非空文本冲突时整包拒绝（两个来源不猜哪个算数）；
+/// 列表型（world_book/openings/initial_memories）按二级标题分节
+/// 追加。返回指纹表与警告。
+pub fn expand_character_markdown(
+    manifest: &mut Value,
+    files: &[MarkdownFile],
+) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+    let (refs, fingerprints, unused) = collect_markdown(manifest, files)?;
+    let warnings: Vec<String> = unused
+        .iter()
+        .map(|p| format!("MD 文件「{p}」没有被 manifest 引用，已忽略。"))
+        .collect();
+    if refs.is_empty() {
+        return Ok((fingerprints, warnings));
+    }
+    for (ty, file, reference) in &refs {
+        let content = md_file_content(files, file);
+        match ty.as_str() {
+            "daily_persona" | "daily_life" => {
+                let text = markdown_whole_text(content);
+                let existing = manifest
+                    .get(ty.as_str())
+                    .map(|v| s(v, "text"))
+                    .unwrap_or_default();
+                if !existing.trim().is_empty() {
+                    return Err(format!(
+                        "角色包 {ty} 在 JSON 和 MD 文件「{file}」里都有内容，两个来源冲突，整包拒绝（只留一个）。"
+                    ));
+                }
+                let provenance = ref_default_str(reference, "provenance")
+                    .unwrap_or_else(|| "original".to_string());
+                manifest[ty.as_str()] = json!({"text": text, "provenance": provenance});
+            }
+            "theater_rules" => {
+                let text = markdown_whole_text(content);
+                let existing = manifest
+                    .get("theater")
+                    .and_then(|t| t.get("rules"))
+                    .map(|v| s(v, "text"))
+                    .unwrap_or_default();
+                if !existing.trim().is_empty() {
+                    return Err(format!(
+                        "角色包 theater.rules 在 JSON 和 MD 文件「{file}」里都有内容，两个来源冲突，整包拒绝（只留一个）。"
+                    ));
+                }
+                if !manifest.get("theater").map(|t| t.is_object()).unwrap_or(false) {
+                    manifest["theater"] = json!({});
+                }
+                let provenance = ref_default_str(reference, "provenance")
+                    .unwrap_or_else(|| "original".to_string());
+                manifest["theater"]["rules"] =
+                    json!({"text": text, "provenance": provenance});
+            }
+            "world_book" | "world_entries" => {
+                let mut entries: Vec<Value> = manifest
+                    .get("world_book")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for (title, meta, body) in parse_markdown_sections(content) {
+                    let keywords: Vec<Value> = meta_get(&meta, "keywords")
+                        .map(|v| {
+                            v.split([',', '，'])
+                                .map(|k| json!(k.trim()))
+                                .filter(|k| k.as_str().map(|t| !t.is_empty()).unwrap_or(false))
+                                .collect()
+                        })
+                        .unwrap_or_else(|| vec![json!(title.clone())]);
+                    entries.push(json!({
+                        "title": title,
+                        "keywords": keywords,
+                        "secondary_keywords": [],
+                        "content": body,
+                        "enabled": meta_bool(&meta, "enabled").unwrap_or(true),
+                        "constant": meta_bool(&meta, "constant").unwrap_or(false),
+                        "level": meta_get(&meta, "level").unwrap_or("L0"),
+                        "probability": meta_f64(&meta, "probability").unwrap_or(100.0),
+                    }));
+                }
+                manifest["world_book"] = json!(entries);
+            }
+            "openings" => {
+                if !manifest.get("theater").map(|t| t.is_object()).unwrap_or(false) {
+                    manifest["theater"] = json!({});
+                }
+                let mut entries: Vec<Value> = manifest["theater"]
+                    .get("openings")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for (title, meta, body) in parse_markdown_sections(content) {
+                    entries.push(json!({
+                        "title": title,
+                        "content": body,
+                        "level": meta_get(&meta, "level").unwrap_or("L0"),
+                    }));
+                }
+                manifest["theater"]["openings"] = json!(entries);
+            }
+            "initial_memories" => {
+                let mut entries: Vec<Value> = manifest
+                    .get("character")
+                    .and_then(|c| c.get("initial_memories"))
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for (title, meta, body) in parse_markdown_sections(content) {
+                    let mut entry = serde_json::Map::new();
+                    entry.insert(
+                        "content".into(),
+                        json!(if body.is_empty() { title } else { body }),
+                    );
+                    if let Some(v) = meta_i64(&meta, "importance") {
+                        entry.insert("importance".into(), json!(v));
+                    }
+                    entries.push(Value::Object(entry));
+                }
+                if !manifest.get("character").map(|c| c.is_object()).unwrap_or(false) {
+                    manifest["character"] = json!({});
+                }
+                manifest["character"]["initial_memories"] = json!(entries);
+            }
+            other => {
+                return Err(format!(
+                    "markdown 引用 type「{other}」不认识（角色包可用：daily_persona/daily_life/theater_rules/world_book/openings/initial_memories），整包拒绝，不悄悄丢内容。"
+                ))
+            }
+        }
+    }
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.remove("markdown");
+    }
+    Ok((fingerprints, warnings))
+}
+
+/// 文本型 MD：去掉首行一级标题，其余原样（首尾空白裁掉）。
+fn markdown_whole_text(content: &str) -> String {
+    let mut lines: Vec<&str> = content.lines().collect();
+    if let Some(first) = lines.iter().position(|l| !l.trim().is_empty()) {
+        if lines[first].trim_start().starts_with("# ") {
+            lines.drain(..=first);
+        }
+    }
+    lines.join("\n").trim().to_string()
+}
+
+/// 初始记忆上限（0.2.0）：最多 50 条、每条 500 字，超限整包拒绝。
+pub const MAX_INITIAL_MEMORIES: usize = 50;
+pub const MAX_INITIAL_MEMORY_CHARS: usize = 500;
+
+/// 校验角色包 character.initial_memories，返回规范化
+/// [{content, importance}]（importance 缺省 3，范围 1-5）。
+/// 没声明返回空；写错/超限整包拒绝并明示，不截断不丢条。
+pub fn validate_initial_memories(manifest: &Value) -> Result<Vec<Value>, String> {
+    let raw = manifest
+        .get("character")
+        .and_then(|c| c.get("initial_memories"));
+    let items = match raw {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(a)) => a,
+        Some(_) => {
+            return Err("character.initial_memories 必须是数组 [{content,importance}]。".into())
+        }
+    };
+    if items.len() > MAX_INITIAL_MEMORIES {
+        return Err(format!(
+            "初始记忆太多（{} 条，上限 {MAX_INITIAL_MEMORIES} 条），整包拒绝。",
+            items.len()
+        ));
+    }
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if !item.is_object() {
+            return Err(format!("初始记忆第 {} 条必须是对象 {{content,importance}}。", i + 1));
+        }
+        let content = s(item, "content");
+        if content.is_empty() {
+            return Err(format!("初始记忆第 {} 条 content 是空的，整包拒绝。", i + 1));
+        }
+        if content.chars().count() > MAX_INITIAL_MEMORY_CHARS {
+            return Err(format!(
+                "初始记忆第 {} 条太长（{} 字，上限 {MAX_INITIAL_MEMORY_CHARS} 字），整包拒绝。",
+                i + 1,
+                content.chars().count()
+            ));
+        }
+        let importance = match item.get("importance") {
+            None | Some(Value::Null) => 3,
+            Some(v) => {
+                let n = v.as_i64().ok_or_else(|| {
+                    format!("初始记忆第 {} 条 importance 必须是整数 1-5。", i + 1)
+                })?;
+                if !(1..=5).contains(&n) {
+                    return Err(format!(
+                        "初始记忆第 {} 条 importance 超出范围（1-5），收到 {n}，整包拒绝。",
+                        i + 1
+                    ));
+                }
+                n
+            }
+        };
+        out.push(json!({"content": content, "importance": importance}));
+    }
+    Ok(out)
+}
+
+/// 包类别推导（列表/预览 category）：作者声明 package_type 时以
+/// 声明为准（校验在 validate_package）；否则按内容推导，规则包
+/// 独立成类 category=rule，混装带 categories 数组逐类列明。
+pub fn package_categories(manifest: &Value) -> Vec<String> {
+    let c = manifest.get("contents");
+    let has = |key: &str| {
+        c.and_then(|c| c.get(key))
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+    };
+    let has_rules = c
+        .and_then(|c| c.get("rule_pack"))
+        .map(|rp| match rp {
+            Value::Array(a) => !a.is_empty(),
+            Value::Object(o) => o
+                .get("rules")
+                .and_then(|r| r.as_array())
+                .map(|a| !a.is_empty())
+                .unwrap_or(false),
+            _ => false,
+        })
+        .unwrap_or(false);
+    let mut out: Vec<String> = Vec::new();
+    if has("scenes") || has("random_events") {
+        out.push("story".into());
+    }
+    if has("world_entries")
+        || has("personality_templates")
+        || has("status_field_templates")
+        || has("prompt_packs")
+        || has("life_events")
+        || has("routines")
+        || has("festivals")
+        || has("growth_routes")
+        || has("tone_packs")
+        || has("memory_traits")
+    {
+        out.push("life".into());
+    }
+    if has("themes") {
+        out.push("function".into());
+    }
+    if has_rules {
+        out.push("rule".into());
+    }
+    out
+}
+
+pub fn package_category(manifest: &Value) -> String {
+    let declared = s(manifest, "package_type");
+    if matches!(declared.as_str(), "story" | "life" | "function" | "rule") {
+        return declared;
+    }
+    let cats = package_categories(manifest);
+    match cats.len() {
+        0 => "life".to_string(),
+        1 => cats[0].clone(),
+        _ => "mixed".to_string(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginRule {
+    pub plugin_id: String,
+    pub rule_id: String,
+    pub title: String,
+    pub kind: String, // theater | status | regex
+    pub content: String,
+    pub replacement: String,
+    pub priority: i64,
+}
+
+/// 某角色生效的规则（0.2.0 规则包）：只收对该角色启用的包，
+/// 同 rule id 多包冲突取 priority 最高者、同级取后装的包；
+/// 结果按 priority 降序（同级按包安装顺序、包内顺序）。
+pub fn rules_for_character(
+    conn: &Connection,
+    character_id: i64,
+    kind: &str,
+) -> Vec<PluginRule> {
+    // (priority, 包序, 包内序, rule)；冲突比较 (priority, 包序) 大者胜。
+    let mut best: Vec<(i64, usize, usize, PluginRule)> = Vec::new();
+    for (pack_idx, plugin) in plugins_for_character(conn, character_id).iter().enumerate() {
+        let rules = plugin
+            .manifest
+            .get("contents")
+            .and_then(|c| c.get("rule_pack"))
+            .and_then(|rp| rp.get("rules"))
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for (rule_idx, item) in rules.iter().enumerate() {
+            if s(item, "kind") != kind {
+                continue;
+            }
+            let rule = PluginRule {
+                plugin_id: plugin.id.clone(),
+                rule_id: s(item, "id"),
+                title: s(item, "title"),
+                kind: kind.to_string(),
+                content: s(item, "content"),
+                replacement: s(item, "replacement"),
+                priority: item.get("priority").and_then(|v| v.as_i64()).unwrap_or(0),
+            };
+            if rule.content.is_empty() {
+                continue;
+            }
+            match best.iter_mut().find(|(_, _, _, r)| r.rule_id == rule.rule_id) {
+                Some(slot) => {
+                    if (rule.priority, pack_idx) >= (slot.0, slot.1) {
+                        *slot = (rule.priority, pack_idx, rule_idx, rule);
+                    }
+                }
+                None => best.push((rule.priority, pack_idx, rule_idx, rule)),
+            }
+        }
+    }
+    best.sort_by(|a, b| {
+        b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+    });
+    best.into_iter().map(|(_, _, _, r)| r).collect()
+}
+
 /// 校验并规范化一个插件包。成功返回 (规范化包, warnings)；
 /// 失败返回中文错误，调用方整包拒绝、不写任何数据。
 pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
-    let mut warnings: Vec<String> = Vec::new();
+    validate_package_with_markdown(raw, &[])
+}
+
+/// 校验并规范化（带 MD 内容文件，0.2.0 混合格式）：先按 manifest
+/// 顶层 markdown 引用把 MD 展开进 contents 再走同一套校验；验章
+/// 对象是原始 manifest（去 signature）+ MD 文件指纹。旧 JSON 包
+/// 不带 markdown 引用时行为与从前完全一致。
+pub fn validate_package_with_markdown(
+    raw: &Value,
+    markdown_files: &[MarkdownFile],
+) -> Result<(Value, Vec<String>), String> {
     if !raw.is_object() {
         return Err("插件包必须是 JSON 对象。".to_string());
     }
+    // 验章在展开前对原始包做；展开后规范化包带 signature_status。
+    let mut expanded = raw.clone();
+    let (fingerprints, md_warnings) =
+        expand_plugin_markdown(&mut expanded, markdown_files)?;
+    let signature_info = verify_signature(raw, &fingerprints);
+    let raw = &expanded;
+    let mut warnings: Vec<String> = md_warnings;
     if ![PLUGIN_FORMAT, PLUGIN_FORMAT_LEGACY].contains(&s(raw, "format").as_str()) {
         return Err("这不是《朝守暮候》扩展包（缺少 format 标记）。".to_string());
     }
@@ -478,11 +1521,22 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
     };
     let author = truncate_chars(&s(raw, "author"), 80);
     let description = truncate_chars(&s(raw, "description"), 500);
+    // 0.2.0 适用范围声明：写了严格校验，没写=None（存量现状）。
+    let applies_to = normalize_applies_to(raw)?;
+    // 0.2.0 类别声明（可选）：写了必须是已知类别，列表以声明为准。
+    let package_type = s(raw, "package_type");
+    if !package_type.is_empty()
+        && !matches!(package_type.as_str(), "story" | "life" | "function" | "rule")
+    {
+        return Err(format!(
+            "package_type 只能是 story（剧情）/life（生活）/function（功能）/rule（规则），收到「{package_type}」。"
+        ));
+    }
     let contents = raw.get("contents").cloned().unwrap_or_else(|| json!({}));
     if !contents.is_object() {
         return Err("contents 必须是对象。".to_string());
     }
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 14] = [
         "scenes",
         "world_entries",
         "prompt_packs",
@@ -496,6 +1550,7 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         "memory_traits",
         "themes",
         "random_events",
+        "rule_pack",
     ];
     if let Some(obj) = contents.as_object() {
         for key in obj.keys() {
@@ -1179,6 +2234,84 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         }));
     }
 
+    // 规则包（0.2.0）：contents.rule_pack={"rules":[...]}（也认数组简写）。
+    // kind=theater 进剧场提示、status 进日常状态提示、regex 接入正则
+    // 替换链；同 rule id 多包冲突取 priority 最高、同级后装（运行时
+    // rules_for_character）。kind 没声明不猜，整包拒绝。
+    let mut rules = Vec::new();
+    {
+        let rule_items: Vec<Value> = match contents.get("rule_pack") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a.clone(),
+            Some(Value::Object(o)) => match o.get("rules") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(a)) => a.clone(),
+                Some(_) => {
+                    return Err("contents.rule_pack.rules 必须是数组。".to_string())
+                }
+            },
+            Some(_) => {
+                return Err(
+                    "contents.rule_pack 必须是对象 {\"rules\":[...]}。".to_string()
+                )
+            }
+        };
+        let mut seen = Vec::new();
+        for (i, item) in rule_items.iter().enumerate() {
+            if rules.len() >= MAX_RULES {
+                return Err(format!("规则太多（上限 {MAX_RULES} 条），整包拒绝。"));
+            }
+            if !item.is_object() {
+                return Err("rule_pack.rules 里有条目不是对象。".to_string());
+            }
+            let title = truncate_chars(&s(item, "title"), 60);
+            let kind = s(item, "kind").to_ascii_lowercase();
+            if !matches!(kind.as_str(), "theater" | "status" | "regex") {
+                return Err(format!(
+                    "规则「{}」kind 只能是 theater（剧场）/status（状态）/regex（正则），收到「{kind}」。没声明不猜，整包拒绝。",
+                    if title.is_empty() { "未命名" } else { &title }
+                ));
+            }
+            let content = truncate_chars(&s(item, "content"), 4000);
+            if content.is_empty() {
+                return Err(format!(
+                    "规则「{}」必须有 content（规则文本/正则）。",
+                    if title.is_empty() { "未命名" } else { &title }
+                ));
+            }
+            let replacement = truncate_chars(&s(item, "replacement"), 2000);
+            if kind != "regex" && !replacement.is_empty() {
+                return Err(format!(
+                    "规则「{title}」replacement 只对 kind=regex 有意义，其它规则请删掉它。"
+                ));
+            }
+            if kind == "regex"
+                && crate::domain::compile_tavern_regex(&content).is_none()
+            {
+                warnings.push(format!(
+                    "正则规则「{title}」的正则语法不受支持，导入后会被跳过、不会生效。"
+                ));
+            }
+            let priority = opt_i64_range(
+                item, "priority", -1000, 1000,
+                &format!("规则「{title}」priority（优先级）"),
+            )?
+            .unwrap_or(0);
+            let rule_id = item_id(item, "rule", i, &mut seen)?;
+            rules.push(json!({
+                "id": rule_id,
+                "title": if title.is_empty() { rule_id.clone() } else { title },
+                "kind": kind,
+                "content": content,
+                "replacement": replacement,
+                "priority": priority,
+            }));
+        }
+    }
+    if package_type == "rule" && rules.is_empty() {
+        return Err("package_type 声明为 rule（规则包）但 contents.rule_pack 里没有规则，整包拒绝。".into());
+    }
+
     if scenes.is_empty()
         && world.is_empty()
         && packs.is_empty()
@@ -1192,6 +2325,7 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
         && memory_traits.is_empty()
         && themes.is_empty()
         && random_events.is_empty()
+        && rules.is_empty()
     {
         return Err("这个插件包里没有任何可导入的内容。".to_string());
     }
@@ -1217,8 +2351,25 @@ pub fn validate_package(raw: &Value) -> Result<(Value, Vec<String>), String> {
             "memory_traits": memory_traits,
             "themes": themes,
             "random_events": random_events,
+            "rule_pack": {"rules": rules},
         },
     });
+    let mut manifest = manifest;
+    if let Some(applies_to) = applies_to {
+        manifest["applies_to"] = applies_to;
+    }
+    if !package_type.is_empty() {
+        manifest["package_type"] = json!(package_type);
+    }
+    // 作者签名原样保留（导出/备份可见）；signature_status 是后端
+    // 验章结果，导入时一律重算、不信任包里自带的这个字段。
+    if let Some(sig) = raw.get("signature").filter(|v| !v.is_null()) {
+        manifest["signature"] = sig.clone();
+    }
+    manifest["signature_status"] = json!(signature_info.status);
+    if !signature_info.author.is_empty() {
+        manifest["signature_author"] = json!(signature_info.author);
+    }
     if manifest.to_string().len() > MAX_MANIFEST_BYTES {
         return Err("插件包太大了（规范化后超过 8MB），整包拒绝。".to_string());
     }
@@ -1248,6 +2399,12 @@ pub fn content_counts(manifest: &Value) -> Value {
         "memory_traits": n("memory_traits"),
         "themes": n("themes"),
         "random_events": n("random_events"),
+        "rules": c
+            .and_then(|c| c.get("rule_pack"))
+            .and_then(|rp| rp.get("rules"))
+            .and_then(|r| r.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0),
     })
 }
 
@@ -1280,10 +2437,41 @@ fn row_to_plugin(
     enabled_json: String,
     installed_at: String,
     updated_at: String,
+    applies_to_json: String,
+    signature_status: String,
+    signature_author: String,
 ) -> Option<InstalledPlugin> {
     let manifest: Value = serde_json::from_str(&manifest_json).ok()?;
     let enabled_instructions: Vec<String> =
         serde_json::from_str(&enabled_json).unwrap_or_default();
+    // 列为空时回退读 manifest 内字段（迁移前装的包 manifest 里已有
+    // applies_to/signature_status 的也认，不丢声明）。
+    let applies_to = if applies_to_json.trim().is_empty() {
+        applies_to_of(&manifest)
+    } else {
+        serde_json::from_str::<Value>(&applies_to_json)
+            .ok()
+            .and_then(|v| normalize_applies_to(&json!({"applies_to": v})).ok().flatten())
+            .or_else(|| applies_to_of(&manifest))
+    };
+    let signature_status = if signature_status.trim().is_empty() {
+        s(&manifest, "signature_status")
+    } else {
+        signature_status
+    };
+    let signature_status = if matches!(
+        signature_status.as_str(),
+        "verified" | "unsigned" | "mismatch"
+    ) {
+        signature_status
+    } else {
+        "unsigned".to_string()
+    };
+    let signature_author = if signature_author.trim().is_empty() {
+        s(&manifest, "signature_author")
+    } else {
+        signature_author
+    };
     Some(InstalledPlugin {
         name: s(&manifest, "name"),
         version: s(&manifest, "version"),
@@ -1294,15 +2482,20 @@ fn row_to_plugin(
         enabled_instructions,
         installed_at,
         updated_at,
+        applies_to,
+        signature_status,
+        signature_author,
     })
 }
 
+/// plugins 表读取列（0.2.0 新列 COALESCE 兜底，极旧库缺列时由迁移补齐）。
+const PLUGIN_COLUMNS: &str = "id,manifest_json,enabled_instructions_json,installed_at,updated_at,    COALESCE(applies_to_json,''),COALESCE(signature_status,'unsigned'),    COALESCE(signature_author,'')";
+
 /// 全部已装插件；坏行跳过并计数（不拖死整表）。
 pub fn list_plugins(conn: &Connection) -> (Vec<InstalledPlugin>, usize) {
-    let mut stmt = match conn.prepare(
-        "SELECT id,manifest_json,enabled_instructions_json,installed_at,updated_at \
-         FROM plugins ORDER BY installed_at ASC, id ASC",
-    ) {
+    let mut stmt = match conn.prepare(&format!(
+        "SELECT {PLUGIN_COLUMNS} FROM plugins ORDER BY installed_at ASC, id ASC"
+    )) {
         Ok(s) => s,
         Err(_) => return (Vec::new(), 1),
     };
@@ -1313,6 +2506,9 @@ pub fn list_plugins(conn: &Connection) -> (Vec<InstalledPlugin>, usize) {
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
         ))
     }) {
         Ok(m) => m,
@@ -1322,8 +2518,10 @@ pub fn list_plugins(conn: &Connection) -> (Vec<InstalledPlugin>, usize) {
     let mut skipped = 0usize;
     for row in mapped {
         match row {
-            Ok((id, manifest, enabled, installed, updated)) => {
-                match row_to_plugin(id, manifest, enabled, installed, updated) {
+            Ok((id, manifest, enabled, installed, updated, applies, sig_status, sig_author)) => {
+                match row_to_plugin(
+                    id, manifest, enabled, installed, updated, applies, sig_status, sig_author,
+                ) {
                     Some(p) => out.push(p),
                     None => skipped += 1,
                 }
@@ -1336,8 +2534,7 @@ pub fn list_plugins(conn: &Connection) -> (Vec<InstalledPlugin>, usize) {
 
 pub fn get_plugin(conn: &Connection, id: &str) -> Option<InstalledPlugin> {
     conn.query_row(
-        "SELECT id,manifest_json,enabled_instructions_json,installed_at,updated_at \
-         FROM plugins WHERE id=?1",
+        &format!("SELECT {PLUGIN_COLUMNS} FROM plugins WHERE id=?1"),
         [id],
         |r| {
             Ok((
@@ -1346,11 +2543,14 @@ pub fn get_plugin(conn: &Connection, id: &str) -> Option<InstalledPlugin> {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
             ))
         },
     )
     .ok()
-    .and_then(|(id, m, e, i, u)| row_to_plugin(id, m, e, i, u))
+    .and_then(|(id, m, e, i, u, a, ss, sa)| row_to_plugin(id, m, e, i, u, a, ss, sa))
 }
 
 /// 安装/升级（同 id 覆盖包内容，保留按角色启用记录与首次安装时间）。
@@ -1368,11 +2568,38 @@ pub fn install_plugin(
         .filter(|pid| enabled_instructions.iter().any(|e| e == pid))
         .collect();
     let now = now_iso();
+    // 0.2.0：适用范围与验章结果随包落列（manifest 为规范化包，
+    // signature_status 已由 validate 重算；内部重装存量包时原样保留）。
+    let applies_to_json = applies_to_of(manifest)
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let signature_status = {
+        let st = s(manifest, "signature_status");
+        if matches!(st.as_str(), "verified" | "unsigned" | "mismatch") {
+            st
+        } else if manifest.get("signature").map(|v| !v.is_null()).unwrap_or(false) {
+            verify_signature(manifest, &[]).status
+        } else {
+            "unsigned".to_string()
+        }
+    };
+    let signature_author = {
+        let a = s(manifest, "signature_author");
+        if a.is_empty() {
+            manifest
+                .get("signature")
+                .map(|sig| truncate_chars(&s(sig, "author"), 80))
+                .unwrap_or_default()
+        } else {
+            a
+        }
+    };
     conn.execute(
-        "INSERT INTO plugins(id,name,version,author,description,manifest_json,enabled_instructions_json,installed_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8) \
+        "INSERT INTO plugins(id,name,version,author,description,manifest_json,enabled_instructions_json,installed_at,updated_at,applies_to_json,signature_status,signature_author) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11) \
          ON CONFLICT(id) DO UPDATE SET name=?2,version=?3,author=?4,description=?5,\
-         manifest_json=?6,enabled_instructions_json=?7,updated_at=?8",
+         manifest_json=?6,enabled_instructions_json=?7,updated_at=?8,\
+         applies_to_json=?9,signature_status=?10,signature_author=?11",
         params![
             id,
             s(manifest, "name"),
@@ -1382,6 +2609,9 @@ pub fn install_plugin(
             manifest.to_string(),
             serde_json::to_string(&valid).unwrap_or_else(|_| "[]".to_string()),
             now,
+            applies_to_json,
+            signature_status,
+            signature_author,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -1495,23 +2725,98 @@ pub fn uninstall_plugin(conn: &Connection, id: &str) -> Result<bool, String> {
     Ok(n > 0)
 }
 
-/// 按角色启用状态：缺行=启用（安装后默认对所有角色生效，逐个可关）。
-pub fn plugin_enabled_for(conn: &Connection, plugin_id: &str, character_id: i64) -> bool {
+/// 该角色是否在包的适用范围内（0.2.0）：无声明/all/selected 时
+/// 任何 TA 都在范围内（selected 靠显式行挑人）；character_packages
+/// 只认 character_extensions.package_id 在声明名单内的 TA。
+pub fn plugin_in_scope(
+    conn: &Connection,
+    plugin: &InstalledPlugin,
+    character_id: i64,
+) -> bool {
+    let Some(applies) = &plugin.applies_to else {
+        return true;
+    };
+    match applies["mode"].as_str() {
+        Some("character_packages") => {
+            let package_id: String = conn
+                .query_row(
+                    "SELECT COALESCE(package_id,'') FROM character_extensions \
+                     WHERE character_id=?1",
+                    [character_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            !package_id.is_empty()
+                && applies["package_ids"]
+                    .as_array()
+                    .map(|ids| ids.iter().any(|id| id.as_str() == Some(&package_id)))
+                    .unwrap_or(false)
+        }
+        _ => true,
+    }
+}
+
+fn enabled_row(conn: &Connection, plugin_id: &str, character_id: i64) -> Option<bool> {
     conn.query_row(
         "SELECT enabled FROM plugin_character_enabled WHERE plugin_id=?1 AND character_id=?2",
         params![plugin_id, character_id],
         |r| r.get::<_, i64>(0),
     )
+    .ok()
     .map(|v| v != 0)
-    .unwrap_or(true)
 }
 
+/// 按角色启用状态（0.2.0 按 applies_to 声明判定）：
+/// - 无声明（存量包）/ mode=all：现状，缺行=启用，关掉才落行；
+///   新建 TA 自动跟上（mode=all 的本意）。
+/// - mode=selected：只认显式 enabled=1 行，缺行=关；
+///   新建 TA 不自动纳入。
+/// - mode=character_packages：角色包匹配且无 enabled=0 行才启用；
+///   范围外永远不启用。
+pub fn plugin_enabled_for(conn: &Connection, plugin_id: &str, character_id: i64) -> bool {
+    let Some(plugin) = get_plugin(conn, plugin_id) else {
+        return false;
+    };
+    plugin_enabled_for_plugin(conn, &plugin, character_id)
+}
+
+pub fn plugin_enabled_for_plugin(
+    conn: &Connection,
+    plugin: &InstalledPlugin,
+    character_id: i64,
+) -> bool {
+    let row = enabled_row(conn, &plugin.id, character_id);
+    match plugin
+        .applies_to
+        .as_ref()
+        .and_then(|a| a["mode"].as_str())
+    {
+        Some("selected") => row == Some(true),
+        Some("character_packages") => {
+            plugin_in_scope(conn, plugin, character_id) && row != Some(false)
+        }
+        _ => row != Some(false),
+    }
+}
+
+/// 写按角色启用行。范围外角色启用直接拒绝（定版：后端拒绝，
+/// 界面不列）；关掉（enabled=false）永远允许落行，备份恢复的
+/// 显式 0 行不因此失败。
 pub fn set_plugin_enabled_for(
     conn: &Connection,
     plugin_id: &str,
     character_id: i64,
     enabled: bool,
 ) -> Result<(), String> {
+    if enabled {
+        if let Some(plugin) = get_plugin(conn, plugin_id) {
+            if !plugin_in_scope(conn, &plugin, character_id) {
+                return Err(format!(
+                    "这个扩展包声明只给指定角色包入住的 TA 用，这位 TA 不在适用范围内，不能启用。"
+                ));
+            }
+        }
+    }
     conn.execute(
         "INSERT INTO plugin_character_enabled(plugin_id,character_id,enabled) VALUES(?1,?2,?3) \
          ON CONFLICT(plugin_id,character_id) DO UPDATE SET enabled=?3",
@@ -1521,12 +2826,99 @@ pub fn set_plugin_enabled_for(
     Ok(())
 }
 
+/// 安装时按导入确认落显式行（0.2.0）：为全部现有角色写行，
+/// 选中的 1、未选的 0。选中范围外/不存在的角色整单拒绝。
+pub fn apply_install_character_selection(
+    conn: &Connection,
+    plugin_id: &str,
+    enabled_character_ids: &[i64],
+) -> Result<(), String> {
+    let plugin = get_plugin(conn, plugin_id)
+        .ok_or_else(|| "插件安装后读不出来。".to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC")
+        .map_err(|e| e.to_string())?;
+    let character_ids: Vec<i64> = stmt
+        .query_map([], |r| r.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    drop(stmt);
+    for cid in enabled_character_ids {
+        if !character_ids.contains(cid) {
+            return Err(format!("选中的角色 id={cid} 不存在，安装已取消。"));
+        }
+        if !plugin_in_scope(conn, &plugin, *cid) {
+            return Err(
+                "选中的 TA 里有不在这个扩展包适用范围内的（包声明只给指定角色包入住的 TA），安装已取消。"
+                    .to_string(),
+            );
+        }
+    }
+    for cid in &character_ids {
+        let on = enabled_character_ids.contains(cid);
+        conn.execute(
+            "INSERT INTO plugin_character_enabled(plugin_id,character_id,enabled) VALUES(?1,?2,?3) \
+             ON CONFLICT(plugin_id,character_id) DO UPDATE SET enabled=?3",
+            params![plugin_id, cid, on as i64],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 预览预选（0.2.0）：all/无声明=全部现有角色（明示可取消，
+/// 不无声全开）；selected=空，待用户挑；character_packages=
+/// 角色包匹配的现有角色。
+pub fn preselected_character_ids(
+    conn: &Connection,
+    manifest: &Value,
+) -> Vec<i64> {
+    let mode = applies_to_mode(manifest);
+    if mode == "selected" {
+        return Vec::new();
+    }
+    let mut stmt = match conn
+        .prepare("SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC")
+    {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let ids: Vec<i64> = match stmt.query_map([], |r| r.get::<_, i64>(0)) {
+        Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+        Err(_) => Vec::new(),
+    };
+    drop(stmt);
+    if mode != "character_packages" {
+        return ids;
+    }
+    let package_ids: Vec<String> = applies_to_of(manifest)
+        .and_then(|a| a["package_ids"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+    ids.into_iter()
+        .filter(|cid| {
+            let package_id: String = conn
+                .query_row(
+                    "SELECT COALESCE(package_id,'') FROM character_extensions \
+                     WHERE character_id=?1",
+                    [cid],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            package_ids.iter().any(|p| p == &package_id)
+        })
+        .collect()
+}
+
 /// 某角色可见的已装插件（按角色启用过滤）。
 pub fn plugins_for_character(conn: &Connection, character_id: i64) -> Vec<InstalledPlugin> {
     list_plugins(conn)
         .0
         .into_iter()
-        .filter(|p| plugin_enabled_for(conn, &p.id, character_id))
+        .filter(|p| plugin_enabled_for_plugin(conn, p, character_id))
         .collect()
 }
 
@@ -2239,6 +3631,9 @@ pub fn export_plugins(conn: &Connection) -> (Vec<Value>, usize) {
         }
         out.push(json!({
             "package": p.manifest,
+            // 0.2.0：验章结果随备份走（恢复时不因规范化包重算而降级）。
+            "signature_status": p.signature_status,
+            "signature_author": p.signature_author,
             "enabled_instructions": p.enabled_instructions,
             "character_enabled": character_enabled,
             // zip 附件随备份（0.1.9）：base64 图片，导入端校验后恢复。
@@ -2693,7 +4088,16 @@ mod tests {
              version TEXT NOT NULL DEFAULT '',author TEXT NOT NULL DEFAULT '',\
              description TEXT NOT NULL DEFAULT '',manifest_json TEXT NOT NULL,\
              enabled_instructions_json TEXT NOT NULL DEFAULT '[]',\
-             installed_at TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT '');\
+             installed_at TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT '',\
+             applies_to_json TEXT NOT NULL DEFAULT '',\
+             signature_status TEXT NOT NULL DEFAULT 'unsigned',\
+             signature_author TEXT NOT NULL DEFAULT '');\
+             CREATE TABLE characters(id INTEGER PRIMARY KEY,name TEXT NOT NULL DEFAULT '');\
+             CREATE TABLE character_extensions(character_id INTEGER PRIMARY KEY,\
+             package_id TEXT NOT NULL DEFAULT '',source_sha256 TEXT NOT NULL DEFAULT '',\
+             manifest_json TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL DEFAULT '',\
+             signature_status TEXT NOT NULL DEFAULT 'unsigned',\
+             signature_author TEXT NOT NULL DEFAULT '');\
              CREATE TABLE plugin_character_enabled(plugin_id TEXT NOT NULL,\
              character_id INTEGER NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,\
              PRIMARY KEY(plugin_id,character_id));\
@@ -3296,4 +4700,287 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(content_counts(&manifest)["random_events"], 4);
     }
+    // ---------- 0.2.0 回归测试 ----------
+
+    fn signed(mut pkg: Value, fingerprints: &[(String, String)]) -> Value {
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let payload = signature_payload(&pkg, fingerprints);
+        let sig = key.sign(&payload);
+        pkg["signature"] = json!({
+            "algorithm": "ed25519",
+            "author": "签名作者",
+            "public_key": crate::api::base64_encode(key.verifying_key().as_bytes()),
+            "signature": crate::api::base64_encode(&sig.to_bytes()),
+        });
+        pkg
+    }
+
+    #[test]
+    fn applies_to_modes_020() {
+        let conn = test_conn();
+        conn.execute_batch(
+            "INSERT INTO characters(id,name) VALUES(1,'甲'),(2,'乙');\
+             INSERT INTO character_extensions(character_id,package_id) VALUES(1,'pkg-xiaoman');",
+        )
+        .unwrap();
+        // selected：预选为空；安装落显式行；新建 TA 不自动纳入。
+        let mut pkg = sample_package();
+        pkg["id"] = json!("com.example.selected");
+        pkg["applies_to"] = json!({"mode": "selected"});
+        let (manifest, _) = validate_package(&pkg).unwrap();
+        assert_eq!(manifest["applies_to"]["mode"], "selected");
+        assert!(preselected_character_ids(&conn, &manifest).is_empty());
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        // 没落行前谁都不启用（缺行=关，不全开）。
+        assert!(!plugin_enabled_for(&conn, "com.example.selected", 1));
+        apply_install_character_selection(&conn, "com.example.selected", &[1]).unwrap();
+        assert!(plugin_enabled_for(&conn, "com.example.selected", 1));
+        assert!(!plugin_enabled_for(&conn, "com.example.selected", 2));
+        conn.execute("INSERT INTO characters(id,name) VALUES(3,'丙')", []).unwrap();
+        assert!(!plugin_enabled_for(&conn, "com.example.selected", 3));
+        // 选中不存在的角色整单拒绝。
+        assert!(apply_install_character_selection(&conn, "com.example.selected", &[99]).is_err());
+
+        // character_packages：只给 pkg-xiaoman 入住的 TA，范围外拒绝启用。
+        let mut pkg = sample_package();
+        pkg["id"] = json!("com.example.for-xiaoman");
+        pkg["applies_to"] = json!({"mode": "character_packages",
+                                   "package_ids": ["pkg-xiaoman"]});
+        let (manifest, _) = validate_package(&pkg).unwrap();
+        assert_eq!(preselected_character_ids(&conn, &manifest), vec![1]);
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        assert!(plugin_enabled_for(&conn, "com.example.for-xiaoman", 1));
+        assert!(!plugin_enabled_for(&conn, "com.example.for-xiaoman", 2));
+        assert!(set_plugin_enabled_for(&conn, "com.example.for-xiaoman", 2, true).is_err());
+        // 关掉范围内 TA 生效；关掉范围外允许落行（备份恢复不失败）。
+        set_plugin_enabled_for(&conn, "com.example.for-xiaoman", 1, false).unwrap();
+        assert!(!plugin_enabled_for(&conn, "com.example.for-xiaoman", 1));
+        set_plugin_enabled_for(&conn, "com.example.for-xiaoman", 2, false).unwrap();
+        // 安装选中范围外角色整单拒绝。
+        assert!(apply_install_character_selection(&conn, "com.example.for-xiaoman", &[2]).is_err());
+
+        // all 与无声明：现状缺行启用，新建 TA 自动跟上；预选全部。
+        for (id, applies) in [
+            ("com.example.all", Some(json!({"mode": "all"}))),
+            ("com.example.legacy", None),
+        ] {
+            let mut pkg = sample_package();
+            pkg["id"] = json!(id);
+            if let Some(a) = applies {
+                pkg["applies_to"] = a;
+            }
+            let (manifest, _) = validate_package(&pkg).unwrap();
+            assert_eq!(preselected_character_ids(&conn, &manifest), vec![1, 2, 3]);
+            install_plugin(&conn, &manifest, &[]).unwrap();
+            assert!(plugin_enabled_for(&conn, id, 3));
+        }
+        // 写错声明整包拒绝，不猜。
+        let mut bad = sample_package();
+        bad["applies_to"] = json!({"mode": "some"});
+        assert!(validate_package(&bad).is_err());
+        let mut bad = sample_package();
+        bad["applies_to"] = json!({"mode": "character_packages"});
+        assert!(validate_package(&bad).is_err());
+        let mut bad = sample_package();
+        bad["applies_to"] = json!({"mode": "all", "package_ids": ["pkg-x"]});
+        assert!(validate_package(&bad).is_err());
+    }
+
+    #[test]
+    fn signature_verify_020() {
+        // 无签名 = unsigned。
+        let (manifest, _) = validate_package(&sample_package()).unwrap();
+        assert_eq!(manifest["signature_status"], "unsigned");
+        // 签名正确 = verified，作者随包保留；键序打乱不影响规范化。
+        let pkg = signed(sample_package(), &[]);
+        let (manifest, _) = validate_package(&pkg).unwrap();
+        assert_eq!(manifest["signature_status"], "verified");
+        assert_eq!(manifest["signature_author"], "签名作者");
+        assert_eq!(
+            canonical_json(&json!({"b": 1, "a": {"d": [2, 1], "c": "x"}})),
+            "{\"a\":{\"c\":\"x\",\"d\":[2,1]},\"b\":1}"
+        );
+        // 内容被改 = mismatch，但不整包拒绝。
+        let mut tampered = pkg.clone();
+        tampered["name"] = json!("被改过的包名");
+        let (manifest, _) = validate_package(&tampered).unwrap();
+        assert_eq!(manifest["signature_status"], "mismatch");
+        // 畸形签名 = mismatch。
+        let mut bad = sample_package();
+        bad["signature"] = json!({"algorithm": "ed25519", "author": "x",
+            "public_key": "AAAA", "signature": "AAAA"});
+        let (manifest, _) = validate_package(&bad).unwrap();
+        assert_eq!(manifest["signature_status"], "mismatch");
+        // 包里自带 signature_status 不被信任，导入重算。
+        let mut forged = sample_package();
+        forged["signature_status"] = json!("verified");
+        let (manifest, _) = validate_package(&forged).unwrap();
+        assert_eq!(manifest["signature_status"], "unsigned");
+        // 落库列与列表读取一致。
+        let conn = test_conn();
+        let (manifest, _) = validate_package(&pkg).unwrap();
+        install_plugin(&conn, &manifest, &[]).unwrap();
+        let p = get_plugin(&conn, "com.example.pack").unwrap();
+        assert_eq!(p.signature_status, "verified");
+        assert_eq!(p.signature_author, "签名作者");
+    }
+
+    #[test]
+    fn rule_pack_priority_conflict_020() {
+        let conn = test_conn();
+        conn.execute_batch("INSERT INTO characters(id,name) VALUES(1,'甲')").unwrap();
+        let mk = |id: &str, rules: Value| {
+            let (manifest, _) = validate_package(&json!({
+                "format": "chaoshou-plugin", "format_version": 1,
+                "id": id, "name": id, "version": "1.0.0",
+                "package_type": "rule",
+                "contents": {"rule_pack": {"rules": rules}}
+            }))
+            .unwrap();
+            assert_eq!(package_category(&manifest), "rule");
+            assert_eq!(content_counts(&manifest)["rules"],
+                       manifest["contents"]["rule_pack"]["rules"].as_array().unwrap().len());
+            install_plugin(&conn, &manifest, &[]).unwrap();
+        };
+        mk("com.example.rules.a", json!([
+            {"id": "pacing", "title": "节奏A", "kind": "theater",
+             "content": "A 的节奏", "priority": 5},
+            {"id": "calm", "title": "安静", "kind": "status",
+             "content": "状态自然带过", "priority": 1},
+            {"id": "trim", "title": "去星号", "kind": "regex",
+             "content": "\\*\\*([^*]+)\\*\\*", "replacement": "$1"}
+        ]));
+        mk("com.example.rules.b", json!([
+            {"id": "pacing", "title": "节奏B", "kind": "theater",
+             "content": "B 的节奏（同级后装胜）", "priority": 5},
+            {"id": "hook", "title": "钩子", "kind": "theater",
+             "content": "结尾留钩子", "priority": 9}
+        ]));
+        let theater = rules_for_character(&conn, 1, "theater");
+        // priority 降序：hook(9) 在前；pacing 同级取后装的 B。
+        assert_eq!(theater.len(), 2);
+        assert_eq!(theater[0].rule_id, "hook");
+        assert_eq!(theater[1].content, "B 的节奏（同级后装胜）");
+        // 更高 priority 覆盖后装。
+        mk("com.example.rules.c", json!([
+            {"id": "pacing", "title": "节奏C", "kind": "theater",
+             "content": "C 的节奏（高优先）", "priority": 7}
+        ]));
+        let theater = rules_for_character(&conn, 1, "theater");
+        assert_eq!(theater[1].content, "C 的节奏（高优先）");
+        assert_eq!(rules_for_character(&conn, 1, "status").len(), 1);
+        let regex = rules_for_character(&conn, 1, "regex");
+        assert_eq!(regex.len(), 1);
+        assert_eq!(regex[0].replacement, "$1");
+        // kind 没声明/写错整包拒绝；package_type=rule 无规则拒绝。
+        assert!(validate_package(&json!({
+            "format": "chaoshou-plugin", "format_version": 1,
+            "id": "com.example.rules.bad", "name": "x",
+            "contents": {"rule_pack": {"rules": [
+                {"id": "r", "title": "r", "content": "x"}]}}
+        })).is_err());
+        assert!(validate_package(&json!({
+            "format": "chaoshou-plugin", "format_version": 1,
+            "id": "com.example.rules.empty", "name": "x",
+            "package_type": "rule", "contents": {}
+        })).is_err());
+        // 正则语法不受支持：警告不拒绝。
+        let (_, warnings) = validate_package(&json!({
+            "format": "chaoshou-plugin", "format_version": 1,
+            "id": "com.example.rules.look", "name": "x",
+            "contents": {"rule_pack": {"rules": [
+                {"id": "r", "title": "环视", "kind": "regex",
+                 "content": "(?=x)y"}]}}
+        })).unwrap();
+        assert!(warnings.iter().any(|w| w.contains("正则")), "{warnings:?}");
+    }
+
+    #[test]
+    fn markdown_package_020() {
+        let world_md = "# 世界书\n\n## 面包房\n- keywords: 面包房,可颂\n- level: L0\n\n天没亮就开炉。\n\n## 灯塔\n\n傍晚有人坐着看海。\n";
+        let rules_md = "# 规则\n\n## 气味细节\n- priority: 10\n\n多写气味与声音。\n";
+        let pkg = json!({
+            "format": "chaoshou-plugin", "format_version": 1,
+            "id": "com.example.md", "name": "MD 包", "version": "1.0.0",
+            "applies_to": {"mode": "selected"},
+            "markdown": [
+                {"type": "world_entries", "file": "world.md"},
+                {"type": "rule_pack", "file": "rules.md", "kind": "theater"}
+            ],
+            "contents": {}
+        });
+        let files = vec![
+            MarkdownFile { path: "world.md".into(), content: world_md.into() },
+            MarkdownFile { path: "rules.md".into(), content: rules_md.into() },
+        ];
+        let (manifest, warnings) =
+            validate_package_with_markdown(&pkg, &files).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let counts = content_counts(&manifest);
+        assert_eq!(counts["world_entries"], 2);
+        assert_eq!(counts["rules"], 1);
+        let world = &manifest["contents"]["world_entries"];
+        assert_eq!(world[0]["keywords"], "面包房,可颂");
+        assert_eq!(world[0]["content"], "天没亮就开炉。");
+        // 没写 keywords 时用标题。
+        assert_eq!(world[1]["keywords"], "灯塔");
+        let rule = &manifest["contents"]["rule_pack"]["rules"][0];
+        assert_eq!(rule["kind"], "theater");
+        assert_eq!(rule["priority"], 10);
+        // 规范化包自包含：不再带 markdown 引用，旧 JSON 路径可再校验。
+        assert!(manifest.get("markdown").is_none());
+        assert!(validate_package(&manifest).is_ok());
+        // 引用了却没送文件：整包拒绝。
+        assert!(validate_package_with_markdown(&pkg, &files[..1]).is_err());
+        assert!(validate_package(&pkg).is_err());
+        // 不认识的 MD type：整包拒绝，不悄悄丢。
+        let mut bad = pkg.clone();
+        bad["markdown"] = json!([{"type": "stickers", "file": "world.md"}]);
+        assert!(validate_package_with_markdown(&bad, &files).is_err());
+        // 旧 JSON 包完全兼容（无 markdown 引用）。
+        assert!(validate_package(&sample_package()).is_ok());
+
+        // 签名覆盖 MD 指纹：签好后改 MD 一个字 -> mismatch。
+        let fingerprints = vec![
+            ("world.md".to_string(), sha256_hex(world_md.as_bytes())),
+            ("rules.md".to_string(), sha256_hex(rules_md.as_bytes())),
+        ];
+        let signed_pkg = signed(pkg.clone(), &fingerprints);
+        let (manifest, _) =
+            validate_package_with_markdown(&signed_pkg, &files).unwrap();
+        assert_eq!(manifest["signature_status"], "verified");
+        let mut tampered_files = files.clone();
+        tampered_files[0].content = world_md.replace("开炉", "关门");
+        let (manifest, _) =
+            validate_package_with_markdown(&signed_pkg, &tampered_files).unwrap();
+        assert_eq!(manifest["signature_status"], "mismatch");
+    }
+
+    #[test]
+    fn initial_memories_validate_020() {
+        let m = json!({"character": {"initial_memories": [
+            {"content": "她记得第一次见面在面包房。", "importance": 5},
+            {"content": "她养了一只叫面团的猫。"}
+        ]}});
+        let out = validate_initial_memories(&m).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["importance"], 5);
+        assert_eq!(out[1]["importance"], 3);
+        // 没声明 = 空。
+        assert!(validate_initial_memories(&json!({})).unwrap().is_empty());
+        // 超条数/超长/importance 越界：整包拒绝明示。
+        let many = json!({"character": {"initial_memories":
+            (0..51).map(|i| json!({"content": format!("记忆{i}")})).collect::<Vec<_>>()}});
+        assert!(validate_initial_memories(&many).unwrap_err().contains("上限"));
+        let long = json!({"character": {"initial_memories": [
+            {"content": "长".repeat(501)}]}});
+        assert!(validate_initial_memories(&long).is_err());
+        let bad = json!({"character": {"initial_memories": [
+            {"content": "x", "importance": 9}]}});
+        assert!(validate_initial_memories(&bad).is_err());
+        let empty = json!({"character": {"initial_memories": [{"content": "  "}]}});
+        assert!(validate_initial_memories(&empty).is_err());
+    }
+
 }

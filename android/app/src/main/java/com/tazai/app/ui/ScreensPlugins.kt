@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -38,13 +39,35 @@ import com.tazai.app.data.CharacterExtensionPreview
 import com.tazai.app.data.PluginPreview
 import com.tazai.app.data.friendlyError
 import com.tazai.app.data.PluginZip
+import com.tazai.app.data.ScopeCharacter
+import com.tazai.app.data.appliesToScopeLabel
+import com.tazai.app.data.countsText
+import com.tazai.app.data.inPluginCategory
+import com.tazai.app.data.isSignatureMismatch
+import com.tazai.app.data.isThemeOnly
+import com.tazai.app.data.isThemeOnlyPreview
 import com.tazai.app.data.pluginCountsText
+import com.tazai.app.data.preselectedCharacterIds
+import com.tazai.app.data.scopedPluginCharacters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 private const val MAX_PLUGIN_BYTES = 16 * 1024 * 1024
+
+/**
+ * 待确认的内容包导入：包说明 + 图片附件（attachments）+ MD 内容
+ * 文件（markdown_files 文本数组），预览与安装送同一份；JSON 导入
+ * 两者都为 null（不带），zip 导入为数组（可为空）。
+ */
+private data class PendingPluginImport(
+    val packageJson: JSONObject?,
+    val attachments: org.json.JSONArray?,
+    val markdownFiles: org.json.JSONArray?,
+    val ignoredCount: Int,
+    val markdownCount: Int,
+)
 
 /**
  * 插件管理（plugin 分支地基批）：数据包插件，不带可执行代码。
@@ -65,14 +88,19 @@ fun PluginsScreen(
     var busy by remember { mutableStateOf(false) }
     var pendingPackage by remember { mutableStateOf<JSONObject?>(null) }
     var pendingAttachments by remember { mutableStateOf<org.json.JSONArray?>(null) }
+    var pendingMarkdownFiles by remember { mutableStateOf<org.json.JSONArray?>(null) }
     var pendingIgnored by remember { mutableStateOf(0) }
+    var pendingMarkdown by remember { mutableStateOf(0) }
+    var allCharacters by remember { mutableStateOf<List<ScopeCharacter>>(emptyList()) }
+    // 签名对不上的提醒确认到哪个包（继续后才进导入确认页）。
+    var mismatchAck by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<PluginPreview?>(null) }
     var charPreview by remember { mutableStateOf<CharacterExtensionPreview?>(null) }
     var charBody by remember { mutableStateOf<JSONObject?>(null) }
     var typeFilter by remember {
         mutableStateOf(
             when (section) {
-                "story" -> "剧情"; "life" -> "生活"
+                "story" -> "剧情"; "life" -> "生活"; "rule" -> "规则"
                 "character" -> "角色"; "function" -> "功能"
                 else -> "全部"
             }
@@ -96,7 +124,14 @@ fun PluginsScreen(
         }
     }
 
-    LaunchedEffect(Unit) { reload() }
+    LaunchedEffect(Unit) {
+        reload()
+        // 导入确认页「给谁用」的角色名单；拉不到不挡导入，
+        // 预览自带名单时优先用预览的。
+        runCatching { Api.characters() }.onSuccess { list ->
+            allCharacters = list.map { ScopeCharacter(it.id, it.name) }
+        }
+    }
 
     val importPicker = rememberSafeFilePicker(showMessage, PLUGIN_PICKER_MIME_TYPES) { uri ->
         if (busy) return@rememberSafeFilePicker
@@ -126,14 +161,16 @@ fun PluginsScreen(
                     }
                 }
                 if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size))) &&
-                    withContext(Dispatchers.IO) { PluginZip.hasManifest(bytes) }
+                    withContext(Dispatchers.IO) { PluginZip.hasCharacterPack(bytes) }
                 ) {
                     // 角色扩展：解包后后端校验指纹/格式，预览确认再入住。
                     val char = withContext(Dispatchers.IO) {
                         PluginZip.readCharacter(java.io.ByteArrayInputStream(bytes))
                     }
+                    // bodyJson 已含 markdown_files（角色包 MD），预览与
+                    // 入住（复制同一份 body）都带上。
                     val body = char.bodyJson()
-                    Triple(null as JSONObject?, null as org.json.JSONArray?, 0) to
+                    PendingPluginImport(null, null, null, 0, 0) to
                         ((body to Api.characterExtensionPreview(body)) to null as PluginPreview?)
                 } else if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size)))) {
                     val zip = withContext(Dispatchers.IO) {
@@ -143,12 +180,18 @@ fun PluginsScreen(
                         runCatching { JSONObject(zip.pluginJson.trim().trimStart('\uFEFF')) }
                             .getOrElse {
                                 throw IllegalArgumentException(
-                                    "这个 zip 里的 plugin.json 读不出来，请确认是《朝守暮候》插件包。"
+                                    "这个 zip 里的包说明读不出来，请确认是《朝守暮候》扩展包。" +
+                                        "Markdown 内容包也要带 JSON 的包说明。"
                                 )
                             }
                     }
-                    Triple(parsed, zip.attachmentsJson(), zip.ignoredCount) to
-                        (null as Pair<JSONObject, CharacterExtensionPreview>? to Api.pluginPreview(parsed, zip.attachmentsJson()))
+                    val attachments = zip.attachmentsJson()
+                    val markdownFiles = zip.markdownFilesJson()
+                    PendingPluginImport(
+                        parsed, attachments, markdownFiles,
+                        zip.ignoredCount, zip.markdownCount,
+                    ) to (null as Pair<JSONObject, CharacterExtensionPreview>? to
+                        Api.pluginPreview(parsed, attachments, markdownFiles))
                 } else {
                     if (bytes.size > MAX_PLUGIN_BYTES) {
                         throw IllegalArgumentException(
@@ -160,22 +203,26 @@ fun PluginsScreen(
                         runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
                             .getOrElse {
                                 throw IllegalArgumentException(
-                                    "这个文件读不出来，请确认是《朝守暮候》插件包 JSON 或 zip。"
+                                    "这个文件读不出来，请确认是《朝守暮候》扩展包 JSON 或 zip。" +
+                                        "单个 Markdown 文件不能直接装，请选打包好的 zip" +
+                                        "（里面带 JSON 包说明和 Markdown 内容）。"
                                 )
                             }
                     }
-                    Triple(parsed, null as org.json.JSONArray?, 0) to
+                    PendingPluginImport(parsed, null, null, 0, 0) to
                         (null as Pair<JSONObject, CharacterExtensionPreview>? to Api.pluginPreview(parsed))
                 }
-            }.onSuccess { (triple, pair) ->
+            }.onSuccess { (pending, pair) ->
                 val (charPair, pv) = pair
                 if (charPair != null) {
                     charBody = charPair.first
                     charPreview = charPair.second
                 } else {
-                    pendingPackage = triple.first
-                    pendingAttachments = triple.second
-                    pendingIgnored = triple.third
+                    pendingPackage = pending.packageJson
+                    pendingAttachments = pending.attachments
+                    pendingMarkdownFiles = pending.markdownFiles
+                    pendingIgnored = pending.ignoredCount
+                    pendingMarkdown = pending.markdownCount
                     preview = pv
                 }
             }.onFailure {
@@ -220,9 +267,10 @@ fun PluginsScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "扩展包分四类：角色扩展（导入后一位新 TA 入住，不覆盖已养成的 TA）、剧情扩展（剧场幕与连载）、" +
-                        "生活扩展（世界书、生活事件与模板）、功能扩展。都不带可执行代码。导入前先给你看包里有什么；" +
-                        "指令类内容默认不生效，你勾选了才开。角色扩展入住后不在下面列表里，删 TA 走角色自己的删除；" +
-                        "其他扩展卸载会删掉包带进来的全部内容，你自己建的和角色卡的内容不受影响。",
+                        "生活扩展（世界书、生活事件与模板）、功能扩展；规则包单独一类。都不带可执行代码，" +
+                        "内容也可以是 Markdown 文档（打包在 zip 里，包说明仍是 JSON）。导入前先给你看包里有什么、" +
+                        "给谁用，你确认了才装；指令类内容默认不生效，你勾选了才开。角色扩展入住后不在下面列表里，" +
+                        "删 TA 走角色自己的删除；其他扩展卸载会删掉包带进来的全部内容，你自己建的和角色卡的内容不受影响。",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(14.dp))
@@ -234,20 +282,14 @@ fun PluginsScreen(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("全部", "剧情", "生活", "角色", "功能").forEach { t ->
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("全部", "剧情", "生活", "规则", "角色", "功能").forEach { t ->
                     val selected = typeFilter == t
-                    val count = when (t) {
-                        "剧情" -> plugins.count { it.sceneCount > 0 }
-                        "生活" -> plugins.count {
-                            it.worldCount > 0 || it.lifeEventCount > 0 ||
-                                it.routineCount > 0 || it.festivalCount > 0 ||
-                                it.randomEventCount > 0
-                        }
-                        "角色" -> 0
-                        "功能" -> plugins.count { it.packCount > 0 || it.themeCount > 0 }
-                        else -> plugins.size
-                    }
+                    val count = if (t == "角色") 0
+                    else plugins.count { it.inPluginCategory(t) }
                     if (selected) {
                         Button(
                             onClick = { typeFilter = t },
@@ -286,19 +328,18 @@ fun PluginsScreen(
             plugins.isEmpty() -> item {
                 EmptyState("还没装扩展包", "导入剧情或生活扩展后，它的幕会出现在小剧场选幕页，世界书会参与对话；角色扩展导入后直接入住成新 TA。")
             }
+            plugins.none { it.inPluginCategory(typeFilter) } -> item {
+                EmptyState(
+                    "这类还没装包",
+                    if (typeFilter == "规则") {
+                        "规则包装好后会出现在这里，和剧情、生活包分开管。"
+                    } else {
+                        "点上方「导入扩展包」选文件添加。"
+                    },
+                )
+            }
             else -> items(
-                plugins.filter { plugin ->
-                    when (typeFilter) {
-                        "剧情" -> plugin.sceneCount > 0
-                        "生活" -> plugin.worldCount > 0 || plugin.personalityCount > 0 ||
-                            plugin.statusTemplateCount > 0 || plugin.lifeEventCount > 0 ||
-                            plugin.routineCount > 0 || plugin.festivalCount > 0 ||
-                            plugin.growthRouteCount > 0 || plugin.tonePackCount > 0 ||
-                            plugin.memoryTraitCount > 0 || plugin.randomEventCount > 0
-                        "功能" -> plugin.packCount > 0 || plugin.themeCount > 0
-                        else -> true
-                    }
-                },
+                plugins.filter { it.inPluginCategory(typeFilter) },
                 key = { it.id },
             ) { plugin ->
                 PluginCard(
@@ -360,47 +401,83 @@ fun PluginsScreen(
     val pv = preview
     val pkg = pendingPackage
     if (pv != null && pkg != null) {
-        PluginImportConfirmDialog(
-            preview = pv,
-            busy = busy,
-            ignoredCount = pendingIgnored,
-            onDismiss = {
-                preview = null
-                pendingPackage = null
-                pendingAttachments = null
-                pendingIgnored = 0
-            },
-            onConfirm = { enableIds ->
-                busy = true
-                scope.launch {
-                    runCatching { Api.pluginInstall(pkg, enableIds, pendingAttachments) }
-                        .onSuccess {
-                            showMessage(
-                                if (pv.alreadyInstalled) "插件已更新到 ${pv.version}。"
-                                else "插件「${pv.name}」装好了。"
+        val clearPreview = {
+            preview = null
+            pendingPackage = null
+            pendingAttachments = null
+            pendingMarkdownFiles = null
+            pendingIgnored = 0
+            pendingMarkdown = 0
+            mismatchAck = null
+        }
+        if (isSignatureMismatch(pv.signatureStatus) &&
+            mismatchAck != "plugin:" + pv.id
+        ) {
+            SignatureMismatchDialog(
+                packageName = pv.name,
+                onContinue = { mismatchAck = "plugin:" + pv.id },
+                onCancel = clearPreview,
+            )
+        } else {
+            PluginImportConfirmDialog(
+                preview = pv,
+                busy = busy,
+                ignoredCount = pendingIgnored,
+                markdownCount = pendingMarkdown,
+                characters = pv.scopeCharacters.ifEmpty { allCharacters },
+                onDismiss = clearPreview,
+                onConfirm = { enableIds, enabledCharacterIds ->
+                    busy = true
+                    scope.launch {
+                        runCatching {
+                            Api.pluginInstall(
+                                pkg, enableIds, pendingAttachments,
+                                pendingMarkdownFiles, enabledCharacterIds,
                             )
-                            preview = null
-                            pendingPackage = null
-                            pendingAttachments = null
-                            pendingIgnored = 0
-                            expandedId = pv.id
-                            reload()
-                            scope.launch { ThemeStore.refresh(context) }
                         }
-                        .onFailure { showMessage(friendlyError(it, "安装失败，原有数据没动。")) }
-                    busy = false
-                }
-            },
-        )
+                            .onSuccess {
+                                showMessage(
+                                    when {
+                                        enabledCharacterIds.isEmpty() &&
+                                            !pv.isThemeOnlyPreview() ->
+                                            "「${pv.name}」装好了，还没给任何 TA 打开，" +
+                                                "去下面管理里开。"
+                                        pv.alreadyInstalled ->
+                                            "插件已更新到 ${pv.version}。"
+                                        else -> "插件「${pv.name}」装好了。"
+                                    }
+                                )
+                                clearPreview()
+                                expandedId = pv.id
+                                reload()
+                                scope.launch { ThemeStore.refresh(context) }
+                            }
+                            .onFailure {
+                                showMessage(friendlyError(it, "安装失败，原有数据没动。"))
+                            }
+                        busy = false
+                    }
+                },
+            )
+        }
     }
 
     val cp = charPreview
     val cb = charBody
-    if (cp != null && cb != null) {
+    if (cp != null && cb != null &&
+        isSignatureMismatch(cp.signatureStatus) &&
+        mismatchAck != "character:" + cp.name
+    ) {
+        SignatureMismatchDialog(
+            packageName = cp.name,
+            onContinue = { mismatchAck = "character:" + cp.name },
+            onCancel = { charPreview = null; charBody = null; mismatchAck = null },
+        )
+    } else if (cp != null && cb != null) {
         CharacterExtensionConfirmDialog(
             preview = cp,
             busy = busy,
-            onDismiss = { charPreview = null; charBody = null },
+            onDismiss = { charPreview = null; charBody = null; mismatchAck = null },
             onConfirm = { relationship, gender, enableRules, enableStatus, enableRegex,
                           mode, modeSwitches ->
                 busy = true
@@ -423,6 +500,7 @@ fun PluginsScreen(
                             showMessage("「${cp.name}」入住好了，去手账里看看 TA。")
                             charPreview = null
                             charBody = null
+                            mismatchAck = null
                         }
                         .onFailure { showMessage(friendlyError(it, "入住失败，原有数据没动。")) }
                     busy = false
@@ -476,12 +554,20 @@ private fun PluginCard(
                     "${plugin.name}  ${plugin.version}",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                val sub = listOf(plugin.author, plugin.description)
-                    .filter { it.isNotBlank() }.joinToString(" · ")
-                if (sub.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
+                AuthorSignatureLine(plugin.author, plugin.signatureStatus)
+                if (plugin.description.isNotBlank()) {
                     Spacer(Modifier.height(3.dp))
-                    Text(sub, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                    Text(
+                        plugin.description,
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    )
                 }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    appliesToScopeLabel(plugin.appliesTo),
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
                 Spacer(Modifier.height(3.dp))
                 Text(
                     pluginCountsText(
@@ -534,15 +620,31 @@ private fun PluginCardDetail(
             ) { enabled -> onInstructionToggle(instruction.id, enabled) }
         }
     }
-    if (plugin.characters.isNotEmpty()) {
-        Text("对哪些角色生效", style = MaterialTheme.typography.titleSmall)
-        plugin.characters.forEach { character ->
-            SwitchRow(
-                title = character.name.ifBlank { "角色 ${character.characterId}" },
-                hint = if (character.enabled) "幕和世界书对 TA 生效" else "已对 TA 关闭",
-                checked = character.enabled,
-                enabled = !busy,
-            ) { enabled -> onCharacterToggle(character.characterId, enabled) }
+    if (plugin.themeCount > 0) {
+        // 主题绑定只留外观页一套，管理页不再有按角色开关（双绑定合并）。
+        ThemeBindingHint()
+    }
+    if (!plugin.isThemeOnly()) {
+        val scoped = scopedPluginCharacters(plugin.characters)
+        if (scoped.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("对哪些角色生效", style = MaterialTheme.typography.titleSmall)
+            if (plugin.appliesTo?.mode == "character_packages" ||
+                plugin.appliesTo?.mode == "selected"
+            ) {
+                Text(
+                    "只列这个包范围内的 TA，范围外的不生效。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+            }
+            scoped.forEach { character ->
+                SwitchRow(
+                    title = character.name.ifBlank { "角色 ${character.characterId}" },
+                    hint = if (character.enabled) "对 TA 生效" else "已对 TA 关闭",
+                    checked = character.enabled,
+                    enabled = !busy,
+                ) { enabled -> onCharacterToggle(character.characterId, enabled) }
+            }
         }
     }
     if (plugin.personalityTemplates.isNotEmpty()) {
@@ -606,10 +708,11 @@ private fun StatusTemplateRow(
             onDismiss = { picking = false },
             content = {
                 Column {
-                    if (plugin.characters.isEmpty()) {
-                        Text("还没有角色。", color = Palette.Muted)
+                    val scoped = scopedPluginCharacters(plugin.characters)
+                    if (scoped.isEmpty()) {
+                        Text("这个包范围内还没有角色。", color = Palette.Muted)
                     }
-                    plugin.characters.forEach { character ->
+                    scoped.forEach { character ->
                         TextButton(onClick = {
                             picking = false
                             onApply(character.characterId)
@@ -644,16 +747,43 @@ private fun PluginImportConfirmDialog(
     preview: PluginPreview,
     busy: Boolean,
     ignoredCount: Int = 0,
+    markdownCount: Int = 0,
+    characters: List<ScopeCharacter> = emptyList(),
     onDismiss: () -> Unit,
-    onConfirm: (List<String>) -> Unit,
+    onConfirm: (List<String>, List<Long>) -> Unit,
 ) {
     val checked = remember(preview.id) { mutableStateListOf<String>() }
+    // 「给谁用」预选：按包声明算（没声明预选全部并明示），可取消勾选。
+    // 纯主题包不问给谁用（绑定走外观页），enabled 传空。
+    val themeOnly = preview.isThemeOnlyPreview()
+    val selectedCharacters = remember(preview.id, characters.size) {
+        mutableStateListOf<Long>().apply {
+            if (!themeOnly) {
+                addAll(
+                    preselectedCharacterIds(
+                        preview.appliesTo,
+                        preview.preselectedCharacterIds,
+                        characters.map { it.id },
+                    )
+                )
+            }
+        }
+    }
     ThemedDialog(
         title = if (preview.alreadyInstalled) "更新插件「${preview.name}」？" else "安装插件「${preview.name}」？",
         onDismiss = onDismiss,
         content = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                PluginImportMeta(preview, ignoredCount)
+                PluginImportMeta(preview, ignoredCount, markdownCount)
+                PluginCategoriesLine(preview)
+                InitialMemoriesSection(preview.initialMemories)
+                if (themeOnly) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("给谁用", style = MaterialTheme.typography.titleSmall)
+                    ThemeBindingHint()
+                } else {
+                    PluginScopePicker(preview, characters, selectedCharacters)
+                }
                 PluginInstructionList(preview.instructions, checked)
             }
         },
@@ -661,7 +791,9 @@ private fun PluginImportConfirmDialog(
             DialogButtons(
                 confirmLabel = if (busy) "正在安装…" else if (preview.alreadyInstalled) "覆盖更新" else "安装",
                 onDismiss = onDismiss,
-                onConfirm = { onConfirm(checked.toList()) },
+                onConfirm = {
+                    onConfirm(checked.toList(), selectedCharacters.toList())
+                },
                 confirmEnabled = !busy,
                 dismissEnabled = !busy,
             )
@@ -803,6 +935,8 @@ private fun CharacterExtensionMeta(preview: CharacterExtensionPreview) {
         if (preview.hasAvatar) "带头像" else "无头像",
     ).filter { it.isNotBlank() }.joinToString(" · ")
     Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+    Spacer(Modifier.height(3.dp))
+    AuthorSignatureLine(preview.author, preview.signatureStatus)
     if (preview.summary.isNotBlank()) {
         Spacer(Modifier.height(6.dp))
         Text(preview.summary, style = MaterialTheme.typography.bodyMedium)
@@ -852,33 +986,38 @@ preview.duplicateName?.let { dup ->
     Spacer(Modifier.height(6.dp))
     Text("⚠ $line", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
 }
+InitialMemoriesSection(preview.initialMemories)
 }
 
 /** 插件导入预览明示（从 PluginImportConfirmDialog 拆出，纯 UI）。 */
 @Composable
-private fun PluginImportMeta(preview: PluginPreview, ignoredCount: Int) {
+private fun PluginImportMeta(
+    preview: PluginPreview, ignoredCount: Int, markdownCount: Int = 0,
+) {
     val meta = listOf(
         "版本 ${preview.version}",
-        preview.author.takeIf { it.isNotBlank() }?.let { "作者 $it" } ?: "",
         if (preview.alreadyInstalled) "已装 ${preview.installedVersion}，安装将覆盖更新" else "",
     ).filter { it.isNotBlank() }.joinToString(" · ")
     Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+    Spacer(Modifier.height(3.dp))
+    AuthorSignatureLine(preview.author, preview.signatureStatus)
     if (preview.description.isNotBlank()) {
         Spacer(Modifier.height(6.dp))
         Text(preview.description, style = MaterialTheme.typography.bodyMedium)
 }
 Spacer(Modifier.height(10.dp))
 Text(
-    "包里有：" + pluginCountsText(
-        preview.sceneCount, preview.worldCount, preview.packCount,
-        preview.personalityCount, preview.statusTemplateCount,
-        preview.lifeEventCount, preview.routineCount,
-        preview.festivalCount, preview.growthRouteCount,
-        preview.tonePackCount, preview.memoryTraitCount,
-        preview.randomEventCount, preview.themeCount,
-    ),
+    // 条目数以后端预览校验为准（Markdown 内容包也一样）。
+    "包里有：" + preview.countsText(),
     style = MaterialTheme.typography.bodyMedium,
 )
+if (markdownCount > 0 && preview.markdownCount == 0) {
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "包里有 Markdown 内容文件 $markdownCount 个，条目数以上面后端校验的结果为准。",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+}
 if (preview.attachmentCount > 0) {
     Spacer(Modifier.height(6.dp))
     Text(
@@ -890,7 +1029,7 @@ if (preview.attachmentCount > 0) {
 if (ignoredCount > 0) {
     Spacer(Modifier.height(6.dp))
     Text(
-        "zip 里有 $ignoredCount 个不是图片的文件，已忽略不导入。",
+        "zip 里有 $ignoredCount 个不认识的文件，已忽略不导入。",
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
 }

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
@@ -19,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
@@ -98,7 +98,7 @@ fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
                 Text(
                     "刚才没有允许通知：TA 主动找你时不会提醒，" +
                         "只能打开应用才看得到。想开的话去系统设置里打开，" +
-                        "或者之后在「我」页的「后台守护」里再开。",
+                        "或者之后在「我」页「安全」里的「后台守护」再开。",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
             },
@@ -118,9 +118,10 @@ fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
 }
 
 /**
- * 「我」页后台守护卡（0.1.18）：保活开关、通知权限、电池白名单、
- * 品牌自启动入口四件事一处看清，每项都给直达入口并说明用途。
- * 从系统设置回来自动刷新状态。
+ * 后台守护内容（0.1.18；0.2.0 挪进「我」页安全组折叠展开）：
+ * 保活开关、通知权限、电池白名单、品牌自启动入口四件事一处
+ * 看清，每项都给直达入口并说明用途。从系统设置回来自动刷新。
+ * 不再自带卡片外壳与大标题，嵌在安全卡里用。
  */
 @Composable
 fun KeepAliveCard(showMessage: (String) -> Unit) {
@@ -154,11 +155,7 @@ fun KeepAliveCard(showMessage: (String) -> Unit) {
             onDispose { lifecycle.removeObserver(observer) }
         }
     }
-    PaperCard {
-        Text(
-            "后台守护", style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-        )
+    Column {
         Text(
             "让 TA 在后台也能主动联系你。下面几项都开好，后台才不容易被系统清掉。",
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,

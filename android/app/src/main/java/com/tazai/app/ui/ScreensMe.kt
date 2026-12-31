@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tazai.app.core.AppLock
+import com.tazai.app.core.KeepAlive
 import com.tazai.app.core.AppUpdate
 import com.tazai.app.data.Api
 import com.tazai.app.data.AppSettings
@@ -125,10 +126,10 @@ fun SettingsHubScreen(
         }
         item(key = "me-data-title") { MeSection("数据", "备份与迁移") }
         item(key = "me-data-card") { MeDataCard(characters = characters, onOpen = open) }
-        item(key = "me-keepalive-title") { MeSection("后台守护", "让 TA 后台也能找你") }
-        item(key = "me-keepalive-card") { KeepAliveCard(showMessage = showMessage) }
-        item(key = "me-safety-title") { MeSection("安全", "打开应用时验证") }
-        item(key = "me-safety-card") { MeSafetyCard(onOpen = open) }
+        item(key = "me-safety-title") { MeSection("安全", "应用锁与后台守护") }
+        item(key = "me-safety-card") {
+            MeSafetyCard(showMessage = showMessage, onOpen = open)
+        }
         item(key = "me-about-title") { MeSection("关于", "低频项沉底") }
         item(key = "me-about-card") { MeAboutCard(onOpen = open) }
         item(key = "me-footer") { MeFooter() }
@@ -229,7 +230,7 @@ private fun MeCommonCards() {
             modifier = Modifier.weight(1f),
         ) { MeUiState.toggle("model") }
         MeCommonCard(
-            icon = "▣", title = "扩展包", subtitle = "角色 / 剧情 / 生活 / 功能",
+            icon = "▣", title = "扩展包", subtitle = "角色 / 剧情 / 生活 / 规则 / 功能",
             status = "已装 ${plugins.size} 个",
             note = "同一入口导入",
             expanded = MeUiState.expanded == "plugins",
@@ -264,6 +265,9 @@ private fun MePluginsPanel(onOpen: (SettingsPage, String) -> Unit) {
         MeSubRow("生活扩展", "生活事件、随机事件、作息、节日仪式",
             "${plugins.count { it.lifeEventCount + it.routineCount + it.festivalCount + it.randomEventCount > 0 }} 个",
         ) { onOpen(SettingsPage.Plugins, "life") }
+        MeSubRow("规则扩展", "规则包单独管，不串进剧情和生活",
+            "${plugins.count { it.category == "rule" }} 个",
+        ) { onOpen(SettingsPage.Plugins, "rule") }
         MeSubRow("角色扩展", "新 TA 入住，整包人设与日常", "导入入住") {
             onOpen(SettingsPage.Plugins, "character")
         }
@@ -371,7 +375,10 @@ private fun MeDataCard(
 }
 
 @Composable
-private fun MeSafetyCard(onOpen: (SettingsPage, String) -> Unit) {
+private fun MeSafetyCard(
+    showMessage: (String) -> Unit,
+    onOpen: (SettingsPage, String) -> Unit,
+) {
     val context = LocalContext.current
     PaperCard {
         val lockOn = AppLock.hasPin(context)
@@ -383,6 +390,15 @@ private fun MeSafetyCard(onOpen: (SettingsPage, String) -> Unit) {
                 MeSubRow("指纹与密码", "打开应用先确认是你",
                     if (lockOn) "已设置" else "未设置") { onOpen(SettingsPage.AppLock, "") }
             }
+        }
+        HorizontalDivider(color = Palette.Line)
+        // 后台守护（0.2.0 从独立组挪进安全组）：默认折叠，
+        // 展开状态走 MeUiState 记住，功能与原来一样。
+        MeRow("🛡", "后台守护", "让 TA 后台也能找你",
+            if (KeepAlive.isEnabled(context)) "已开启" else "未开启",
+            MeUiState.expanded == "keepalive") { MeUiState.toggle("keepalive") }
+        AnimatedVisibility(visible = MeUiState.expanded == "keepalive") {
+            KeepAliveCard(showMessage = showMessage)
         }
     }
 }

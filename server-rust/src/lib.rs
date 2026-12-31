@@ -4268,4 +4268,148 @@ mod integration_tests {
         assert_eq!(raw_get(Some("test-token-0117")), 200, "token 对放行");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn extensions_020_applies_signature_rules_initial_memories() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        // 两位 TA（名字带 020 标记，避免与其它用例混淆）。
+        let mk_char = |name: &str| -> i64 {
+            let (status, v) = http(
+                "POST",
+                "/characters",
+                Some(&json!({"name": name, "age": 25, "summary": "s",
+                             "description": "温和", "relationship": "朋友"})),
+            );
+            assert_eq!(status, 201, "{v}");
+            v["id"].as_i64().unwrap()
+        };
+        let c1 = mk_char("020甲");
+        let c2 = mk_char("020乙");
+
+        // selected 规则包：预览预选为空、category=rule、未签名。
+        let pkg = json!({
+            "format": "chaoshou-plugin", "format_version": 1,
+            "id": "com.example.020.rules", "name": "020规则包", "version": "1.0.0",
+            "author": "作者甲", "package_type": "rule",
+            "applies_to": {"mode": "selected"},
+            "contents": {"rule_pack": {"rules": [
+                {"id": "pacing", "title": "节奏", "kind": "theater",
+                 "content": "慢慢演。", "priority": 3}
+            ]}}
+        });
+        let (status, v) = http("POST", "/plugins/preview", Some(&json!({"package": pkg})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["applies_to"]["mode"], "selected");
+        assert_eq!(v["preselected_character_ids"].as_array().unwrap().len(), 0);
+        assert_eq!(v["signature_status"], "unsigned");
+        assert_eq!(v["author"], "作者甲");
+        assert_eq!(v["category"], "rule");
+        assert_eq!(v["counts"]["rules"], 1);
+
+        // 安装时只挑 c1：列表里 c1 开、c2 关。
+        let (status, v) = http(
+            "POST",
+            "/plugins/install",
+            Some(&json!({"package": pkg, "enabled_character_ids": [c1]})),
+        );
+        assert_eq!(status, 201, "{v}");
+        assert_eq!(v["category"], "rule");
+        assert_eq!(v["signature_status"], "unsigned");
+        let chars = v["characters"].as_array().unwrap();
+        let enabled_of = |cid: i64| {
+            chars.iter().find(|c| c["character_id"] == cid).unwrap()["enabled"]
+                .as_bool().unwrap()
+        };
+        assert!(enabled_of(c1));
+        assert!(!enabled_of(c2));
+
+        // MD 内容包经 markdown_files 导入。
+        let md_pkg = json!({
+            "format": "chaoshou-plugin", "format_version": 1,
+            "id": "com.example.020.md", "name": "020MD包", "version": "1.0.0",
+            "markdown": [{"type": "world_entries", "file": "world.md"}],
+            "contents": {}
+        });
+        let (status, v) = http(
+            "POST",
+            "/plugins/install",
+            Some(&json!({
+                "package": md_pkg,
+                "markdown_files": [{"path": "world.md",
+                    "content": "# 世界书\n\n## 码头\n\n清晨有渔船靠岸。\n"}]
+            })),
+        );
+        assert_eq!(status, 201, "{v}");
+        assert_eq!(v["counts"]["world_entries"], 1);
+
+        // 角色包带初始记忆入住：预览明细 + 入住后记忆标来源。
+        let manifest = json!({
+            "format": "chaoshou-extension", "format_version": 1,
+            "package_type": "character", "package_id": "pkg-020-xiaoman",
+            "character": {"name": "020小满", "gender": "女", "age": 25,
+                "summary": "面包房姑娘", "avatar": null,
+                "initial_memories": [
+                    {"content": "她记得第一次见面时对方买了海盐可颂。", "importance": 5},
+                    {"content": "她养了一只叫面团的猫。"}
+                ]},
+            "daily_persona": {"text": "性格明快。", "provenance": "original"},
+            "theater": {"openings": [{"title": "初见", "content": "你好。",
+                                      "level": "L0"}]},
+            "world_book": [],
+            "core_anchors": [{"category": "性格",
+                "source_field": "daily_persona", "text": "性格明快。"}],
+            "source": {"sha256": "020src", "original_creation": false}
+        });
+        let raw = manifest.to_string();
+        let body = json!({
+            "manifest_raw": raw,
+            "checksums": {"algorithm": "SHA-256", "files": {
+                "manifest.json": super::plugins::sha256_hex(raw.as_bytes())}}
+        });
+        let (status, v) = http("POST", "/extensions/character/preview", Some(&body));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["initial_memories"].as_array().unwrap().len(), 2);
+        assert_eq!(v["signature_status"], "unsigned");
+        let (status, v) = http("POST", "/extensions/character/install", Some(&body));
+        assert_eq!(status, 201, "{v}");
+        assert_eq!(v["initial_memories_imported"], 2);
+        let new_id = v["id"].as_i64().unwrap();
+        let (status, v) = http("GET", &format!("/characters/{new_id}/memories"), None);
+        assert_eq!(status, 200, "{v}");
+        let all = ["quick", "long_term", "fading", "archived"]
+            .iter()
+            .flat_map(|k| v[k].as_array().cloned().unwrap_or_default())
+            .collect::<Vec<_>>();
+        let initial: Vec<_> = all.iter()
+            .filter(|m| m["source"] == "initial_memory").collect();
+        assert_eq!(initial.len(), 2, "{v}");
+
+        // character_packages 包：只给 020小满（pkg-020-xiaoman）预选，
+        // 给范围外 TA 开开关被后端拒绝。
+        let scoped = json!({
+            "format": "chaoshou-plugin", "format_version": 1,
+            "id": "com.example.020.scoped", "name": "020限定包", "version": "1.0.0",
+            "applies_to": {"mode": "character_packages",
+                           "package_ids": ["pkg-020-xiaoman"]},
+            "contents": {"life_events": [
+                {"id": "bake", "period": "清晨", "text": "四点起床揉面。"}]}
+        });
+        let (status, v) = http("POST", "/plugins/preview", Some(&json!({"package": scoped})));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["preselected_character_ids"], json!([new_id]));
+        let (status, v) = http("POST", "/plugins/install", Some(&json!({"package": scoped})));
+        assert_eq!(status, 201, "{v}");
+        let (status, v) = http(
+            "PUT",
+            &format!("/plugins/com.example.020.scoped/characters/{c1}"),
+            Some(&json!({"enabled": true})),
+        );
+        assert!(status >= 400, "范围外启用应被拒绝：{status} {v}");
+        let (status, v) = http(
+            "PUT",
+            &format!("/plugins/com.example.020.scoped/characters/{new_id}"),
+            Some(&json!({"enabled": false})),
+        );
+        assert_eq!(status, 200, "{v}");
+    }
+
 }

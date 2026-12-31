@@ -1169,9 +1169,19 @@ object Api {
             JSONObject(request("GET", if (summary) "/plugins?summary=1" else "/plugins"))
         ) }
 
-    suspend fun pluginPreview(pkg: JSONObject, attachments: JSONArray? = null): PluginPreview = withContext(Dispatchers.IO) {
+    /**
+     * 内容包预览。[attachments] 是图片附件（base64），[markdownFiles]
+     * 是 MD 内容文件（[{path, content}] 文本，后端 markdown_files
+     * 契约）；两者分开送，MD 不进 attachments。null = 没带（JSON
+     * 导入），空数组 = zip 里没有这类文件。
+     */
+    suspend fun pluginPreview(
+        pkg: JSONObject, attachments: JSONArray? = null,
+        markdownFiles: JSONArray? = null,
+    ): PluginPreview = withContext(Dispatchers.IO) {
         val body = JSONObject().put("package", pkg)
         if (attachments != null) body.put("attachments", attachments)
+        if (markdownFiles != null) body.put("markdown_files", markdownFiles)
         return@withContext parsePluginPreview(
             JSONObject(request("POST", "/plugins/preview", body, timeoutMs = 60_000))
         )
@@ -1179,12 +1189,20 @@ object Api {
 
     suspend fun pluginInstall(
         pkg: JSONObject, enableInstructions: List<String>, attachments: JSONArray? = null,
+        // 0.2.0：MD 内容文件文本数组（markdown_files），与预览同份；
+        // 安装时后端重新展开校验，漏带会装成没有 MD 内容的包。
+        markdownFiles: JSONArray? = null,
+        // 0.2.0：导入确认页勾选的 TA；装完只对这些 TA 生效，
+        // 空数组 = 对谁都不生效（不替用户全开）。
+        enabledCharacterIds: List<Long> = emptyList(),
     ): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("package", pkg)
             .put("enable_instructions", org.json.JSONArray(enableInstructions))
+            .put("enabled_character_ids", org.json.JSONArray(enabledCharacterIds))
         // zip 导入带 attachments 整包替换附件；JSON 导入不带，保留已有附件。
         if (attachments != null) body.put("attachments", attachments)
+        if (markdownFiles != null) body.put("markdown_files", markdownFiles)
         request("POST", "/plugins/install", body, timeoutMs = 120_000)
         invalidateTheaterCache()
     }
@@ -1202,7 +1220,13 @@ object Api {
         return@withContext android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
     }
 
-    /** 角色扩展预览（0.1.10）：只校验不落库。 */
+    /**
+     * 角色扩展预览（0.1.10）：只校验不落库。[body] 由
+     * PluginZip.CharacterResult.bodyJson() 组装，含 manifest_raw、
+     * checksums、可选 avatar_base64 与 markdown_files（0.2.0 MD
+     * 内容文件文本数组）；入住时同一份 body 复制后补确认项，
+     * markdown_files 随之一起送，不另组装。
+     */
     suspend fun characterExtensionPreview(body: JSONObject): com.tazai.app.data.CharacterExtensionPreview = withContext(Dispatchers.IO) { com.tazai.app.data.parseCharacterExtensionPreview(
             JSONObject(request("POST", "/extensions/character/preview", body, timeoutMs = 60_000))
         ) }

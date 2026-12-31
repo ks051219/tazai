@@ -39,13 +39,20 @@ val DOCUMENT_PICKER_MIME_TYPES: Array<String> = arrayOf(
     "image/webp",
 )
 
-/** 插件包：JSON 或 zip 容器（0.1.9），具体 MIME 优先、通配兜底。 */
+/**
+ * 插件包：JSON 或 zip 容器（0.1.9），具体 MIME 优先、通配兜底。
+ * 0.2.0 内容可为 Markdown 文档（混合格式，manifest 仍 JSON，
+ * 打包在 zip 里）；选择器也放行 Markdown 的常见 MIME，
+ * 单个 .md 文件选进来会明示要选打包好的 zip，不硬装。
+ */
 val PLUGIN_PICKER_MIME_TYPES: Array<String> = arrayOf(
     "application/json",
     "application/zip",
     "application/x-zip-compressed",
     "application/octet-stream",
     "text/plain",
+    "text/markdown",
+    "text/x-markdown",
 )
 
 /** 头像只选图片，避免把 JSON 等无关文件混进图片选择器。 */

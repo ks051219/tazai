@@ -665,7 +665,8 @@ CREATE TABLE IF NOT EXISTS memories (
     strength REAL NOT NULL DEFAULT 0.8,
     level TEXT NOT NULL DEFAULT 'L0' CHECK (level IN ('L0','L1','L2')),
     last_touched TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -806,7 +807,10 @@ CREATE TABLE IF NOT EXISTS plugins (
     manifest_json TEXT NOT NULL,
     enabled_instructions_json TEXT NOT NULL DEFAULT '[]',
     installed_at TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
+    updated_at TEXT NOT NULL DEFAULT '',
+    applies_to_json TEXT NOT NULL DEFAULT '',
+    signature_status TEXT NOT NULL DEFAULT 'unsigned',
+    signature_author TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS plugin_character_enabled (
     plugin_id TEXT NOT NULL,
@@ -1198,6 +1202,20 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to_user_message_id);",
     )
     .map_err(|e| e.to_string())?;
+    // 0.2.0 扩展包定版：适用范围/作者签名/初始记忆来源，只加法补列。
+    // 存量包 applies_to_json 空=无声明（现状：缺行启用）；signature_status
+    // 存量默认 unsigned；memories.source 空=日常提取，initial_memory=
+    // 角色包初始记忆。覆盖安装不丢任何已有数据。
+    for (table, column, ddl) in [
+        ("plugins", "applies_to_json", "ALTER TABLE plugins ADD COLUMN applies_to_json TEXT NOT NULL DEFAULT ''"),
+        ("plugins", "signature_status", "ALTER TABLE plugins ADD COLUMN signature_status TEXT NOT NULL DEFAULT 'unsigned'"),
+        ("plugins", "signature_author", "ALTER TABLE plugins ADD COLUMN signature_author TEXT NOT NULL DEFAULT ''"),
+        ("character_extensions", "signature_status", "ALTER TABLE character_extensions ADD COLUMN signature_status TEXT NOT NULL DEFAULT 'unsigned'"),
+        ("character_extensions", "signature_author", "ALTER TABLE character_extensions ADD COLUMN signature_author TEXT NOT NULL DEFAULT ''"),
+        ("memories", "source", "ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT ''"),
+    ] {
+        ensure_column(&conn, table, column, ddl)?;
+    }
     // 0.1.9：选项落库/发送幂等键/连载会话字段，只加法补列；
     // 附件与连载进度新表 SCHEMA 已补建，旧库再显式建一次。
     for (table, column, ddl) in [
@@ -2382,6 +2400,71 @@ mod tests {
             )
             .unwrap();
         assert_eq!(enabled, 0);
+    }
+
+    #[test]
+    fn extension_columns_additive_migration_020() {
+        // 旧库 plugins/character_extensions/memories 无 0.2.0 新列：
+        // 只加法补列，存量行保留、默认无声明/未签名/无来源。
+        let db = temp_db("extension-020");
+        {
+            let conn = open_conn(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE characters(id INTEGER PRIMARY KEY, name TEXT NOT NULL);\
+                 INSERT INTO characters(id,name) VALUES(1,'小满');\
+                 CREATE TABLE plugins(id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',\
+                   version TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '',\
+                   description TEXT NOT NULL DEFAULT '', manifest_json TEXT NOT NULL,\
+                   enabled_instructions_json TEXT NOT NULL DEFAULT '[]',\
+                   installed_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');\
+                 INSERT INTO plugins(id,name,manifest_json) \
+                   VALUES('com.example.old','旧包','{\"id\":\"com.example.old\"}');\
+                 CREATE TABLE character_extensions(character_id INTEGER PRIMARY KEY,\
+                   package_id TEXT NOT NULL DEFAULT '', source_sha256 TEXT NOT NULL DEFAULT '',\
+                   manifest_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
+                 INSERT INTO character_extensions(character_id,package_id) VALUES(1,'pkg-old');\
+                 CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT,\
+                   character_id INTEGER NOT NULL, content TEXT NOT NULL,\
+                   importance REAL NOT NULL DEFAULT 0.5, strength REAL NOT NULL DEFAULT 0.8,\
+                   level TEXT NOT NULL DEFAULT 'L0', last_touched TEXT NOT NULL,\
+                   created_at TEXT NOT NULL);\
+                 INSERT INTO memories(character_id,content,last_touched,created_at) \
+                   VALUES(1,'旧记忆','2026-12-30T00:00:00Z','2026-12-30T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        init_db(&db).unwrap();
+        // 重复启动幂等。
+        init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        let (applies, sig, name): (String, String, String) = conn
+            .query_row(
+                "SELECT applies_to_json,signature_status,name FROM plugins \
+                 WHERE id='com.example.old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(applies, "");
+        assert_eq!(sig, "unsigned");
+        assert_eq!(name, "旧包");
+        let (pkg, sig): (String, String) = conn
+            .query_row(
+                "SELECT package_id,signature_status FROM character_extensions \
+                 WHERE character_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pkg, "pkg-old");
+        assert_eq!(sig, "unsigned");
+        let (content, source): (String, String) = conn
+            .query_row("SELECT content,source FROM memories", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(content, "旧记忆");
+        assert_eq!(source, "");
     }
 
 }
