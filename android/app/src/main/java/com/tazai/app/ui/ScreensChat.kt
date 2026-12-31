@@ -413,7 +413,7 @@ fun ChatScreen(
                     if (sending) {
                         item(key = "sending") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Avatar(character.name, character.avatarPath, size = 34)
+                                BubbleAvatar(character)
                                 Spacer(Modifier.width(8.dp))
                                 Box(
                                     Modifier.clip(RoundedCornerShape(18.dp))
@@ -654,8 +654,14 @@ private fun ChatHeader(
         runCatching { Api.hearts(character.id) }
             .onSuccess { list -> heartOpen = list.count { it.status == "open" } }
     }
-    // 顶部（0.0.20 设计稿 B）：名字与状态行居中、取消头像，
-    // 左侧只留返回、右侧「···」进手账/剧场。只改布局不改配色。
+    // 顶部（设计稿）：名字居中、无头像，副标题状态居中；
+    // 返回在左，心事/菜单在右，功能不变。中间列左右对称留白
+    // （右侧两个图标更宽），名字长也不会钻到图标底下、仍真居中。
+    val subtitle = listOfNotNull(
+        character.statusLine.ifBlank { character.relationship }
+            .takeIf { it.isNotBlank() },
+        character.routineStatus.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
         Text(
             "‹", style = MaterialTheme.typography.headlineMedium, color = Palette.Accent,
@@ -663,7 +669,7 @@ private fun ChatHeader(
                 .clickable { onBack() }.padding(end = 10.dp),
         )
         Column(
-            Modifier.align(Alignment.Center).padding(horizontal = 44.dp),
+            Modifier.align(Alignment.Center).padding(horizontal = 76.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
@@ -672,16 +678,14 @@ private fun ChatHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                listOfNotNull(
-                    character.statusLine.ifBlank { character.relationship }
-                        .takeIf { it.isNotBlank() },
-                    character.routineStatus.takeIf { it.isNotBlank() },
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
           Box {
@@ -727,6 +731,16 @@ private fun ChatHeader(
     }
 }
 
+/**
+ * 气泡旁头像（设计稿）：复用现有 Avatar，外圈加一圈细边，
+ * 不改 Components。36dp 外框含 1dp 细边，头像仍 34dp。
+ */
+@Composable
+private fun BubbleAvatar(character: CharacterItem) {
+    // Avatar 本体已带细边+内环（0.2.6 对话页批），这里不再叠第二圈。
+    Avatar(character.name, character.avatarPath, size = 36)
+}
+
 /** 聊天单行：时间分隔或一条气泡（0.0.22 从 ChatScreen 拆出）。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -737,16 +751,14 @@ private fun ChatRowItem(
 ) {
     val msg = row.msg
     if (msg == null) {
-        // 微信式时间分隔：居中小字，看清上次聊到几点、这次几点开始。
+        // 时间分隔轻量化（设计稿）：居中小字浅色，不再套胶囊底，
+        // 只留一点上下留白，看清上次聊到几点、这次几点开始即可。
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
                 row.timeLabel.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.Muted,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Palette.Card.copy(alpha = 0.7f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = Palette.Muted.copy(alpha = 0.75f),
+                modifier = Modifier.padding(vertical = 2.dp),
             )
         }
     } else {
@@ -757,7 +769,7 @@ private fun ChatRowItem(
             verticalAlignment = Alignment.Top,
         ) {
             if (!mine) {
-                Avatar(character.name, character.avatarPath, size = 34)
+                BubbleAvatar(character)
                 Spacer(Modifier.width(8.dp))
             }
             Box(
