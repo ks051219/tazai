@@ -32,6 +32,7 @@ import com.tazai.app.data.parseTheaterStart
 import com.tazai.app.data.parseWorldEntry
 import com.tazai.app.data.diaryDateLabel
 import com.tazai.app.data.diaryIsToday
+import com.tazai.app.data.diaryMoodFromContent
 import com.tazai.app.data.DEFAULT_MODEL_NAME
 import com.tazai.app.data.levelLabel
 import com.tazai.app.data.modelErrorChinese
@@ -135,6 +136,17 @@ class ModelsTest {
         assertEquals("2026年1月5日", diaryDateLabel("2026-01-05"))
         assertTrue(diaryIsToday("2026-12-28 21:30", "2026-12-28"))
         assertFalse(diaryIsToday("2026-12-27 21:30", "2026-12-28"))
+    }
+
+    @Test
+    fun diaryMoodOnlyFromExplicitWords() {
+        // 正文明确写了才有心情，按出现先后取第一个。
+        assertEquals("开心", diaryMoodFromContent("今天很开心，晚上有点想你。"))
+        assertEquals("想你", diaryMoodFromContent("有点想你，不过心里很安心。"))
+        // 被否定掉的不算；没写情绪词就省略，不编造。
+        assertEquals("", diaryMoodFromContent("今天不开心。"))
+        assertEquals("", diaryMoodFromContent("去了趟超市，买了牛奶和鸡蛋。"))
+        assertEquals("", diaryMoodFromContent(""))
     }
 
     @Test

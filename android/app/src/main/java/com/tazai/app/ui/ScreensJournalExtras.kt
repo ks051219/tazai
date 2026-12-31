@@ -1,7 +1,12 @@
 package com.tazai.app.ui
 
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,9 +14,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -26,9 +37,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tazai.app.data.Api
@@ -37,6 +52,7 @@ import com.tazai.app.data.DiaryItem
 import com.tazai.app.data.RegexRule
 import com.tazai.app.data.diaryDateLabel
 import com.tazai.app.data.diaryIsToday
+import com.tazai.app.data.diaryMoodFromContent
 import com.tazai.app.data.extractRegexScripts
 import com.tazai.app.data.friendlyError
 import com.tazai.app.data.levelLabel
@@ -277,7 +293,13 @@ private fun RegexRuleEditor(
     )
 }
 
-/** 日记：她写给自己的话，一天一篇。 */
+/**
+ * 日记（照设计稿翻书）：一页一篇，左右滑或点两边箭头翻页，
+ * 页角是日期与当天心情，底部页码点可跳页；「写今天」是右上角
+ * 小胶囊（暖纸描边），不再是整宽大按钮。空态保留。
+ * 心情：今天那页用角色现有心情（emotion_text），往日只认正文里
+ * 明确写出的情绪词（diaryMoodFromContent），没有就省略不编造。
+ */
 @Composable
 fun DiaryScreen(
     character: CharacterItem,
@@ -287,11 +309,15 @@ fun DiaryScreen(
     var diaries by remember(character.id) { mutableStateOf<List<DiaryItem>>(emptyList()) }
     var loading by remember(character.id) { mutableStateOf(true) }
     var writing by remember(character.id) { mutableStateOf(false) }
+    var todayEmotion by remember(character.id) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val today = remember {
         SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
     }
     val hasToday = diaries.any { diaryIsToday(it.createdAt, today) }
+    // 翻书顺序：旧的在前、新的在后，打开先停在最新一页。
+    val pages = remember(diaries) { diaries.sortedBy { it.createdAt } }
+    val pager = rememberPagerState(pageCount = { pages.size })
 
     suspend fun reload() {
         runCatching { Api.diaries(character.id) }
@@ -300,82 +326,270 @@ fun DiaryScreen(
         loading = false
     }
 
-    LaunchedEffect(character.id) { reload() }
+    LaunchedEffect(character.id) {
+        launch {
+            runCatching { Api.character(character.id) }
+                .onSuccess { todayEmotion = it.emotionText }
+        }
+        reload()
+    }
+    // 首次打开、以及写完今天（页数变多）后，翻到最新一页。
+    LaunchedEffect(pages.size, loading) {
+        if (!loading && pages.isNotEmpty()) {
+            pager.scrollToPage(pages.lastIndex)
+        }
+    }
 
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            ScreenHeader(
-                "${character.name}的日记",
-                "${character.pronoun}写给自己的话，一天一篇",
-                onBack,
-            )
-            Button(
-                onClick = {
-                    if (writing) return@Button
-                    writing = true
-                    scope.launch {
-                        runCatching { Api.generateDiary(character.id) }
-                            .onSuccess { result ->
-                                if (result.created) {
-                                    showMessage("${character.pronoun}写好了今天的日记。")
-                                } else {
-                                    showMessage(t("今天的日记已经写过了，就在下面。"))
-                                }
-                                reload()
-                            }
-                            .onFailure {
-                                showMessage(friendlyError(it, t("日记没写成，再试一次。")))
-                            }
-                        writing = false
+    fun goPage(index: Int) {
+        if (pages.isEmpty()) return
+        scope.launch {
+            pager.animateScrollToPage(index.coerceIn(0, pages.lastIndex))
+        }
+    }
+
+    fun writeToday() {
+        if (writing) return
+        if (hasToday) {
+            // 今天已写：直接翻到今天那页，不重复调生成。
+            showMessage(t("今天的日记已经写好了。"))
+            goPage(pages.indexOfLast { diaryIsToday(it.createdAt, today) })
+            return
+        }
+        writing = true
+        scope.launch {
+            runCatching { Api.generateDiary(character.id) }
+                .onSuccess { result ->
+                    if (result.created) {
+                        showMessage("${character.pronoun}写好了今天的日记。")
+                    } else {
+                        showMessage(t("今天的日记已经写好了。"))
                     }
+                    reload()
+                }
+                .onFailure {
+                    showMessage(friendlyError(it, t("日记没写成，再试一次。")))
+                }
+            writing = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(24.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "‹",
+                style = MaterialTheme.typography.headlineMedium,
+                color = Palette.Accent,
+                modifier = Modifier.clickable { onBack() }.padding(end = 12.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "${character.name}的日记",
+                    style = MaterialTheme.typography.headlineMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "${character.pronoun}写给自己的话，一天一篇",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            DiaryWriteCapsule(
+                label = when {
+                    writing -> "${character.pronoun}在写…"
+                    hasToday -> t("今天已写")
+                    else -> t("写今天")
                 },
                 enabled = !writing,
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-            ) { Text(if (writing) "${character.pronoun}在写…" else "写今天的日记") }
-            if (hasToday && !loading) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    t("今天的日记已经写好了。"),
-                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            if (loading) LoadingRow(t("正在翻日记…"))
-            else if (diaries.isEmpty()) {
-                EmptyState(
-                    t("还没有日记"),
-                    "聊过之后点上面，让${character.pronoun}把今天的心情写下来。写过的日子会一篇篇留在这里。",
-                )
-            }
+                onClick = ::writeToday,
+            )
         }
-        items(diaries, key = { it.id }) { diary ->
-            PaperCard {
-                Row {
-                    Text(
-                        diaryDateLabel(diary.createdAt),
-                        style = MaterialTheme.typography.labelMedium, color = Palette.Accent,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (diary.level != "L0") {
-                        Text(
-                            levelLabel(diary.level),
-                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        Spacer(Modifier.height(18.dp))
+        when {
+            loading -> LoadingRow(t("正在翻日记…"))
+            pages.isEmpty() -> EmptyState(
+                t("还没有日记"),
+                "聊过之后点右上角「写今天」，让${character.pronoun}把今天的心情" +
+                    "写下来。写过的日子会一篇篇留在这里。",
+            )
+            else -> {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    HorizontalPager(
+                        state = pager,
+                        pageSpacing = 12.dp,
+                        modifier = Modifier.fillMaxSize()
+                            .padding(horizontal = 36.dp),
+                    ) { index ->
+                        val diary = pages[index]
+                        val mood = if (diaryIsToday(diary.createdAt, today) &&
+                            todayEmotion.isNotBlank()
+                        ) {
+                            todayEmotion
+                        } else {
+                            diaryMoodFromContent(diary.content)
+                        }
+                        DiaryPage(
+                            diary = diary,
+                            mood = mood,
+                            page = index + 1,
+                            total = pages.size,
                         )
                     }
+                    DiaryArrow(
+                        glyph = "‹",
+                        enabled = pager.currentPage > 0,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    ) { goPage(pager.currentPage - 1) }
+                    DiaryArrow(
+                        glyph = "›",
+                        enabled = pager.currentPage < pages.lastIndex,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    ) { goPage(pager.currentPage + 1) }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(14.dp))
+                DiaryPageDots(
+                    total = pages.size,
+                    current = pager.currentPage,
+                    onJump = ::goPage,
+                )
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+/** 右上角小胶囊：暖纸底 + 描边，不用整宽大按钮/蓝色。 */
+@Composable
+private fun DiaryWriteCapsule(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Palette.Card)
+            .border(1.dp, Palette.FieldBorder, RoundedCornerShape(50))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (enabled) Palette.Accent else Palette.Muted,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 日记一页：页角日期+心情，正文可上下滚，右下角页码。 */
+@Composable
+private fun DiaryPage(diary: DiaryItem, mood: String, page: Int, total: Int) {
+    val shape = RoundedCornerShape(Palette.cornerRadius.dp)
+    Column(
+        Modifier.fillMaxSize()
+            .clip(shape)
+            .background(Palette.Card)
+            .border(1.dp, Palette.Line, shape)
+            .padding(20.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                diaryDateLabel(diary.createdAt),
+                style = MaterialTheme.typography.labelMedium,
+                color = Palette.Accent,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (mood.isNotBlank()) {
                 Text(
-                    diary.content,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = FontFamily.Serif, lineHeight = 27.sp,
-                    ),
+                    t("心情") + " · " + mood,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                    maxLines = 1,
+                )
+            }
+            if (diary.level != "L0") {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    levelLabel(diary.level),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                    maxLines = 1,
                 )
             }
         }
-        item { Spacer(Modifier.height(32.dp)) }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            diary.content,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontFamily = FontFamily.Serif, lineHeight = 27.sp,
+            ),
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Text(
+                "$page / $total",
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.Muted,
+            )
+        }
+    }
+}
+
+/** 页两边的翻页箭头：到头变灰不可点。 */
+@Composable
+private fun DiaryArrow(
+    glyph: String,
+    enabled: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(Palette.Card)
+            .border(1.dp, Palette.Line, CircleShape)
+            .clickable(enabled = enabled) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            glyph,
+            style = MaterialTheme.typography.titleLarge,
+            color = if (enabled) Palette.Accent else Palette.Line,
+        )
+    }
+}
+
+/** 底部页码点：点哪个跳哪页；页多时可左右滑着找。 */
+@Composable
+private fun DiaryPageDots(total: Int, current: Int, onJump: (Int) -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            repeat(total) { index ->
+                Box(
+                    Modifier.size(20.dp).clickable { onJump(index) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(if (index == current) 10.dp else 7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (index == current) Palette.Accent else Palette.Line
+                            ),
+                    )
+                }
+            }
+        }
     }
 }

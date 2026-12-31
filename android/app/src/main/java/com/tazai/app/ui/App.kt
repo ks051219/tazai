@@ -233,6 +233,18 @@ fun TazaiApp() {
         }
     }
 
+    // 打开聊天即已读：游标推到最新日常消息，本地列表先清红点
+    // （回列表刷新节流时也不会闪回旧未读）；失败静默，下次打开再推。
+    LaunchedEffect(route) {
+        val chat = route as? Route.Chat ?: return@LaunchedEffect
+        if (characters.any { it.id == chat.character.id && it.unreadCount > 0 }) {
+            characters = characters.map {
+                if (it.id == chat.character.id) it.copy(unreadCount = 0) else it
+            }
+        }
+        runCatching { Api.markChatSeen(chat.character.id) }
+    }
+
     // 0.1.15 主题包：服务就绪后拉已装扩展包主题并生效（节日/绑定/全局）。
     LaunchedEffect(serverReady) {
         if (serverReady) ThemeStore.refresh(context)

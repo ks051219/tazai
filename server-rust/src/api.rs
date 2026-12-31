@@ -185,6 +185,7 @@ pub fn router(state: AppState) -> Router {
             post(regenerate_message),
         )
         .route("/characters/:id/journal/seen", post(journal_seen))
+        .route("/characters/:id/chat/seen", post(chat_seen))
         .route("/characters/:id/messages/clear", post(clear_messages))
         .route("/characters/:id/reset", post(reset_character))
         .route("/data/usage", get(data_usage))
@@ -909,6 +910,44 @@ fn theater_opening_level(c: &CharacterRow) -> Level {
     classify_content_level(effective_greetings(c).first().copied().unwrap_or(""))
 }
 
+/// 对话未读数：游标之后 TA 的日常消息条数（自己的消息、剧场消息不算）。
+/// 无 prefs 行时游标按 0（新角色从第一条算起；存量基线在迁移时已设）。
+fn chat_unread_count(conn: &Connection, character_id: i64) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM messages WHERE character_id=?1 AND kind='daily' \
+         AND role='assistant' AND id>COALESCE((SELECT chat_seen_message_id \
+         FROM character_prefs WHERE character_id=?1),0)",
+        [character_id],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// 把对话已读游标推到当前最大 daily 消息 id，返回新游标。
+/// 打开聊天时调用；无消息时游标为 0。
+fn mark_chat_seen(conn: &Connection, character_id: i64) -> Result<i64, String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO character_prefs(character_id) VALUES(?1)",
+        [character_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE character_prefs SET chat_seen_message_id=COALESCE(\
+         (SELECT MAX(id) FROM messages WHERE character_id=?1 AND kind='daily'),0) \
+         WHERE character_id=?1",
+        [character_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn
+        .query_row(
+            "SELECT COALESCE(chat_seen_message_id,0) FROM character_prefs \
+             WHERE character_id=?1",
+            [character_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0))
+}
+
 fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
     // 0.0.19 对话/手账两页区分：都用已有数据换呈现——
     // 对话页要最近一条消息与时间；手账页要最近日记一句与最近纪念日。
@@ -1035,6 +1074,7 @@ fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
         "last_message": last_message,
         "last_message_at": last_message_at,
         "last_message_role": last_message_role,
+        "unread_count": chat_unread_count(conn, c.id),
         "diary_snippet": diary_snippet,
         "journal_update": journal_update,
         "next_anniversary": next_anniversary,
@@ -1998,7 +2038,7 @@ async fn reset_character(
         params![id, closeness, trust, initiative, address_term, stage],
     ).map_err(db_err)?;
     tx.execute(
-        "UPDATE character_prefs SET journal_seen_diary_id=0,journal_seen_memory_id=0,\
+        "UPDATE character_prefs SET journal_seen_diary_id=0,journal_seen_memory_id=0,chat_seen_message_id=0,\
          diary_auto_attempt_date='',life_event_attempt_date='' WHERE character_id=?1",
         [id],
     ).map_err(db_err)?;
@@ -5047,6 +5087,20 @@ async fn journal_seen(
     Ok(ok_json(json!({"ok": true})))
 }
 
+/// 对话已读：打开聊天后把游标推到最新日常消息，未读红点消失。
+async fn chat_seen(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> ApiResult {
+    let conn = state.conn()?;
+    if load_character(&conn, id)?.is_none() {
+        return Err(not_found("角色不存在。"));
+    }
+    let seen = mark_chat_seen(&conn, id)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    Ok(ok_json(json!({"ok": true, "chat_seen_message_id": seen})))
+}
+
 // ---------- 模型配置 CRUD ----------
 
 async fn list_model_profiles(State(state): State<Arc<AppState>>) -> ApiResult {
@@ -5706,19 +5760,20 @@ async fn put_settings(
 // ---------- 角色偏好 ----------
 
 fn prefs_json(conn: &Connection, character_id: i64) -> Value {
-    let (tl_on, freq, last_proactive_at, seen_diary, seen_memory): (
-        i64, String, Option<String>, i64, i64,
+    let (tl_on, freq, last_proactive_at, seen_diary, seen_memory, seen_chat): (
+        i64, String, Option<String>, i64, i64, i64,
     ) = conn
         .query_row(
             "SELECT COALESCE(CAST(theater_level_enabled AS INTEGER),0),\
              COALESCE(CAST(proactive_freq AS TEXT),'normal'),CAST(last_proactive_at AS TEXT),\
              COALESCE(CAST(journal_seen_diary_id AS INTEGER),0),\
-             COALESCE(CAST(journal_seen_memory_id AS INTEGER),0) \
+             COALESCE(CAST(journal_seen_memory_id AS INTEGER),0),\
+             COALESCE(CAST(chat_seen_message_id AS INTEGER),0) \
              FROM character_prefs WHERE CAST(character_id AS INTEGER)=?1",
             [character_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
-        .unwrap_or((0, "normal".to_string(), None, 0, 0));
+        .unwrap_or((0, "normal".to_string(), None, 0, 0, 0));
     let theater_level_available = crate::plugins::theater_level_available_for(conn, character_id);
     // 0.1.15 模式与生效开关也随 prefs 下发（设置页可直接读）。
     let (mode, mode_switches) = load_character(conn, character_id)
@@ -5735,6 +5790,7 @@ fn prefs_json(conn: &Connection, character_id: i64) -> Value {
         "last_proactive_at": last_proactive_at,
         "journal_seen_diary_id": seen_diary,
         "journal_seen_memory_id": seen_memory,
+        "chat_seen_message_id": seen_chat,
         "theater_level_global": get_setting(conn, "theater_level_global") == "1",
     })
 }
@@ -11972,6 +12028,7 @@ fn export_character_json(
             "last_proactive_at": prefs["last_proactive_at"],
             "journal_seen_diary_id": prefs["journal_seen_diary_id"],
             "journal_seen_memory_id": prefs["journal_seen_memory_id"],
+            "chat_seen_message_id": prefs["chat_seen_message_id"],
         },
         "memories": memories,
         "messages": messages,
@@ -12546,7 +12603,7 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
                 prefs,
                 &format!("{ctx} 的偏好"),
                 &["proactive_freq", "last_proactive_at"],
-                &["journal_seen_diary_id", "journal_seen_memory_id"],
+                &["journal_seen_diary_id", "journal_seen_memory_id", "chat_seen_message_id"],
                 &["theater_level_enabled", "nsfw_enabled"],
             )?;
         }
@@ -13743,6 +13800,26 @@ fn import_backup_value_inner(
              journal_seen_memory_id=COALESCE((SELECT MAX(id) FROM memories WHERE character_id=?1),0) \
              WHERE character_id=?1",
             [new_id],
+        )
+        .map_err(db_err)?;
+        // 对话已读游标随备份往返：新备份带字段时按旧->新消息 id
+        // 重映射，未读条数原样保留；旧备份无字段时以导入的最新
+        // 日常消息为已读基线，不亮一片红点。
+        let chat_seen = match ch
+            .get("prefs")
+            .and_then(|prefs| opt_i64(prefs, "chat_seen_message_id"))
+        {
+            Some(old_cursor) => remap_cursor(old_cursor, &|msg| msg.2 == "daily"),
+            None => imported_msgs
+                .iter()
+                .filter(|msg| msg.2 == "daily")
+                .map(|msg| msg.1)
+                .max()
+                .unwrap_or(0),
+        };
+        tx.execute(
+            "UPDATE character_prefs SET chat_seen_message_id=?1 WHERE character_id=?2",
+            params![chat_seen, new_id],
         )
         .map_err(db_err)?;
         // 连载进度/旗标/结局恢复（0.1.9，旧备份无此项容错）。
@@ -15791,6 +15868,121 @@ mod tests {
             crate::plugins::validate_package_with_markdown(&package, &files).unwrap();
         assert_eq!(crate::plugins::content_counts(&manifest)["world_entries"], 2);
         assert_eq!(crate::plugins::content_counts(&manifest)["rules"], 2);
+    }
+
+    #[test]
+    fn chat_unread_count_seen_and_backup_roundtrip() {
+        // 对话未读：只数游标之后 TA 的日常消息；打开聊天推游标清零；
+        // 列表项带 unread_count；备份导出/导入游标重映射，未读原样保留。
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-api-chat-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute(
+            "INSERT INTO characters(name,created_at) VALUES('阿渔','2026-12-28T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let cid = conn.last_insert_rowid();
+        let mut msg_ids = Vec::new();
+        for (kind, role, content) in [
+            ("daily", "assistant", "第一句"),
+            ("daily", "user", "回一句"),
+            ("daily", "assistant", "第二句"),
+            ("theater", "assistant", "剧场台词不算未读"),
+            ("daily", "assistant", "第三句"),
+        ] {
+            conn.execute(
+                "INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+                 VALUES(?1,?2,'chat',?3,?4,'L0','2026-12-28T00:00:00Z')",
+                params![cid, kind, role, content],
+            )
+            .unwrap();
+            msg_ids.push(conn.last_insert_rowid());
+        }
+        // 无 prefs 行：游标按 0，三条助手日常全未读（剧场/自己不算）。
+        assert_eq!(chat_unread_count(&conn, cid), 3);
+        // 游标落在第二句：只剩第三句未读，列表项同步输出。
+        conn.execute(
+            "INSERT INTO character_prefs(character_id,chat_seen_message_id) VALUES(?1,?2)",
+            params![cid, msg_ids[2]],
+        )
+        .unwrap();
+        assert_eq!(chat_unread_count(&conn, cid), 1);
+        let row = load_character(&conn, cid).unwrap().unwrap();
+        assert_eq!(character_list_item(&conn, &row)["unread_count"], 1);
+        assert_eq!(prefs_json(&conn, cid)["chat_seen_message_id"], msg_ids[2]);
+        // 备份导出带游标；导入新库后按新消息 id 重映射，未读仍为 1。
+        let (exported, _) = export_character_json(&conn, &db, cid).unwrap().unwrap();
+        assert_eq!(exported["prefs"]["chat_seen_message_id"], msg_ids[2]);
+        drop(conn);
+        let dir2 = std::env::temp_dir()
+            .join(format!("tazai-api-chat-unread-dst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(&dir2).unwrap();
+        let db2 = dir2.join("tazai.db");
+        crate::db::init_db(&db2).unwrap();
+        let mut conn2 = open_conn(&db2).unwrap();
+        // 先塞一条无关消息让新 id 与旧 id 错开，证明游标真重映射。
+        conn2.execute(
+            "INSERT INTO characters(name,created_at) VALUES('路人','2026-12-28T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let other = conn2.last_insert_rowid();
+        conn2.execute(
+            "INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+             VALUES(?1,'daily','chat','assistant','占位','L0','2026-12-28T00:00:00Z')",
+            [other],
+        )
+        .unwrap();
+        let backup = json!({"app": "tazai", "backup_version": 1, "characters": [exported]});
+        let (ids, _, _) = import_backup_value(&mut conn2, &backup, "merge", &db2).unwrap();
+        let new_id = ids[0];
+        assert_eq!(chat_unread_count(&conn2, new_id), 1);
+        let new_cursor: i64 = conn2
+            .query_row(
+                "SELECT chat_seen_message_id FROM character_prefs WHERE character_id=?1",
+                [new_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let new_second: i64 = conn2
+            .query_row(
+                "SELECT id FROM messages WHERE character_id=?1 AND content='第二句'",
+                [new_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(new_cursor, new_second);
+        // 打开聊天：游标推到最大 daily，未读清零；再来新消息重新计数。
+        let seen = mark_chat_seen(&conn2, new_id).unwrap();
+        let max_daily: i64 = conn2
+            .query_row(
+                "SELECT MAX(id) FROM messages WHERE character_id=?1 AND kind='daily'",
+                [new_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(seen, max_daily);
+        assert_eq!(chat_unread_count(&conn2, new_id), 0);
+        conn2.execute(
+            "INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+             VALUES(?1,'daily','chat','assistant','刚主动找你','L0','2026-12-28T01:00:00Z')",
+            [new_id],
+        )
+        .unwrap();
+        assert_eq!(chat_unread_count(&conn2, new_id), 1);
+        // 备份校验：游标字段类型坏了整份拒绝，数字合法。
+        let bad = json!({"app":"tazai","backup_version":1,
+            "characters":[{"name":"甲","prefs":{"chat_seen_message_id":"abc"}}]});
+        assert!(validate_backup_value(&bad, "merge").is_err());
+        let good = json!({"app":"tazai","backup_version":1,
+            "characters":[{"name":"甲","prefs":{"chat_seen_message_id":42}}]});
+        assert!(validate_backup_value(&good, "merge").is_ok());
     }
 
 }

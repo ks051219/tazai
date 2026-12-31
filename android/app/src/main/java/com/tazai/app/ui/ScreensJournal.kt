@@ -67,7 +67,9 @@ import java.util.Locale
 fun JournalScreen(
     character: CharacterItem,
     onBack: () -> Unit,
-    onOpenChat: () -> Unit,
+    // 照设计稿手账详情只留关系卡+这周的生活+九宫格：去说话走聊天列表，
+    // 心事走聊天顶栏信封，这两个回调保留签名兼容调用方，页面内不再用。
+    @Suppress("UNUSED_PARAMETER") onOpenChat: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenWorld: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -78,12 +80,10 @@ fun JournalScreen(
     onOpenTheater: () -> Unit,
     onOpenUnlock: () -> Unit,
     showMessage: (String) -> Unit,
-    onOpenHeart: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenHeart: () -> Unit = {},
 ) {
-    var heartOpenCount by remember { mutableStateOf(0) }
     var detail by remember { mutableStateOf<CharacterDetail?>(null) }
     var loading by remember { mutableStateOf(true) }
-    val scope = rememberCoroutineScope()
 
     LaunchedEffect(character.id) {
         // 点进手账即已读：更新提示/红点消失；同时后台检查自动日记。
@@ -96,13 +96,6 @@ fun JournalScreen(
             .onFailure { showMessage(friendlyError(it, t("手账加载失败。"))) }
         loading = false
     }
-    val heartsVisible = (detail?.modeSwitches
-        ?: com.tazai.app.data.defaultModeSwitches(character.mode)).hearts
-    LaunchedEffect(character.id, heartsVisible) {
-        if (!heartsVisible) return@LaunchedEffect
-        runCatching { Api.hearts(character.id) }
-            .onSuccess { list -> heartOpenCount = list.count { it.status == "open" } }
-    }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
@@ -112,18 +105,16 @@ fun JournalScreen(
             } else {
                 val d = detail
                 // 模式开关决定手账露什么（0.1.18）：一次性剧情默认全关，
-                // 日记卡/这周的生活/共同小事与日记·记忆·心事·纪念日格子
-                // 按开关隐藏；只是不显示，数据不删，开关打开就恢复。
+                // 这周的生活/共同小事与日记·记忆·纪念日格子按开关隐藏；
+                // 只是不显示，数据不删，开关打开就恢复。
                 // 详情没回先按角色模式预设，避免隐藏项先闪一下。
                 val switches = d?.modeSwitches
                     ?: com.tazai.app.data.defaultModeSwitches(character.mode)
                 val oneshot = com.tazai.app.data.normalizeCharacterMode(
                     d?.mode ?: character.mode
                 ) == "oneshot"
-                // 0.0.24 手账详情页重设计：大头像 → 三维卡 → 日记摘录 → 九宫格。
-                JournalHead(character, d)
-                if (d != null) JournalGrowthCard(d)
-                if (switches.diary) JournalDiaryExcerpt(character, onOpenDiary)
+                // 照设计稿：关系卡 → 这周的生活 → 九宫格九格。
+                JournalRelationshipCard(character, d)
                 if (switches.weeklyLine || switches.sharedMoments) {
                     LifeLineCard(
                         character, showMessage,
@@ -147,13 +138,6 @@ fun JournalScreen(
                         add(JournalGridEntry(
                             t("世界书"), "${character.pronoun}的设定集", onClick = onOpenWorld,
                         ))
-                        if (switches.hearts) add(
-                            JournalGridEntry(
-                                t("心事"), t("心愿与抱怨"),
-                                badgeCount = heartOpenCount,
-                                onClick = onOpenHeart,
-                            )
-                        )
                         if (!oneshot) add(
                             JournalGridEntry(
                                 t("纪念日"), t("你们的日子"), onClick = onOpenAnniversaries,
@@ -161,20 +145,27 @@ fun JournalScreen(
                         )
                         add(JournalGridEntry(
                             t("小剧场"),
-                            if ((d?.stage ?: character.stage) >= 2) t("一起演一个场景") else t("再亲近一点解锁"),
+                            if ((d?.stage ?: character.stage) >= 2) {
+                                t("一起演一个场景")
+                            } else {
+                                t("再亲近一点解锁")
+                            },
                             onClick = onOpenTheater,
                         ))
-                        add(JournalGridEntry(t("状态字段"), t("剧场状态栏"), onClick = onOpenStatusFields))
+                        add(
+                            JournalGridEntry(
+                                t("状态字段"), t("剧场状态栏"),
+                                onClick = onOpenStatusFields,
+                            )
+                        )
                         add(JournalGridEntry(t("正则"), t("只在剧场生效"), onClick = onOpenRegex))
-                        add(JournalGridEntry(t("角色资料"), t("名字年龄关系"), onClick = onOpenProfile))
+                        add(
+                            JournalGridEntry(
+                                t("角色资料"), t("名字年龄关系"), onClick = onOpenProfile,
+                            )
+                        )
                     },
                 )
-                Spacer(Modifier.height(22.dp))
-                Button(
-                    onClick = onOpenChat,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text("去和${character.name}说话") }
                 Spacer(Modifier.height(32.dp))
             }
         }
