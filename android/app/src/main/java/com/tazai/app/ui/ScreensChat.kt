@@ -588,8 +588,11 @@ private fun ChatScrollEffects(
     // 键盘高度记一份：emoji 面板占键盘位时按这个高度占位，
     // 键盘↔面板切换输入框不上下跳（0.1.17）。
     val density = LocalDensity.current
+    // WindowInsets.ime 是 @Composable 属性，必须在组合上下文先取好，
+    // 不能在 snapshotFlow lambda 里读（0.1.17 构建修复）。
+    val imeInsets = WindowInsets.ime
     LaunchedEffect(Unit) {
-        snapshotFlow { WindowInsets.ime.getBottom(density) }.collect { bottom ->
+        snapshotFlow { imeInsets.getBottom(density) }.collect { bottom ->
             if (bottom > 0) gate.keyboardHeightPx = bottom
         }
     }
