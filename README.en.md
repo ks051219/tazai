@@ -4,9 +4,11 @@
 
 A single-user, multi-character AI companionship app for Android. It is not another SillyTavern: character cards and lorebooks are just the doorway to bring characters in. The core is **long-term, raising-style companionship** — a character's personality, forms of address, and relationship with you evolve as you spend time together; they reach out to you proactively, remember what matters, and let small things fade.
 
-Current version: 0.2.3 (early development; features and UI are still changing quickly).
+Current version: 0.2.4 (early development; features and UI are still changing quickly).
 
-New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
+New here? See the [user manual](docs/user-manual.en.md): how to set up a model, how daily life, the journal, and the small theater work.
+
+**Docs**: [User manual](docs/user-manual.en.md) · [用户手册](docs/用户手册.md) · [ユーザーマニュアル](docs/user-manual.ja.md) · [Extension-pack developer guide (Chinese)](docs/extensions/扩展包开发手册.md) · [Changelog (Chinese)](CHANGELOG.md)
 
 ## Screenshots
 
@@ -15,13 +17,13 @@ New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
   <img src="docs/images/chat.svg" width="220" alt="Daily chat (design mockup)" />
   <img src="docs/images/journal.svg" width="220" alt="Journal detail page (design mockup)" />
 </p>
-<p align="center"><em>Character list · Daily chat · Journal detail page (design mockups; characters and dialogue are examples)</em></p>
+<p align="center"><em>Character list · Daily chat · Journal detail page (illustrations of the current UI; characters and dialogue are examples)</em></p>
 
 <p align="center">
   <img src="docs/images/theater.svg" width="220" alt="Little theater co-performance (design mockup)" />
-  <img src="docs/images/anniversary.svg" width="220" alt="Anniversaries (real device screenshot)" />
+  <img src="docs/images/anniversary.svg" width="220" alt="Anniversaries (UI illustration)" />
 </p>
-<p align="center"><em>Little theater co-performance (design mockup) · Anniversaries (real device screenshot, cropped)</em></p>
+<p align="center"><em>Little theater co-performance (design mockup) · Anniversaries (UI illustration)</em></p>
 
 ## Design principles
 
@@ -30,7 +32,7 @@ New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 - **Daily life vs. small theater**: everyday chat stays grounded in daily life; the small theater is a separate space where you perform scenes together with the character. Flirtation in daily chat follows the relationship setting, and theater-level content stays inside the theater.
 - **On-device first**: a single APK with an embedded Rust backend. No remote server; your data stays on your phone.
 
-## Features (0.2.3)
+## Features (0.2.4)
 
 - Multi-character raising-style companionship: import SillyTavern character cards or create your own; import and edit lorebooks (world books); confirm gender (female / male / other) on creation or import, and pronouns follow across the app (she / he / TA)
 - Daily chat with real-time awareness; long-press a message to quote it, pin it as an important memory, regenerate, delete, or copy
@@ -79,9 +81,13 @@ New here? See the [user manual](docs/用户手册.md) (Chinese only for now).
 - Model API keys stay on the device; backup files never contain keys.
 - You need your own model API. The app supports OpenAI-compatible `/chat/completions` endpoints, prefilled with DeepSeek (`https://api.deepseek.com`) by default; multiple model profiles with primary/fallback are supported.
 
-0.1.15 adds theme packs, random-event packs, per-character mode presets (long-term / light / one-shot), font-size settings, and a denser conversation list.
-
-0.2.0 finalizes extension packs: declared applicability scope (all characters / pick on import / specific character packages), initial memories in character packs, Ed25519 author signatures, rule packs (theater/status/regex with priorities), and Markdown content files alongside the JSON manifest. Older JSON packs remain fully compatible.
+- Theme packs and random-event packs; per-character mode presets (long-term raising / light companionship / one-shot story) with individual toggles; font-size settings and a denser conversation list
+- First-launch onboarding (welcome → add a model → create your first TA → done); a weekly life line for each TA, wish keepsakes, and shared-moment invitations in the journal
+- Your own gender/pronouns in your identity (and per theater persona) — never inferred when left blank; character gender is confirmed on import instead of defaulting to female
+- Background keep-alive with proper notification/battery/autostart guidance; custom quiet hours; update dialog with plain-language release notes
+- Extension packs in five kinds (character / story / life / rule incl. prompt packs / function): declared applicability scope (all / pick on import / specific character packages), initial memories, Ed25519 author signatures, rule packs with priorities, and Markdown content files alongside the JSON manifest; older JSON packs remain compatible
+- Model setup on one recommended route (DeepSeek: address and model prefilled, just paste a key), plain-language connection errors, an in-app key-application tutorial, and browsing/importing before you have a key
+- Character profile in five collapsible sections; chat Back always returns to the conversation list; theater "acts" are now called scenes
 
 ## Install
 

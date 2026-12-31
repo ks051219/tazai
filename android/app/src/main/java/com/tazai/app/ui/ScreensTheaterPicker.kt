@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -143,18 +145,25 @@ fun TheaterPickerScreen(
 
             Text("第一步 · 怎么开场", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 两卡等高（IntrinsicSize.Max + fillMaxHeight），条数另起一行，
+            // 不再因换行把卡片撑得一高一低错位。
+            Row(
+                Modifier.height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 ModeCard(
                     title = "卡片开场",
-                    hint = if (greetings.isEmpty()) "角色卡自带的开场白" else "角色卡自带 · ${greetings.size} 条开场",
+                    hint = "角色卡自带的开场白",
+                    count = "${greetings.size} 条开场",
                     selected = mode == "card",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) { mode = "card" }
                 ModeCard(
                     title = "场景开场",
-                    hint = "挑一个场景现编 · ${stageScenes.size} 个场景",
+                    hint = "挑一个场景现编",
+                    count = "${stageScenes.size} 个场景",
                     selected = mode == "scene",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) { mode = "scene" }
             }
             Spacer(Modifier.height(14.dp))
@@ -285,6 +294,7 @@ private fun personaSummary(
 private fun ModeCard(
     title: String,
     hint: String,
+    count: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -300,7 +310,9 @@ private fun ModeCard(
             color = if (selected) Palette.Accent else Palette.Ink,
         )
         Spacer(Modifier.height(4.dp))
-        Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(count, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 1)
         Spacer(Modifier.height(6.dp))
         Text(if (selected) "● 已选" else "○ 点选", color = Palette.Accent,
             style = MaterialTheme.typography.bodySmall)

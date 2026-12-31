@@ -1,49 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="366" height="748" viewBox="0 0 366 748">
-<rect width="366" height="748" rx="24" fill="#f7efe4"/>
-<text x="24" y="44" font-family="sans-serif" font-size="15" fill="#8a6f55">‹  蒋娜的手账</text>
-<circle cx="183" cy="112" r="46" fill="#d99a6c"/><text x="183" y="126" text-anchor="middle" font-family="sans-serif" font-size="36" fill="#fff7ec">蒋</text>
-<text x="183" y="184" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="bold" fill="#3d2c20">蒋娜 · 34 岁</text>
-<text x="183" y="208" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#8a6f55">开朗、有点冒失，笑起来先露怯。</text>
-<rect x="20" y="226" width="326" height="104" rx="16" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="36" y="250" font-family="sans-serif" font-size="14" font-weight="bold" fill="#3d2c20">你们现在 · 交心</text>
-<text x="36" y="272" font-family="sans-serif" font-size="12" fill="#8a6f55">亲近</text>
-<rect x="76" y="263" width="150" height="7" rx="3.5" fill="#ead9c2"/><rect x="76" y="263" width="117" height="7" rx="3.5" fill="#c97e4e"/>
-<text x="236" y="272" font-family="sans-serif" font-size="12" fill="#6b5340">愿意撒娇了</text>
-<text x="36" y="294" font-family="sans-serif" font-size="12" fill="#8a6f55">信任</text>
-<rect x="76" y="285" width="150" height="7" rx="3.5" fill="#ead9c2"/><rect x="76" y="285" width="93" height="7" rx="3.5" fill="#c97e4e"/>
-<text x="236" y="294" font-family="sans-serif" font-size="12" fill="#6b5340">心里话说一半</text>
-<text x="36" y="316" font-family="sans-serif" font-size="12" fill="#8a6f55">主动</text>
-<rect x="76" y="307" width="150" height="7" rx="3.5" fill="#ead9c2"/><rect x="76" y="307" width="105" height="7" rx="3.5" fill="#c97e4e"/>
-<text x="236" y="316" font-family="sans-serif" font-size="12" fill="#6b5340">她找你多一些</text>
-<rect x="20" y="342" width="326" height="74" rx="16" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="36" y="366" font-family="sans-serif" font-size="13" font-weight="bold" fill="#3d2c20">她昨天的日记</text>
-<text x="36" y="390" font-family="sans-serif" font-size="13" fill="#6b5340">「他记得我提过一次的那家面馆。就一次。」</text>
-<rect x="20" y="432" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="71" y="468" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">日记</text>
-<text x="71" y="490" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">她写下的日子</text>
-<circle cx="112" cy="444" r="5" fill="#d9534f"/>
-<rect x="132" y="432" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="183" y="468" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">记忆</text>
-<text x="183" y="490" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">记得与淡忘</text>
-<rect x="244" y="432" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="295" y="468" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">解锁</text>
-<text x="295" y="490" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">关系的新事</text>
-<rect x="20" y="524" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="71" y="560" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">世界书</text>
-<text x="71" y="582" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">她的设定集</text>
-<rect x="132" y="524" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="183" y="560" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">纪念日</text>
-<text x="183" y="582" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">你们的日子</text>
-<rect x="244" y="524" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="295" y="560" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">小剧场</text>
-<text x="295" y="582" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">一起演一幕</text>
-<rect x="20" y="616" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="71" y="652" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">状态字段</text>
-<text x="71" y="674" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">剧场状态栏</text>
-<rect x="132" y="616" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="183" y="652" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">正则</text>
-<text x="183" y="674" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">只在剧场生效</text>
-<rect x="244" y="616" width="102" height="82" rx="14" fill="#fffaf2" stroke="#e5d3ba"/>
-<text x="295" y="652" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#3d2c20">角色资料</text>
-<text x="295" y="674" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#8a6f55">名字年龄关系</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="680" viewBox="0 0 360 680" font-family="sans-serif">
+<rect width="360" height="680" rx="36" fill="#f7efe3"/>
+<text x="28" y="52" font-size="26" font-weight="bold" fill="#3d2c1e">手账</text>
+<text x="28" y="78" font-size="13" fill="#9a8a7a">蒋娜的手账</text>
+<circle cx="180" cy="140" r="22" fill="#c98a5e"/><text x="180" y="146" text-anchor="middle" font-size="17" fill="#fff">蒋</text><text x="150" y="196" font-size="18" fill="#3d2c1e" font-weight="bold">蒋娜 · 34 岁</text><text x="118" y="220" font-size="12" fill="#9a8a7a">开朗，有点迷糊，笑起来没心没肺</text><rect x="20" y="238" width="320" height="86" rx="18" fill="#fffaf2"/><text x="36" y="266" font-size="14" fill="#3d2c1e" font-weight="bold">你们现在 · 交心</text><rect x="36" y="278" width="200" height="7" rx="3" fill="#ead9c8"/><rect x="36" y="278" width="150" height="7" rx="3" fill="#b5713f"/><rect x="36" y="294" width="200" height="7" rx="3" fill="#ead9c8"/><rect x="36" y="294" width="128" height="7" rx="3" fill="#b5713f"/><rect x="36" y="310" width="200" height="7" rx="3" fill="#ead9c8"/><rect x="36" y="310" width="106" height="7" rx="3" fill="#b5713f"/><rect x="20" y="338" width="320" height="74" rx="18" fill="#fffaf2"/><text x="36" y="364" font-size="14" fill="#3d2c1e" font-weight="bold">这周的生活</text><text x="36" y="388" font-size="12" fill="#9a8a7a">她在准备周末的市集摊位，今天去挑布料</text><rect x="20" y="428" width="100" height="46" rx="14" fill="#fffaf2"/><text x="36" y="457" font-size="13" fill="#3d2c1e">日记</text><rect x="130" y="428" width="100" height="46" rx="14" fill="#fffaf2"/><text x="146" y="457" font-size="13" fill="#3d2c1e">记忆</text><rect x="240" y="428" width="100" height="46" rx="14" fill="#fffaf2"/><text x="256" y="457" font-size="13" fill="#3d2c1e">心事</text><rect x="20" y="484" width="100" height="46" rx="14" fill="#fffaf2"/><text x="36" y="513" font-size="13" fill="#3d2c1e">世界书</text><rect x="130" y="484" width="100" height="46" rx="14" fill="#fffaf2"/><text x="146" y="513" font-size="13" fill="#3d2c1e">纪念日</text><rect x="240" y="484" width="100" height="46" rx="14" fill="#fffaf2"/><text x="256" y="513" font-size="13" fill="#3d2c1e">小剧场</text><rect x="20" y="540" width="100" height="46" rx="14" fill="#fffaf2"/><text x="36" y="569" font-size="13" fill="#3d2c1e">状态字段</text><rect x="130" y="540" width="100" height="46" rx="14" fill="#fffaf2"/><text x="146" y="569" font-size="13" fill="#3d2c1e">正则</text><rect x="240" y="540" width="100" height="46" rx="14" fill="#fffaf2"/><text x="256" y="569" font-size="13" fill="#3d2c1e">角色资料</text>
+<rect x="0" y="600" width="360" height="80" fill="#fffaf2"/>
+<text x="70" y="638" text-anchor="middle" font-size="15" fill="#9a8a7a">对话</text><rect x="138" y="612" width="84" height="40" rx="20" fill="#ead9c8"/><text x="180" y="638" text-anchor="middle" font-size="15" fill="#8a5a33">手账</text><text x="290" y="638" text-anchor="middle" font-size="15" fill="#9a8a7a">我</text></svg>
