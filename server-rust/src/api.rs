@@ -1434,7 +1434,7 @@ async fn list_characters(State(state): State<Arc<AppState>>) -> ApiResult {
             ),
         }
     }
-    app_log(&state.db_path,"INFO","characters.load",&format!("角色列表返回 {} 位",out.len()));
+    // 日志降噪：角色列表成功返回是高频日常事件，不再记 INFO，只留上面的 ERROR。
     Ok(ok_json(Value::Array(out)))
 }
 

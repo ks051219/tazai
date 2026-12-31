@@ -155,6 +155,25 @@ fn write_log_line(db_path: &Path, level: &str, event: &str, message: &str) {
 }
 
 pub fn app_log(db_path: &Path, level: &str, event: &str, message: &str) {
+    // 日志降噪：同事件同内容 60 秒内只记一条（高频 INFO 刷屏去重）；
+    // ERROR 不去重，错误一条不丢。
+    if sanitize_log_level(level) != "ERROR" {
+        use std::collections::HashMap;
+        use std::sync::OnceLock;
+        static RECENT: OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> =
+            OnceLock::new();
+        let key = format!("{event}\u{1}{message}");
+        let now = std::time::Instant::now();
+        let mut recent = RECENT
+            .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        recent.retain(|_, t| now.duration_since(*t).as_secs() < 60);
+        if recent.contains_key(&key) {
+            return;
+        }
+        recent.insert(key, now);
+    }
     let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     write_log_line(db_path, level, event, message);
 }
