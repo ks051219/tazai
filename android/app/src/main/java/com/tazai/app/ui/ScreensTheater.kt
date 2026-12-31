@@ -126,6 +126,22 @@ private val TheaterWarmPalette = TheaterPalette(
 )
 
 /**
+ * 演出瞬时状态持有者（0.1.17 寄存器拆分）：代次/贴底/流式文本收进
+ * 一个对象，TheaterScreen 只留一个局部变量。以前每加一个
+ * `var x by remember` 就多一个贯穿全函数的寄存器，182 基线余量
+ * 18，0.1.17 新加状态+effect 有超 200 门禁之险。字段仍是
+ * snapshot state，读写语义与原来逐个 remember 完全一致。
+ */
+private class TheaterStageGate {
+    /** 异步 generation 隔离：开演/换场/离开都递增，旧场次结果对不上就丢弃。 */
+    var generation by mutableStateOf(0)
+    /** 流式贴底跟随：用户往上翻看历史时不抢滚动，贴底才跟。 */
+    var stickToBottom by mutableStateOf(true)
+    /** 流式累计文本（delta 写入，演出页渲染）。 */
+    var streamingText by mutableStateOf("")
+}
+
+/**
  * 小剧场：先选幕（预设幕 + 自定义幕），再进入全屏深色演出页。
  * 结束演出后显示余韵，确认后经 onBack 回到日常聊天。
  */
@@ -160,7 +176,6 @@ fun TheaterScreen(
     var statusExpanded by remember(character.id) { mutableStateOf(false) }
     var input by remember(character.id) { mutableStateOf("") }
     var sending by remember(character.id) { mutableStateOf(false) }
-    var streamingText by remember(character.id) { mutableStateOf("") }
     var ending by remember(character.id) { mutableStateOf(false) }
     var afterglow by remember(character.id) { mutableStateOf<String?>(null) }
     // 上一句没接上时的原文和台词行 id：输入/选项保留，可一键重试且不重复台词。
@@ -191,12 +206,9 @@ fun TheaterScreen(
     var stageLoading by remember(character.id) { mutableStateOf(false) }
     var pendingStage by remember(character.id) { mutableStateOf<TheaterStart?>(null) }
     var startCancelled by remember(character.id) { mutableStateOf(false) }
-    // 异步 generation 隔离（0.1.17）：开演/换场/离开都递增代次，
-    // 旧场次的回复、delta、落幕结果回来时对不上代次就整份丢弃，
-    // 绝不串进新场。startCancelled 保留作离开加载页的双保险。
-    var stageGeneration by remember(character.id) { mutableStateOf(0) }
-    // 流式贴底跟随：用户往上翻看历史时不抢滚动，贴底才跟。
-    var stickToBottom by remember(character.id) { mutableStateOf(true) }
+    // 代次/贴底/流式文本在持有者里（见 TheaterStageGate），
+    // startCancelled 保留作离开加载页的双保险。
+    val stageGate = remember(character.id) { TheaterStageGate() }
 
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -246,30 +258,17 @@ fun TheaterScreen(
                 ?.let { selectedPersonaId = it.id }
         }
     }
-    // 用户手动滚动时更新贴底状态：翻上去看历史就停跟随，滚回底部恢复。
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to listState.isAtBottom() }
-            .collect { (scrolling, atBottom) ->
-                if (scrolling) stickToBottom = atBottom
-            }
-    }
-    // 新台词/入戏提示出现：贴底才瞬时跟到底，不动画、不抢用户滚动。
-    LaunchedEffect(lines.size, sending, ending, session?.sessionId) {
-        if (session == null || !stickToBottom) return@LaunchedEffect
-        // 演出列表 item 数：顶部留白 + 台词行 + （入戏/落幕提示）+ 底部留白。
-        val itemCount = 2 + lines.size + if (sending || ending) 1 else 0
-        val target = (itemCount - 1).coerceAtLeast(0)
-        runCatching { listState.scrollToItem(target, Int.MAX_VALUE) }
-    }
-    // 流式 delta 与滚动解耦（0.1.17）：不逐 delta 动画滚，
-    // 每涨约 48 字瞬时贴一次底（且仅贴底时），长段落也不会被甩下。
-    LaunchedEffect(streamingText.length / 48, session?.sessionId) {
-        if (session == null || !sending || !stickToBottom) return@LaunchedEffect
-        val itemCount = 2 + lines.size + 1
-        runCatching {
-            listState.scrollToItem((itemCount - 1).coerceAtLeast(0), Int.MAX_VALUE)
-        }
-    }
+    // 滚动/流式跟随 effect 抽到 TheaterScrollEffects（0.1.17 寄存器拆分）。
+    TheaterScrollEffects(
+        listState = listState,
+        gate = stageGate,
+        hasSession = session != null,
+        sessionId = session?.sessionId,
+        lineCount = lines.size,
+        sending = sending,
+        ending = ending,
+        streamingBucket = stageGate.streamingText.length / 48,
+    )
 
     fun loadOpeningsThen(action: (List<String>) -> Unit) {
         scope.launch {
@@ -339,11 +338,11 @@ fun TheaterScreen(
         failedText = null
         failedLineId = null
         // 进新场即换代次：上一场还在飞的回复/delta 回来会被丢弃。
-        stageGeneration++
+        stageGate.generation++
         sending = false
         ending = false
-        streamingText = ""
-        stickToBottom = true
+        stageGate.streamingText = ""
+        stageGate.stickToBottom = true
         // 本场临时开关以全局为初值；结算与幂等键清掉重来。
         choicesOn = start.choicesEnabled
         settlement = null
@@ -394,7 +393,7 @@ fun TheaterScreen(
         starting = true
         // 先跳转演出页显示加载态，开场准备不阻塞切页。
         startCancelled = false
-        val generation = ++stageGeneration
+        val generation = ++stageGate.generation
         pendingStage = TheaterStart(0, scene.title, scene.level, "", emptyList())
         stageLoading = true
         lines.clear(); choices = emptyList(); statusFields = emptyList()
@@ -410,9 +409,9 @@ fun TheaterScreen(
                     choicesEnabled = globalChoicesEnabled,
                 )
             }
-                .onSuccess { if (generation == stageGeneration) enterSession(it) }
-                .onFailure { if (generation == stageGeneration) startFailed(it) }
-            if (generation == stageGeneration) starting = false
+                .onSuccess { if (generation == stageGate.generation) enterSession(it) }
+                .onFailure { if (generation == stageGate.generation) startFailed(it) }
+            if (generation == stageGate.generation) starting = false
         }
     }
 
@@ -421,7 +420,7 @@ fun TheaterScreen(
         if (starting || next.nextSceneId.isBlank()) return
         starting = true
         startCancelled = false
-        val generation = ++stageGeneration
+        val generation = ++stageGate.generation
         // 下一章开演成功前不动结算卡与台词（0.1.17）：失败就原样留在
         // 本章结算卡上，点「进入下一幕」可重试，也可先休息；
         // 加载期间本章舞台照常显示，stageLoading 只禁用落幕/发送。
@@ -438,15 +437,15 @@ fun TheaterScreen(
                     choicesEnabled = choicesOn,
                 )
             }
-                .onSuccess { if (generation == stageGeneration) enterSession(it) }
-                .onFailure { if (generation == stageGeneration) startFailed(it) }
-            if (generation == stageGeneration) starting = false
+                .onSuccess { if (generation == stageGate.generation) enterSession(it) }
+                .onFailure { if (generation == stageGate.generation) startFailed(it) }
+            if (generation == stageGate.generation) starting = false
         }
     }
 
     /** 结算卡「先休息」：回选幕页并刷新幕单/进度。 */
     fun restAfterSettlement() {
-        stageGeneration++
+        stageGate.generation++
         settlement = null
         session = null
         // 下一章还在加载时点先休息也一样：瞬时状态全复位，
@@ -456,7 +455,7 @@ fun TheaterScreen(
         pendingStage = null
         sending = false
         ending = false
-        streamingText = ""
+        stageGate.streamingText = ""
         choicesOn = globalChoicesEnabled
         scope.launch {
             runCatching { Api.theaterScenes(character.id) }.onSuccess {
@@ -475,21 +474,21 @@ fun TheaterScreen(
         if (starting) return
         starting = true
         startCancelled = false
-        val generation = ++stageGeneration
+        val generation = ++stageGate.generation
         pendingStage = TheaterStart(active.sessionId, active.title, active.level, "", emptyList())
         stageLoading = true
         lines.clear(); choices = emptyList(); statusFields = emptyList()
         scope.launch {
             runCatching { Api.theaterResume(character.id, active.sessionId) }
-                .onSuccess { if (generation == stageGeneration) enterSession(it) }
+                .onSuccess { if (generation == stageGate.generation) enterSession(it) }
                 .onFailure {
-                    if (generation == stageGeneration) {
+                    if (generation == stageGate.generation) {
                         stageLoading = false
                         pendingStage = null
                         showMessage(friendlyError(it, "续演没接上，再试一次。"))
                     }
                 }
-            if (generation == stageGeneration) starting = false
+            if (generation == stageGate.generation) starting = false
         }
     }
 
@@ -521,19 +520,19 @@ fun TheaterScreen(
             }
         }
         sending = true
-        streamingText = ""
-        stickToBottom = true
+        stageGate.streamingText = ""
+        stageGate.stickToBottom = true
         // 本轮回复只认当前代次+当前场次：离开/换场后回来整份丢弃，
         // delta 也不往新场写（回复本身已落后端，续演能看到）。
-        val generation = stageGeneration
+        val generation = stageGate.generation
         fun stillCurrent() =
-            generation == stageGeneration && session?.sessionId == s.sessionId
+            generation == stageGate.generation && session?.sessionId == s.sessionId
         scope.launch {
             runCatching {
                 Api.theaterChat(
                     character.id, s.sessionId, trimmed,
                     clientMsgId = clientMsgId, choicesEnabled = choicesOn,
-                ) { if (stillCurrent()) streamingText = it }
+                ) { if (stillCurrent()) stageGate.streamingText = it }
             }
                 .onSuccess { reply ->
                     if (!stillCurrent()) return@onSuccess
@@ -579,7 +578,7 @@ fun TheaterScreen(
                 }
             if (stillCurrent()) {
                 sending = false
-                streamingText = ""
+                stageGate.streamingText = ""
             }
         }
     }
@@ -588,9 +587,9 @@ fun TheaterScreen(
         val s = session ?: return
         if (ending || sending) return
         ending = true
-        val generation = stageGeneration
+        val generation = stageGate.generation
         fun stillCurrent() =
-            generation == stageGeneration && session?.sessionId == s.sessionId
+            generation == stageGate.generation && session?.sessionId == s.sessionId
         scope.launch {
             runCatching { Api.theaterEnd(character.id, s.sessionId, carryToDaily) }
                 .onSuccess { glow ->
@@ -707,7 +706,7 @@ fun TheaterScreen(
             onInputChange = { input = it },
             sending = sending,
             ending = ending,
-            streamingText = streamingText,
+            streamingText = stageGate.streamingText,
             failedText = failedText,
             listState = listState,
             onConfirmEnd = { confirmEnd = true },
@@ -715,11 +714,11 @@ fun TheaterScreen(
                 if (stageLoading) startCancelled = true
                 // 离开即换代次：在飞的开演/回复/落幕回来全部丢弃，
                 // 本地瞬时状态一并复位，免得新场被旧 sending 卡住。
-                stageGeneration++
+                stageGate.generation++
                 starting = false
                 sending = false
                 ending = false
-                streamingText = ""
+                stageGate.streamingText = ""
                 session = null
                 settlement = null
                 // 离开恢复全局选项开关，本场临时状态丢弃。
@@ -786,6 +785,48 @@ fun TheaterScreen(
         onEndShow = { carry -> confirmEnd = false; endShow(carry) },
         onCloseAfterglow = { afterglow = null; onBack() },
     )
+}
+
+/**
+ * 演出滚动/流式跟随（0.1.17 从 TheaterScreen 抽出，寄存器拆分）：
+ * 三个 effect 的 key 与判断与抽出前逐字一致，只把状态读写换成
+ * gate 字段、把 session/lines 换成入参快照（key 变化时入参同步刷新）。
+ */
+@Composable
+private fun TheaterScrollEffects(
+    listState: LazyListState,
+    gate: TheaterStageGate,
+    hasSession: Boolean,
+    sessionId: Long?,
+    lineCount: Int,
+    sending: Boolean,
+    ending: Boolean,
+    streamingBucket: Int,
+) {
+    // 用户手动滚动时更新贴底状态：翻上去看历史就停跟随，滚回底部恢复。
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.isAtBottom() }
+            .collect { (scrolling, atBottom) ->
+                if (scrolling) gate.stickToBottom = atBottom
+            }
+    }
+    // 新台词/入戏提示出现：贴底才瞬时跟到底，不动画、不抢用户滚动。
+    LaunchedEffect(lineCount, sending, ending, sessionId) {
+        if (!hasSession || !gate.stickToBottom) return@LaunchedEffect
+        // 演出列表 item 数：顶部留白 + 台词行 + （入戏/落幕提示）+ 底部留白。
+        val itemCount = 2 + lineCount + if (sending || ending) 1 else 0
+        val target = (itemCount - 1).coerceAtLeast(0)
+        runCatching { listState.scrollToItem(target, Int.MAX_VALUE) }
+    }
+    // 流式 delta 与滚动解耦（0.1.17）：不逐 delta 动画滚，
+    // 每涨约 48 字瞬时贴一次底（且仅贴底时），长段落也不会被甩下。
+    LaunchedEffect(streamingBucket, sessionId) {
+        if (!hasSession || !sending || !gate.stickToBottom) return@LaunchedEffect
+        val itemCount = 2 + lineCount + 1
+        runCatching {
+            listState.scrollToItem((itemCount - 1).coerceAtLeast(0), Int.MAX_VALUE)
+        }
+    }
 }
 
 /** 演出页（0.0.22 从 TheaterScreen 拆出，纯 UI，状态与逻辑在上层）。 */
@@ -880,7 +921,6 @@ private fun TheaterStage(
         )
     }
 }
-
 
 /** 结束确认与余韵弹窗（0.0.22 从 TheaterScreen 拆出）。 */
 @Composable
@@ -1250,7 +1290,6 @@ private fun TheaterLineItem(
     }
     }
 }
-
 
 /** 演出片段排版（0.0.24）：旁白灰褐斜体 15sp、台词暖白正体 18sp、正文 16sp。 */
 @Composable

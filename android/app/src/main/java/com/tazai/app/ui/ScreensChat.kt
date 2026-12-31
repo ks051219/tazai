@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -89,6 +90,23 @@ private class StreamBuffer {
 private const val STREAM_FLUSH_INTERVAL_MS = 50L
 
 /**
+ * 聊天瞬时状态持有者（0.1.17 寄存器拆分）：流式文本/键盘高度/
+ * 贴底/首屏标记收进一个对象，ChatScreen 只留一个局部变量，
+ * 不再每加一个 `var x by remember` 多占一个贯穿全函数的寄存器。
+ * 字段仍是 snapshot state，读写语义与原来逐个 remember 一致。
+ */
+private class ChatStreamGate {
+    /** 流式上屏文本（节拍协程从 StreamBuffer 刷进来）。 */
+    var streamingText by mutableStateOf("")
+    /** 键盘高度：emoji 面板占键盘位时按这个高度占位，切换不跳。 */
+    var keyboardHeightPx by mutableStateOf(0)
+    /** 是否贴底：贴底才跟随新消息/流式增长，上滑看历史不拽回。 */
+    var stickToBottom by mutableStateOf(true)
+    /** 首屏标记：进屏靠倒序布局停在最新消息，第一次不滚。 */
+    var firstBottom by mutableStateOf(true)
+}
+
+/**
  * 是否贴着底部（倒序布局 index 0 是最底）：只有贴底时新消息/
  * 流式增长才跟随滚动；用户上滑看历史时绝不把人拽回去。
  */
@@ -114,17 +132,9 @@ fun ChatScreen(
     var loadingOlder by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
-    var streamingText by remember { mutableStateOf("") }
     val streamBuffer = remember { StreamBuffer() }
-    // 键盘高度记一份：emoji 面板占键盘位时按这个高度占位，
-    // 键盘↔面板切换输入框不上下跳（0.1.17）。
-    var keyboardHeightPx by remember { mutableStateOf(0) }
-    val density = LocalDensity.current
-    LaunchedEffect(Unit) {
-        snapshotFlow { WindowInsets.ime.getBottom(density) }.collect { bottom ->
-            if (bottom > 0) keyboardHeightPx = bottom
-        }
-    }
+    // 流式文本/键盘高度/贴底/首屏标记在持有者里（见 ChatStreamGate）。
+    val chatGate = remember { ChatStreamGate() }
     var menuOpen by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
     var emojiOpen by remember { mutableStateOf(false) }
@@ -196,48 +206,16 @@ fun ChatScreen(
             if (nearTop) loadOlder()
         }
     }
-    // 滚动与流式解耦（0.1.17）：贴底才跟随，上滑看历史不拽回。
-    // 以前每个 delta 都 animateScrollToItem(0)，动画互相打架，
-    // 用户上滑也会被一帧帧拽回底部。
-    var stickToBottom by remember { mutableStateOf(true) }
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            isChatNearBottom(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-            )
-        }.collect { near -> stickToBottom = near }
-    }
-    // 流式上屏节拍：缓冲里的最新累计文本每 50ms 刷一次上屏，
-    // delta 多密都只重组这么多次；贴底时顺手钉住底部（瞬时滚动，
-    // 不用动画，免得和气泡长高打架）。
-    LaunchedEffect(sending) {
-        if (!sending) return@LaunchedEffect
-        while (true) {
-            delay(STREAM_FLUSH_INTERVAL_MS)
-            val latest = streamBuffer.latest
-            if (latest != streamingText) {
-                streamingText = latest
-                if (stickToBottom) {
-                    runCatching { listState.scrollToItem(0) }
-                }
-            }
-        }
-    }
-    // 只有底部来了新消息（自己发的/她回的）才滚到底；
-    // 进屏靠倒序布局直接停在最新消息，绝不动画滚过整段历史。
-    // 自己发送（sending 变 true）永远滚到底；回复到达只在贴底时跟。
+    // 键盘高度/贴底/流式上屏/新消息滚动 effect 抽到
+    // ChatScrollEffects（0.1.17 寄存器拆分）。
     val lastMessageId = messages.lastOrNull()?.id
-    var firstBottom by remember { mutableStateOf(true) }
-    LaunchedEffect(lastMessageId, sending) {
-        if (firstBottom) {
-            firstBottom = false
-            return@LaunchedEffect
-        }
-        if (sending || stickToBottom) {
-            runCatching { listState.animateScrollToItem(0) }
-        }
-    }
+    ChatScrollEffects(
+        listState = listState,
+        gate = chatGate,
+        streamBuffer = streamBuffer,
+        sending = sending,
+        lastMessageId = lastMessageId,
+    )
 
     fun send(retry: Boolean = false) {
         val text = if (retry) failedText?.trim().orEmpty() else input.trim()
@@ -275,7 +253,7 @@ fun ChatScreen(
             }
         }
         sending = true
-        streamingText = ""
+        chatGate.streamingText = ""
         streamBuffer.latest = ""
         scope.launch {
             runCatching {
@@ -336,7 +314,7 @@ fun ChatScreen(
                     }
                 }
             sending = false
-            streamingText = ""
+            chatGate.streamingText = ""
             streamBuffer.latest = ""
         }
     }
@@ -442,7 +420,7 @@ fun ChatScreen(
                                         .background(Palette.Card)
                                         .padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
-                                    Text(streamingText.ifBlank { "${character.name}正在想…" }, color = if (streamingText.isBlank()) Palette.Muted else Palette.Ink,
+                                    Text(chatGate.streamingText.ifBlank { "${character.name}正在想…" }, color = if (chatGate.streamingText.isBlank()) Palette.Muted else Palette.Ink,
                                         style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
@@ -473,7 +451,7 @@ fun ChatScreen(
         ChatBottomBar(
             character = character,
             emojiOpen = emojiOpen,
-            keyboardHeightPx = keyboardHeightPx,
+            keyboardHeightPx = chatGate.keyboardHeightPx,
             input = input,
             onInputChange = { input = it },
             onToggleEmoji = { emojiOpen = !emojiOpen },
@@ -592,6 +570,67 @@ fun ChatScreen(
                 }
             },
         )
+    }
+}
+
+/**
+ * 聊天滚动/流式 effect（0.1.17 从 ChatScreen 抽出，寄存器拆分）：
+ * 四个 effect 的 key 与判断与抽出前逐字一致，状态读写换成 gate 字段。
+ */
+@Composable
+private fun ChatScrollEffects(
+    listState: LazyListState,
+    gate: ChatStreamGate,
+    streamBuffer: StreamBuffer,
+    sending: Boolean,
+    lastMessageId: Long?,
+) {
+    // 键盘高度记一份：emoji 面板占键盘位时按这个高度占位，
+    // 键盘↔面板切换输入框不上下跳（0.1.17）。
+    val density = LocalDensity.current
+    LaunchedEffect(Unit) {
+        snapshotFlow { WindowInsets.ime.getBottom(density) }.collect { bottom ->
+            if (bottom > 0) gate.keyboardHeightPx = bottom
+        }
+    }
+    // 滚动与流式解耦（0.1.17）：贴底才跟随，上滑看历史不拽回。
+    // 以前每个 delta 都 animateScrollToItem(0)，动画互相打架，
+    // 用户上滑也会被一帧帧拽回底部。
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            isChatNearBottom(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+        }.collect { near -> gate.stickToBottom = near }
+    }
+    // 流式上屏节拍：缓冲里的最新累计文本每 50ms 刷一次上屏，
+    // delta 多密都只重组这么多次；贴底时顺手钉住底部（瞬时滚动，
+    // 不用动画，免得和气泡长高打架）。
+    LaunchedEffect(sending) {
+        if (!sending) return@LaunchedEffect
+        while (true) {
+            delay(STREAM_FLUSH_INTERVAL_MS)
+            val latest = streamBuffer.latest
+            if (latest != gate.streamingText) {
+                gate.streamingText = latest
+                if (gate.stickToBottom) {
+                    runCatching { listState.scrollToItem(0) }
+                }
+            }
+        }
+    }
+    // 只有底部来了新消息（自己发的/她回的）才滚到底；
+    // 进屏靠倒序布局直接停在最新消息，绝不动画滚过整段历史。
+    // 自己发送（sending 变 true）永远滚到底；回复到达只在贴底时跟。
+    LaunchedEffect(lastMessageId, sending) {
+        if (gate.firstBottom) {
+            gate.firstBottom = false
+            return@LaunchedEffect
+        }
+        if (sending || gate.stickToBottom) {
+            runCatching { listState.animateScrollToItem(0) }
+        }
     }
 }
 
