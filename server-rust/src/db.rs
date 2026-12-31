@@ -740,6 +740,7 @@ CREATE TABLE IF NOT EXISTS character_prefs (
     last_proactive_at TEXT,
     journal_seen_diary_id INTEGER NOT NULL DEFAULT 0,
     journal_seen_memory_id INTEGER NOT NULL DEFAULT 0,
+    chat_seen_message_id INTEGER NOT NULL DEFAULT 0,
     diary_auto_attempt_date TEXT NOT NULL DEFAULT '',
     life_event_attempt_date TEXT NOT NULL DEFAULT '',
     level TEXT NOT NULL DEFAULT 'L0' CHECK (level IN ('L0','L1','L2'))
@@ -981,6 +982,22 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
             "INSERT OR IGNORE INTO character_prefs(character_id) SELECT id FROM characters;\
              UPDATE character_prefs SET journal_seen_diary_id=COALESCE((SELECT MAX(id) FROM diaries WHERE character_id=character_prefs.character_id),0),\
              journal_seen_memory_id=COALESCE((SELECT MAX(id) FROM memories WHERE character_id=character_prefs.character_id),0);",
+        );
+    }
+    // 对话未读游标（只加法）：列刚补上时把存量日常消息设为已读基线
+    // （每角色当前最大 daily 消息 id），升级后不全员亮未读红点；
+    // 之后的新助手日常消息 id 更大，自然计入未读。
+    let chat_seen_added = ensure_column(
+        &conn,
+        "character_prefs",
+        "chat_seen_message_id",
+        "ALTER TABLE character_prefs ADD COLUMN chat_seen_message_id INTEGER NOT NULL DEFAULT 0",
+    )?;
+    if chat_seen_added {
+        let _ = conn.execute_batch(
+            "INSERT OR IGNORE INTO character_prefs(character_id) SELECT id FROM characters;\
+             UPDATE character_prefs SET chat_seen_message_id=COALESCE((SELECT MAX(id) FROM messages \
+             WHERE character_id=character_prefs.character_id AND kind='daily'),0);",
         );
     }
     ensure_column(
@@ -2465,6 +2482,81 @@ mod tests {
             .unwrap();
         assert_eq!(content, "旧记忆");
         assert_eq!(source, "");
+    }
+
+    #[test]
+    fn chat_seen_column_migration_sets_baseline() {
+        // 旧库无 chat_seen_message_id：只加法补列，存量日常消息设为
+        // 已读基线（每角色最大 daily id），升级不全员亮未读；
+        // 重复 init 幂等，不把之后的新未读重置掉。
+        let db = temp_db("chat-seen-baseline");
+        init_db(&db).unwrap();
+        let (cid, other, max_daily, other_max) = {
+            let conn = open_conn(&db).unwrap();
+            let mut ids = Vec::new();
+            for name in ["阿渔", "阿禾"] {
+                conn.execute(
+                    "INSERT INTO characters(name,created_at) \
+                     VALUES(?1,'2026-12-28T00:00:00Z')",
+                    [name],
+                )
+                .unwrap();
+                ids.push(conn.last_insert_rowid());
+            }
+            let mut maxes = Vec::new();
+            for cid in &ids {
+                for (kind, role) in [("daily", "assistant"), ("daily", "user"), ("theater", "assistant")] {
+                    conn.execute(
+                        "INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+                         VALUES(?1,?2,'chat',?3,'一句','L0','2026-12-28T00:00:00Z')",
+                        rusqlite::params![cid, kind, role],
+                    )
+                    .unwrap();
+                    if kind == "daily" {
+                        maxes.push(conn.last_insert_rowid());
+                    }
+                }
+            }
+            // 模拟旧库：去掉新列（存量 prefs 行保留）。
+            conn.execute(
+                "INSERT OR IGNORE INTO character_prefs(character_id) VALUES(?1)",
+                [ids[0]],
+            )
+            .unwrap();
+            conn.execute_batch("ALTER TABLE character_prefs DROP COLUMN chat_seen_message_id")
+                .unwrap();
+            (ids[0], ids[1], maxes[1], maxes[3])
+        };
+        init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        for (id, expected) in [(cid, max_daily), (other, other_max)] {
+            let seen: i64 = conn
+                .query_row(
+                    "SELECT chat_seen_message_id FROM character_prefs WHERE character_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(seen, expected);
+        }
+        // 基线之后的新助手日常消息不被重复 init 吞掉。
+        conn.execute(
+            "INSERT INTO messages(character_id,kind,msg_type,role,content,level,created_at) \
+             VALUES(?1,'daily','chat','assistant','新消息','L0','2026-12-28T01:00:00Z')",
+            [cid],
+        )
+        .unwrap();
+        drop(conn);
+        init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        let seen: i64 = conn
+            .query_row(
+                "SELECT chat_seen_message_id FROM character_prefs WHERE character_id=?1",
+                [cid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(seen, max_daily);
     }
 
 }

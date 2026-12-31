@@ -546,6 +546,11 @@ object Api {
         request("POST", "/characters/$id/journal/seen", JSONObject())
     }
 
+    /** 打开聊天后把未读游标推到最新日常消息，列表红点消失。 */
+    suspend fun markChatSeen(id: Long): Unit = withContext(Dispatchers.IO) {
+        request("POST", "/characters/$id/chat/seen", JSONObject())
+    }
+
     /**
      * 日记自动写检查（0.0.20）：后台静默调用，每天每角色最多一篇、
      * 失败当天不重试（后端保证）。返回新写篇数。

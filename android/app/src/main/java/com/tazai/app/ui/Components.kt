@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -155,6 +156,29 @@ internal class BitmapLruCache(private val maxEntries: Int) {
     }
 }
 
+/**
+ * 首字头像柔和分色（对话页设计稿）：按名字稳定取色，
+ * 同一个人永远同色，不同角色一眼分得开。底色浅、字色深，
+ * 深色外观下也读得清。图片头像不套底色，只加细边与内环。
+ */
+private val avatarInitialPalettes: List<Pair<Color, Color>> = listOf(
+    Color(0xFFF6DFC4) to Color(0xFFB06A35), // 暖杏
+    Color(0xFFDCE7F0) to Color(0xFF5B7A99), // 雾蓝
+    Color(0xFFDDE8D8) to Color(0xFF5F7D5A), // 鼠尾草
+    Color(0xFFF2DDE0) to Color(0xFFA05C6B), // 藕粉
+    Color(0xFFE4DEF0) to Color(0xFF71648F), // 浅紫灰
+    Color(0xFFF3E8C8) to Color(0xFF97762F), // 米黄
+    Color(0xFFD8ECE8) to Color(0xFF4E7D74), // 青瓷
+    Color(0xFFF0DCD2) to Color(0xFFA8644C), // 陶土浅
+)
+
+/** 名字 -> 首字头像（底色, 字色）：哈希只看名字本身，稳定不漂移。 */
+fun avatarInitialColors(name: String): Pair<Color, Color> {
+    var hash = 0
+    for (ch in name.trim()) hash = hash * 31 + ch.code
+    return avatarInitialPalettes[(hash and Int.MAX_VALUE) % avatarInitialPalettes.size]
+}
+
 /** 头像：有图用图，没有用名字首字。名字永远读角色数据，不写死。 */
 @Composable
 fun Avatar(name: String, avatarPath: String, size: Int = 52) {
@@ -177,23 +201,39 @@ fun Avatar(name: String, avatarPath: String, size: Int = 52) {
         } else null
     }
     val bitmap = bitmapState.value
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = name,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size.dp).clip(CircleShape),
-        )
-    } else {
+    val (initialBg, initialFg) = avatarInitialColors(name)
+    // 设计稿：外圈细边 + 内侧浅环。细边首字头像随字色、图片头像用
+    // 主题线色；内环是卡片色浅环，头像在暖纸底上有一圈呼吸感。
+    val edgeColor = if (bitmap != null) Palette.FieldBorder.copy(alpha = 0.55f)
+        else initialFg.copy(alpha = 0.4f)
+    Box(
+        Modifier.size(size.dp).clip(CircleShape)
+            .border(1.dp, edgeColor, CircleShape)
+            .padding(2.dp),
+    ) {
         Box(
-            Modifier.size(size.dp).clip(CircleShape).background(Palette.AccentSoft),
+            Modifier.fillMaxSize().clip(CircleShape).background(initialBg),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = name.firstOrNull()?.toString() ?: t("角"),
-                color = Palette.Accent,
-                fontSize = (size * 0.42).sp,
-                fontWeight = FontWeight.SemiBold,
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                )
+            } else {
+                Text(
+                    text = name.firstOrNull()?.toString() ?: t("角"),
+                    color = initialFg,
+                    fontSize = (size * 0.42).sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            // 内侧浅环盖在图/底色之上。
+            Box(
+                Modifier.fillMaxSize().clip(CircleShape)
+                    .border(1.5.dp, Palette.Card.copy(alpha = 0.85f), CircleShape)
             )
         }
     }

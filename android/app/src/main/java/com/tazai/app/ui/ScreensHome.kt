@@ -2,6 +2,7 @@ package com.tazai.app.ui
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +91,19 @@ fun CharacterListScreen(
     onImport: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    // 对话页按最近一条消息排序：新的在前，没聊过的沉底；
+    // 时间相同/都无消息时保持后端原序（下标兜底，次序稳定不跳）。
+    // 手账页不按消息排，保持原序。
+    val displayCharacters = remember(characters, journalMode) {
+        if (journalMode) characters else characters.withIndex()
+            .sortedWith(
+                compareByDescending<IndexedValue<CharacterItem>>(
+                    nullsLast(),
+                ) { parseMessageTimeMillis(it.value.lastMessageAt) }
+                    .thenBy { it.index }
+            )
+            .map { it.value }
+    }
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -99,23 +116,37 @@ fun CharacterListScreen(
                     Spacer(Modifier.height(2.dp))
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                 }
-                Column {
-                    Button(
-                        onClick = { menuOpen = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                    ) { Text(t("＋ 新角色")) }
-                    ThemedMenu(
-                        expanded = menuOpen,
-                        onDismiss = { menuOpen = false },
-                        items = listOf(
-                            ThemedMenuItem("📥", t("导入酒馆角色卡")) {
-                                menuOpen = false; onImport()
-                            },
-                            ThemedMenuItem("✏️", t("自己捏一个")) {
-                                menuOpen = false; onCreate()
-                            },
-                        ),
-                    )
+                if (!journalMode) {
+                    Column {
+                        // 设计稿：40dp 小圆、白底细边、陶土色 + 号。
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape)
+                                .background(Palette.Card)
+                                .border(1.dp, Palette.Line, CircleShape)
+                                .clickable { menuOpen = true }
+                                .semantics { contentDescription = t("新角色") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "＋",
+                                color = Palette.Accent,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        ThemedMenu(
+                            expanded = menuOpen,
+                            onDismiss = { menuOpen = false },
+                            items = listOf(
+                                ThemedMenuItem("✏️", t("自己创建")) {
+                                    menuOpen = false; onCreate()
+                                },
+                                ThemedMenuItem("📥", t("导入角色包")) {
+                                    menuOpen = false; onImport()
+                                },
+                            ),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -137,21 +168,28 @@ fun CharacterListScreen(
             }
         } else if (characters.isEmpty()) {
             item {
-                EmptyState(
-                    t("还没有谁住进来"),
-                    t("导入一张酒馆角色卡，或者自己捏一个角色。之后你们的故事从这里开始。"),
-                )
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = onImport,
-                        colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                    ) { Text(t("导入角色卡")) }
-                    OutlinedButton(onClick = onCreate) { Text(t("自己捏一个")) }
+                if (journalMode) {
+                    EmptyState(
+                        t("还没有谁住进来"),
+                        t("先在对话页添加角色，之后就能翻 TA 的手账。"),
+                    )
+                } else {
+                    EmptyState(
+                        t("还没有谁住进来"),
+                        t("导入一张酒馆角色卡，或者自己捏一个角色。之后你们的故事从这里开始。"),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = onImport,
+                            colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+                        ) { Text(t("导入角色卡")) }
+                        OutlinedButton(onClick = onCreate) { Text(t("自己捏一个")) }
+                    }
                 }
             }
         } else {
-            items(characters, key = { it.id }) { c ->
+            items(displayCharacters, key = { it.id }) { c ->
                 if (journalMode) {
                     // 手账页（0.0.20 精简）：标题+阶段徽章，仅更新时多一行提示+红点。
                     PaperCard(onClick = { onOpen(c) }, contentPadding = 12.dp) {
@@ -206,7 +244,28 @@ fun CharacterListScreen(
                     // 对话页：聊天列表——最近一条消息与时间，像微信列表。
                     PaperCard(onClick = { onOpen(c) }, contentPadding = 12.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(c.name, c.avatarPath, size = 44)
+                            Box {
+                                Avatar(c.name, c.avatarPath, size = 44)
+                                if (c.unreadCount > 0) {
+                                    Box(
+                                        Modifier.align(Alignment.TopEnd)
+                                            .offset(x = 6.dp, y = (-6).dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(Color(0xFFD95F4B))
+                                            .border(1.5.dp, Palette.Card, RoundedCornerShape(9.dp))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            if (c.unreadCount > 99) "99+" else c.unreadCount.toString(),
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -268,6 +327,23 @@ fun CharacterListScreen(
  * 约束宽，溢出量恒为 0，跑马灯永不触发且第 5 个字被切掉一半；
  * 现在文字用 unbounded 测真实宽，溢出量据此算，滚动确实生效。
  */
+/**
+ * 状态胶囊分色（设计稿，按 routineStatus 关键词判）：
+ * 主动找你类暖陶土、在外活动/地点类绿、其余（昨晚聊过、休息等）灰米。
+ */
+private fun statusCapsuleColors(text: String): Pair<Color, Color> = when {
+    listOf("主动", "刚找你", "找你了", "想你", "等你", "惦记你")
+        .any { text.contains(it) } ->
+        Palette.AccentSoft to Palette.Accent
+    text.contains("活动") || listOf(
+        "出门", "路上", "散步", "逛", "咖啡馆", "公园", "书店", "学校",
+        "公司", "上班", "上课", "旅行", "外面", "街上", "市场", "健身",
+        "跑步", "海边", "山里", "店里", "馆里",
+    ).any { text.contains(it) } ->
+        Color(0xFFDFEBD8) to Color(0xFF4F7A45)
+    else -> Color(0xFFEEE6D8) to Color(0xFF8A7D6B)
+}
+
 @Composable
 fun StatusCapsule(text: String) {
     val density = LocalDensity.current
@@ -275,10 +351,11 @@ fun StatusCapsule(text: String) {
     val capsuleWidth = statusCapsuleWidthDp(density.fontScale)
     val innerWidthPx = with(density) { statusCapsuleInnerWidthDp(density.fontScale).dp.toPx() }
     val overflowPx = statusCapsuleOverflowPx(textWidthPx, innerWidthPx)
+    val (capsuleBg, capsuleFg) = statusCapsuleColors(text)
     Box(
         Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(Palette.AccentSoft)
+            .background(capsuleBg)
             // 固定宽且不被同行名字/时间挤压：5 字必须完整露出。
             .requiredWidth(capsuleWidth.dp)
             .padding(horizontal = 6.dp, vertical = 1.dp),
@@ -287,9 +364,9 @@ fun StatusCapsule(text: String) {
         // 以前每行都挂一个永不停的 transition，哪怕文字根本不用滚，
         // 还每帧重组整行）。只有真溢出才进跑马灯分支。
         if (overflowPx > 0f) {
-            StatusCapsuleMarquee(text, overflowPx) { textWidthPx = it }
+            StatusCapsuleMarquee(text, capsuleFg, overflowPx) { textWidthPx = it }
         } else {
-            StatusCapsuleText(text, offsetPx = { 0 }) { textWidthPx = it }
+            StatusCapsuleText(text, capsuleFg, offsetPx = { 0 }) { textWidthPx = it }
         }
     }
 }
@@ -298,6 +375,7 @@ fun StatusCapsule(text: String) {
 @Composable
 private fun StatusCapsuleMarquee(
     text: String,
+    color: Color,
     overflowPx: Float,
     onMeasured: (Int) -> Unit,
 ) {
@@ -316,13 +394,14 @@ private fun StatusCapsuleMarquee(
     )
     // 偏移在布局阶段用 lambda 读动画值：每帧只重排这一行文字，
     // 不再触发组合期重组（以前 offsetPx by delegate 在组合期读）。
-    StatusCapsuleText(text, offsetPx = { offsetPx.value.toInt() }, onMeasured = onMeasured)
+    StatusCapsuleText(text, color, offsetPx = { offsetPx.value.toInt() }, onMeasured = onMeasured)
 }
 
 /** 胶囊文字本体：unbounded 测真实宽；offsetPx 延迟到布局阶段读。 */
 @Composable
 private fun StatusCapsuleText(
     text: String,
+    color: Color,
     offsetPx: () -> Int,
     onMeasured: (Int) -> Unit,
 ) {
@@ -332,7 +411,7 @@ private fun StatusCapsuleText(
             fontSize = 12.sp,
             letterSpacing = 0.sp,
         ),
-        color = Palette.Accent,
+        color = color,
         maxLines = 1,
         softWrap = false,
         modifier = Modifier

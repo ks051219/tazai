@@ -25,6 +25,8 @@ data class CharacterItem(
     val lastMessage: String = "",
     val lastMessageAt: String = "",
     val lastMessageRole: String = "",
+    // 对话未读条数（TA 的日常消息，游标之后）；旧后端缺字段为 0。
+    val unreadCount: Int = 0,
     val diarySnippet: String = "",
     val nextAnniversary: String = "",
     // 0.0.20 手账更新提示：有新日记/新记忆未看时非空，红点据此显示。
@@ -1061,6 +1063,7 @@ fun parseCharacterItem(o: JSONObject): CharacterItem {
         lastMessage = o.optSafeText("last_message").trim(),
         lastMessageAt = o.optSafeText("last_message_at").trim(),
         lastMessageRole = o.optSafeText("last_message_role").trim(),
+        unreadCount = o.optInt("unread_count").coerceAtLeast(0),
         diarySnippet = o.optSafeText("diary_snippet").trim(),
         journalUpdate = o.optSafeText("journal_update").trim(),
         gender = normalizeGender(o.optSafeText("gender")),
@@ -1514,6 +1517,40 @@ fun diaryDateLabel(createdAt: String): String {
 /** created_at 是否落在 today（"yyyy-MM-dd"，本地日期）这一天。 */
 fun diaryIsToday(createdAt: String, today: String): Boolean =
     createdAt.startsWith(today)
+
+/**
+ * 日记页角的心情（翻书页用）：日记本身没有心情字段，只认正文里
+ * 明确写出的情绪词，按在正文中出现的先后取第一个；被「不/没」
+ * 否定掉的不算（「不开心」不是开心）。一个都没有就返回空串，
+ * 界面省略不显示，绝不替 TA 编心情。
+ */
+fun diaryMoodFromContent(content: String): String {
+    val moods = listOf(
+        "开心", "高兴", "快乐", "幸福", "安心", "平静", "温暖", "感动",
+        "期待", "想你", "想念", "难过", "伤心", "委屈", "生气", "疲惫",
+        "好累", "紧张", "害怕", "孤单", "寂寞",
+    )
+    var best = ""
+    var bestIndex = Int.MAX_VALUE
+    for (mood in moods) {
+        var from = 0
+        while (true) {
+            val index = content.indexOf(mood, from)
+            if (index < 0) break
+            val negated = index > 0 &&
+                (content[index - 1] == '不' || content[index - 1] == '没')
+            if (!negated) {
+                if (index < bestIndex) {
+                    bestIndex = index
+                    best = mood
+                }
+                break
+            }
+            from = index + mood.length
+        }
+    }
+    return best
+}
 
 /**
  * 从导入文件文本里抽正则规则数组，兼容三种形状：
