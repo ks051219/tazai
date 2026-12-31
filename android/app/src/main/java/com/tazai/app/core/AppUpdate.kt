@@ -110,7 +110,9 @@ object AppUpdate {
         val humanLabels = setOf(
             "新增", "修复", "改动", "优化", "调整", "移除", "删除", "注意", "说明",
         )
-        val bulletRegex = Regex("""^[-*•·]\s*""")
+        // 星号列表必须带空格（「* 条目」），否则「**Full Changelog**: …」
+        // 这类加粗行会被误吞第一个星号、剩「*Full Changelog」躲过技术行判定。
+        val bulletRegex = Regex("""^(?:[-•·]\s*|\*\s+)""")
         val headingRegex = Regex("""^#{1,6}\s*(.+)$""")
         val versionRegex = """v?\d+\.\d+\.\d+(?:-plugin\.\d+)?"""
         val versionHeadingRegex = Regex("""^$versionRegex\b.*""")
