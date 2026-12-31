@@ -38,119 +38,112 @@ import androidx.compose.ui.unit.sp
 import com.tazai.app.data.Api
 import com.tazai.app.data.CharacterDetail
 import com.tazai.app.data.CharacterItem
-import com.tazai.app.data.DiaryItem
 import com.tazai.app.data.RelationshipEvent
-import com.tazai.app.data.diaryIsToday
 import com.tazai.app.data.journalGridColumns
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 /**
- * 手账详情页重设计（0.0.24，用户 2026-12-28 定稿）：
- * 大头像打头 → 紧凑三维卡 → 昨天的日记摘录 → 九宫格入口。
+ * 手账详情页（照设计稿）：关系卡 → 这周的生活 → 九宫格九格。
+ * 关系卡把原来的大头像头与三维卡合成一张：头像名字关系打头，
+ * 三维进度与心情阶段跟在下面，信息不丢、页面更短。
  * 组件拆小函数，防大 Composable 寄存器越界（0.0.22 教训）。
  */
 
-/** 大头像 + 名字年龄 + 一句话简介（完整设定只在角色资料页）。 */
+/** 关系卡：头像 + 名字年龄 + 关系称呼 + 简介 + 三维进度/心情/阶段。 */
 @Composable
-fun JournalHead(character: CharacterItem, detail: CharacterDetail?) {
-    Column(
-        Modifier.fillMaxWidth().padding(top = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Avatar(character.name, detail?.avatarPath ?: character.avatarPath, size = 92)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            character.name + (detail?.age?.let { " · $it 岁" } ?: ""),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) {
+    PaperCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(character.name, detail?.avatarPath ?: character.avatarPath, size = 64)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    character.name + (detail?.age?.let { " · $it 岁" } ?: ""),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "你们是${detail?.relationship ?: character.relationship}，" +
+                        "叫你「${detail?.addressTerm ?: character.addressTerm}」",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val routine = detail?.routineStatus?.ifBlank { character.routineStatus }
+                    ?: character.routineStatus
+                val days = detail?.daysTogether ?: character.daysTogether
+                if (routine.isNotBlank() || days != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        listOfNotNull(
+                            routine.takeIf { it.isNotBlank() }
+                                ?.let { "${character.pronoun}现在$it" },
+                            days?.let { "相识第 $it 天" },
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Palette.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
         val bio = detail?.summary?.ifBlank { detail.statusLine }
             ?: character.summary.ifBlank { character.statusLine }
         if (bio.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 bio,
                 style = MaterialTheme.typography.bodyMedium,
                 color = Palette.Muted,
-                textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp),
             )
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "你们是${detail?.relationship ?: character.relationship}，叫你「${detail?.addressTerm ?: character.addressTerm}」",
-            style = MaterialTheme.typography.bodySmall,
-            color = Palette.Accent,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val routine = detail?.routineStatus?.ifBlank { character.routineStatus }
-            ?: character.routineStatus
-        val days = detail?.daysTogether ?: character.daysTogether
-        if (routine.isNotBlank() || days != null) {
-            Spacer(Modifier.height(3.dp))
+        if (detail != null) {
+            Spacer(Modifier.height(14.dp))
             Text(
-                listOfNotNull(
-                    routine.takeIf { it.isNotBlank() }?.let { "${character.pronoun}现在$it" },
-                    days?.let { "相识第 $it 天" },
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.Muted,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/** 紧凑三维卡：一行一维，进度条 + 人话短评，卡题带阶段。 */
-@Composable
-fun JournalGrowthCard(detail: CharacterDetail) {
-    Spacer(Modifier.height(16.dp))
-    PaperCard {
-        Text(
-            t("你们现在") + if (detail.stageName.isNotBlank()) " · ${detail.stageName}" else "",
-            style = MaterialTheme.typography.bodySmall,
-            color = Palette.Muted,
-        )
-        Spacer(Modifier.height(8.dp))
-        GrowthBarLine(t("亲近"), detail.closeness, detail.closenessText)
-        GrowthBarLine(t("信任"), detail.trust, detail.trustText)
-        GrowthBarLine(t("主动"), detail.initiative, detail.initiativeText)
-        if (detail.emotionText.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                t("现在的心情：") + detail.emotionText +
-                    if (detail.emotionReason.isNotBlank()) "（${detail.emotionReason}）" else "",
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.Accent,
-            )
-        }
-        if (detail.stageUnlockText.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                detail.stageUnlockText,
+                t("你们现在") +
+                    if (detail.stageName.isNotBlank()) " · ${detail.stageName}" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = Palette.Muted,
             )
-        }
-        if (detail.stage < 4 && detail.stageNextHint.isNotBlank()) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                detail.stageNextHint,
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.Muted,
-            )
+            Spacer(Modifier.height(4.dp))
+            GrowthBarLine(t("亲近"), detail.closeness, detail.closenessText)
+            GrowthBarLine(t("信任"), detail.trust, detail.trustText)
+            GrowthBarLine(t("主动"), detail.initiative, detail.initiativeText)
+            if (detail.emotionText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    t("现在的心情：") + detail.emotionText +
+                        if (detail.emotionReason.isNotBlank()) {
+                            "（${detail.emotionReason}）"
+                        } else {
+                            ""
+                        },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Accent,
+                )
+            }
+            if (detail.stageUnlockText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    detail.stageUnlockText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                )
+            }
+            if (detail.stage < 4 && detail.stageNextHint.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    detail.stageNextHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                )
+            }
         }
     }
 }
@@ -190,57 +183,6 @@ private fun GrowthBarLine(label: String, value: Float, text: String) {
     }
 }
 
-/** TA 昨天的日记摘录卡；没有日记时一行空状态，不占大块。点卡进日记页。 */
-@Composable
-fun JournalDiaryExcerpt(character: CharacterItem, onOpenDiary: () -> Unit) {
-    var diaries by remember(character.id) { mutableStateOf<List<DiaryItem>?>(null) }
-    LaunchedEffect(character.id) {
-        runCatching { Api.diaries(character.id) }.onSuccess { diaries = it }
-            .onFailure { diaries = emptyList() }
-    }
-    val list = diaries ?: return
-    val today = remember {
-        SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
-    }
-    val yesterday = remember {
-        val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-        SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(cal.time)
-    }
-    val pick = list.firstOrNull { diaryIsToday(it.createdAt, yesterday) }
-        ?: list.firstOrNull { diaryIsToday(it.createdAt, today) }
-        ?: list.firstOrNull()
-    Spacer(Modifier.height(12.dp))
-    PaperCard(onClick = onOpenDiary) {
-        if (pick == null) {
-            Text(
-                "${character.pronoun}还没写过日记",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                "聊够了，${character.pronoun}会在夜里写下今天。点这里去看看。",
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.Muted,
-            )
-        } else {
-            val label = when {
-                diaryIsToday(pick.createdAt, yesterday) -> "${character.pronoun}昨天的日记"
-                diaryIsToday(pick.createdAt, today) -> "${character.pronoun}今天的日记"
-                else -> "${character.pronoun}最近的日记"
-            }
-            Text(label, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "「" + pick.content.trim().replace("\n", " ") + "」",
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
 data class JournalGridEntry(
     val title: String,
     val hint: String,
@@ -250,7 +192,7 @@ data class JournalGridEntry(
 )
 
 /**
- * 九宫格入口（0.0.24）：正常屏三格一排，小屏/大字号自动两格，
+ * 九宫格九格（照设计稿）：正常屏三格一排，小屏/大字号自动两格，
  * 格内文字截断不溢出（用户明确要求防错位）。
  */
 @Composable
