@@ -589,7 +589,7 @@ CREATE TABLE IF NOT EXISTS characters (
     description TEXT NOT NULL DEFAULT '',
     avatar_path TEXT NOT NULL DEFAULT '',
     relationship TEXT NOT NULL DEFAULT '陌生人',
-    gender TEXT NOT NULL DEFAULT '女',
+    gender TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT 'manual',
     theater_opening TEXT NOT NULL DEFAULT '',
     alternate_greetings TEXT NOT NULL DEFAULT '[]',
@@ -631,6 +631,8 @@ CREATE TABLE IF NOT EXISTS theater_sessions (
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','ended')),
     persona_name TEXT NOT NULL DEFAULT '',
     persona_desc TEXT NOT NULL DEFAULT '',
+    persona_gender TEXT NOT NULL DEFAULT '',
+    persona_pronoun TEXT NOT NULL DEFAULT '',
     summary TEXT NOT NULL DEFAULT '',
     summary_upto_id INTEGER NOT NULL DEFAULT 0,
     scene_id TEXT NOT NULL DEFAULT '',
@@ -649,8 +651,11 @@ CREATE TABLE IF NOT EXISTS theater_personas (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    gender TEXT NOT NULL DEFAULT '',
+    pronoun TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT '',
-    last_used_at TEXT NOT NULL DEFAULT ''
+    last_used_at TEXT NOT NULL DEFAULT '',
+    bound_character_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -980,12 +985,13 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "diary_auto_attempt_date",
         "ALTER TABLE character_prefs ADD COLUMN diary_auto_attempt_date TEXT NOT NULL DEFAULT ''",
     )?;
-    // 0.0.20：角色性别（女/男/其他），存量默认「女」保持现状。
+    // 0.0.20：角色性别（女/男/其他）；0.1.18 起补列默认空串=未知，
+    // 不再静默默认「女」（已落库的存量值原样保留）。
     ensure_column(
         &conn,
         "characters",
         "gender",
-        "ALTER TABLE characters ADD COLUMN gender TEXT NOT NULL DEFAULT '女'",
+        "ALTER TABLE characters ADD COLUMN gender TEXT NOT NULL DEFAULT ''",
     )?;
     ensure_column(
         &conn,
@@ -1142,7 +1148,7 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS character_layers (character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, layer_key TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', source_kind TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (character_id, layer_key));",
     ).map_err(|e| e.to_string())?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS theater_personas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '', bound_character_id INTEGER NOT NULL DEFAULT 0);",
+        "CREATE TABLE IF NOT EXISTS theater_personas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', gender TEXT NOT NULL DEFAULT '', pronoun TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '', bound_character_id INTEGER NOT NULL DEFAULT 0);",
     ).map_err(|e| e.to_string())?;
     // 0.1.13 界面批：身份可绑定角色（0=未绑定），只加法补列。
     ensure_column(
@@ -1151,6 +1157,17 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "bound_character_id",
         "ALTER TABLE theater_personas ADD COLUMN bound_character_id INTEGER NOT NULL DEFAULT 0",
     )?;
+    // 0.1.18 性别全套：身份性别/代词 + 场次所选身份快照，只加法补列，
+    // 存量默认空串=未填（提示词明说不要推断，不默认任何性别）。
+    // 主身份 user_gender/user_pronoun/user_intro 存 settings 键，无需建列。
+    for (table, column, ddl) in [
+        ("theater_personas", "gender", "ALTER TABLE theater_personas ADD COLUMN gender TEXT NOT NULL DEFAULT ''"),
+        ("theater_personas", "pronoun", "ALTER TABLE theater_personas ADD COLUMN pronoun TEXT NOT NULL DEFAULT ''"),
+        ("theater_sessions", "persona_gender", "ALTER TABLE theater_sessions ADD COLUMN persona_gender TEXT NOT NULL DEFAULT ''"),
+        ("theater_sessions", "persona_pronoun", "ALTER TABLE theater_sessions ADD COLUMN persona_pronoun TEXT NOT NULL DEFAULT ''"),
+    ] {
+        ensure_column(&conn, table, column, ddl)?;
+    }
     // 0.1.13 界面批：TA 的心事（心愿/抱怨），删 TA 随角色级联。
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS character_hearts (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'wish', content TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '');\
@@ -1685,6 +1702,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("tazai.db")
+    }
+
+    #[test]
+    fn persona_gender_columns_additive_migration_0118() {
+        // 旧库身份/场次无性别列：只加法补列，存量行保留且默认未填。
+        let db = temp_db("persona-gender-0118");
+        {
+            let conn = open_conn(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE theater_personas(id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                   name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', \
+                   created_at TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '');\
+                 INSERT INTO theater_personas(name,description) VALUES('主管','部门主管');\
+                 CREATE TABLE theater_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                   character_id INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', \
+                   scene_prompt TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'L0', \
+                   status TEXT NOT NULL DEFAULT 'active', persona_name TEXT NOT NULL DEFAULT '', \
+                   persona_desc TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');\
+                 INSERT INTO theater_sessions(character_id,persona_name) VALUES(1,'主管');",
+            )
+            .unwrap();
+        }
+        init_db(&db).unwrap();
+        init_db(&db).unwrap(); // 重复启动幂等
+        let conn = open_conn(&db).unwrap();
+        let (name, gender, pronoun): (String, String, String) = conn
+            .query_row(
+                "SELECT name,gender,pronoun FROM theater_personas",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((name.as_str(), gender.as_str(), pronoun.as_str()), ("主管", "", ""));
+        let (pg, pp): (String, String) = conn
+            .query_row(
+                "SELECT persona_gender,persona_pronoun FROM theater_sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((pg.as_str(), pp.as_str()), ("", ""));
     }
 
     #[test]

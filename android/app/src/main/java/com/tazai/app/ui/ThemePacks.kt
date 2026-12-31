@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -396,24 +397,40 @@ private fun bindingMenuItems(
     }
 }
 
-/** 外观字号滑杆（小/标准/大/特大四档）：拖动即时全局生效，下方带预览。 */
+/**
+ * 外观字号滑杆（小/标准/大/特大四档，0.1.18 修「大」档够不着+发僵）：
+ * 旧版滑杆值直接绑档位且截断取整，拖到 2.9 还是 2、拇指被拽回，
+ * 拖动中全局字号变化还会打断手势。现在拖动用本地连续值平滑跟手，
+ * 标题/标签按就近档位预告，松手吸附到最近一档才全局生效；
+ * 四档标签也可直接点选，每档都够得着。
+ */
 @Composable
 private fun FontScaleSlider() {
     val context = LocalContext.current
     val level = Palette.fontScaleLevel
-    FontScaleHeader(level)
+    var dragValue by remember(level) { mutableFloatStateOf(level.toFloat()) }
+    val shownLevel = dragValue.toInt().let {
+        if (dragValue - it >= 0.5f) it + 1 else it
+    }.coerceIn(0, 3)
+    FontScaleHeader(shownLevel)
     Slider(
-        value = level.toFloat(),
-        onValueChange = { ThemeStore.setFontLevel(context, it.toInt().coerceIn(0, 3)) },
+        value = dragValue,
+        onValueChange = { dragValue = it.coerceIn(0f, 3f) },
+        onValueChangeFinished = {
+            ThemeStore.setFontLevel(context, shownLevel)
+            dragValue = shownLevel.toFloat()
+        },
         valueRange = 0f..3f,
-        steps = 2,
         colors = SliderDefaults.colors(
             thumbColor = Palette.Accent,
             activeTrackColor = Palette.Accent,
             inactiveTrackColor = Palette.Line,
         ),
     )
-    FontScaleLabels(level)
+    FontScaleLabels(shownLevel) { picked ->
+        dragValue = picked.toFloat()
+        ThemeStore.setFontLevel(context, picked)
+    }
     Spacer(Modifier.height(10.dp))
     FontScalePreview()
 }
@@ -441,7 +458,7 @@ private fun FontScaleHeader(level: Int) {
 
 /** 字号四档刻度标签（从 FontScaleSlider 拆出，纯 UI，防大方法寄存器溢出）。 */
 @Composable
-private fun FontScaleLabels(level: Int) {
+private fun FontScaleLabels(level: Int, onPick: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth()) {
         FONT_LEVEL_LABELS.forEachIndexed { i, label ->
             Text(
@@ -449,7 +466,10 @@ private fun FontScaleLabels(level: Int) {
                 style = MaterialTheme.typography.bodySmall,
                 color = if (i == level) Palette.Accent else Palette.Muted,
                 fontWeight = if (i == level) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onPick(i) }
+                    .padding(vertical = 6.dp),
                 textAlign = when (i) {
                     0 -> androidx.compose.ui.text.style.TextAlign.Start
                     FONT_LEVEL_LABELS.lastIndex ->

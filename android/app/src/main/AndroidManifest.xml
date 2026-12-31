@@ -1,11 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 本地服务回环 + 模型接口 + 检查更新。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- TA 主动联系提醒与后台守护通知；Android 13+ 运行时正规申请。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 应用锁指纹解锁（普通权限，解锁时系统弹窗）。 -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- 应用内升级：下载新版 APK 后调系统安装器覆盖安装。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 后台保活（0.1.18）：前台服务守护本地服务与主动联系。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 开机后恢复后台守护（被系统拦时通知用户点开）。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 电池白名单直达申请：不被省电策略杀掉后台守护。 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 不申请：相机/麦克风/定位/相册存储（选文件走系统选择器）、
+         精确闹钟（无定时功能）、唤醒锁（保活不持锁，克制耗电）。 -->
 
     <queries>
         <intent>
@@ -41,6 +53,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 后台守护前台服务：低打扰常驻通知，可在「我」页关闭。 -->
+        <service
+            android:name=".core.KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="本地陪伴服务守护：保持本机服务与角色主动联系可用" />
+        </service>
+        <receiver
+            android:name=".core.KeepAliveBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
             <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

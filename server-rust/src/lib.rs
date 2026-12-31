@@ -2524,6 +2524,132 @@ mod integration_tests {
     }
 
     #[test]
+    fn gender_identity_and_quiet_minutes_0118() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        // settings 主身份三字段 + 安静时段分钟透传（gender 归一、
+        // pronoun 显式优先）。
+        let (status, v) = http("PUT", "/settings", Some(&json!({
+            "user_gender": "男性", "user_pronoun": "", "user_intro": "夜班护士",
+            "quiet_hours_enabled": true, "quiet_hours_start": 23,
+            "quiet_hours_start_minute": 30, "quiet_hours_end": 7,
+            "quiet_hours_end_minute": 45
+        })));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["user_gender"], "男");
+        assert_eq!(v["user_pronoun"], "他");
+        assert_eq!(v["user_intro"], "夜班护士");
+        assert_eq!(v["quiet_hours_start_minute"], 30);
+        assert_eq!(v["quiet_hours_end_minute"], 45);
+        let (status, v) = http("GET", "/settings?summary=1", None);
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["user_gender"], "男");
+        assert_eq!(v["quiet_hours_start_minute"], 30);
+        // 分钟越界拒绝。
+        let (status, _) = http("PUT", "/settings",
+            Some(&json!({"quiet_hours_start_minute": 60})));
+        assert_eq!(status, 400);
+
+        // 身份增删改透传 gender/pronoun；更新没带保留、带空清空。
+        let (status, v) = http("POST", "/theater/personas", Some(&json!({
+            "name": "性别测试身份", "description": "部门主管",
+            "gender": "woman", "pronoun": ""
+        })));
+        assert_eq!(status, 200, "{v}");
+        let pid = v["id"].as_i64().unwrap();
+        let (_, v) = http("GET", "/theater/personas", None);
+        let persona = v["personas"].as_array().unwrap().iter()
+            .find(|p| p["id"] == pid).unwrap().clone();
+        assert_eq!(persona["gender"], "女");
+        assert_eq!(persona["pronoun"], "她");
+        let (status, _) = http("PUT", &format!("/theater/personas/{pid}"),
+            Some(&json!({"name": "性别测试身份", "description": "部门主管"})));
+        assert_eq!(status, 200);
+        let (_, v) = http("GET", "/theater/personas", None);
+        let persona = v["personas"].as_array().unwrap().iter()
+            .find(|p| p["id"] == pid).unwrap().clone();
+        assert_eq!(persona["gender"], "女", "更新没带 gender 应保留原值");
+
+        // 备份导出带主身份/分钟/身份性别；改掉本机后导入恢复。
+        let (_, backup) = http("GET", "/backup/export", None);
+        assert_eq!(backup["settings"]["user_gender"], "男");
+        assert_eq!(backup["settings"]["user_intro"], "夜班护士");
+        assert_eq!(backup["settings"]["quiet_hours_start_minute"], 30);
+        assert_eq!(backup["settings"]["quiet_hours_end_minute"], 45);
+        let exported_persona = backup["theater_personas"].as_array().unwrap().iter()
+            .find(|p| p["id"] == pid).unwrap().clone();
+        assert_eq!(exported_persona["gender"], "女");
+        let _ = http("PUT", "/settings", Some(&json!({
+            "user_gender": "", "user_pronoun": "", "user_intro": "",
+            "quiet_hours_start_minute": 0, "quiet_hours_end_minute": 0
+        })));
+        let _ = http("DELETE", &format!("/theater/personas/{pid}"), None);
+        // 只导入含 settings/身份的最小备份，避免把全量导出重复合并进共享库。
+        let minimal = json!({
+            "app": "tazai", "backup_version": 1,
+            "characters": [{"name": "性别备份测试", "age": 26,
+                            "relationship": "朋友"}],
+            "settings": backup["settings"].clone(),
+            "theater_personas": [exported_persona.clone()]
+        });
+        let (status, v) = http("POST", "/backup/import",
+            Some(&json!({"backup": minimal, "mode": "merge"})));
+        assert_eq!(status, 200, "{v}");
+        let (_, v) = http("GET", "/settings", None);
+        assert_eq!(v["user_gender"], "男");
+        assert_eq!(v["user_intro"], "夜班护士");
+        assert_eq!(v["quiet_hours_start_minute"], 30);
+        let (_, v) = http("GET", "/theater/personas", None);
+        let restored = v["personas"].as_array().unwrap().iter()
+            .find(|p| p["name"] == "性别测试身份").unwrap().clone();
+        assert_eq!(restored["gender"], "女");
+        assert_eq!(restored["pronoun"], "她");
+        let _ = http("DELETE",
+            &format!("/theater/personas/{}", restored["id"].as_i64().unwrap()), None);
+        let (_, list) = http("GET", "/characters", None);
+        if let Some(ch) = list.as_array().unwrap().iter()
+            .find(|c| c["name"] == "性别备份测试") {
+            let _ = http("DELETE",
+                &format!("/characters/{}", ch["id"].as_i64().unwrap()), None);
+        }
+
+        // 导入预览回 gender 预填：判得出归一、判不出回空不默认女。
+        let (status, v) = http("POST", "/characters/import/preview", Some(&json!({
+            "card": {"name": "预览甲", "description": "性别：男生\n性格沉稳",
+                     "first_mes": "你好"}
+        })));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["gender"], "男");
+        let (status, v) = http("POST", "/characters/import/preview", Some(&json!({
+            "card": {"name": "预览乙", "description": "性格开朗", "first_mes": "你好"}
+        })));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["gender"], "");
+
+        // 存量角色空性别保留未知：创建不带、更新带空都不默认女。
+        let (status, v) = http("POST", "/characters", Some(&json!({
+            "name": "性别未知测试", "age": 26, "relationship": "朋友"
+        })));
+        assert_eq!(status, 201, "{v}");
+        assert_eq!(v["gender"], "");
+        let cid = v["id"].as_i64().unwrap();
+        let (_, v) = http("PUT", &format!("/characters/{cid}"),
+            Some(&json!({"gender": "男性"})));
+        assert_eq!(v["gender"], "男");
+        let (_, v) = http("PUT", &format!("/characters/{cid}"),
+            Some(&json!({"gender": ""})));
+        assert_eq!(v["gender"], "");
+        let _ = http("DELETE", &format!("/characters/{cid}"), None);
+
+        // 清理共享状态，免得影响其它用例。
+        let _ = http("PUT", "/settings", Some(&json!({
+            "user_gender": "", "user_pronoun": "", "user_intro": "",
+            "quiet_hours_enabled": false, "quiet_hours_start": 23,
+            "quiet_hours_start_minute": 0, "quiet_hours_end": 8,
+            "quiet_hours_end_minute": 0
+        })));
+    }
+
+    #[test]
     fn backup_personas_over_20_roundtrip() {
         let _guard = TEST_LOCK.lock().unwrap();
         let personas: Vec<Value> = (1..=25)

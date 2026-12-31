@@ -401,6 +401,16 @@ fn opt_text(body: &Value, key: &str) -> Option<String> {
     body.get(key).map(value_to_text)
 }
 
+/// 导入/入住性别确认口径（0.1.18）：顶层 gender 带了（含空串=
+/// 用户确认未知）以确认值为准，覆盖卡/包内值；没带或 null 才用
+/// 卡/包内判出的 fallback。归一后空串=未知，绝不默认「女」。
+fn confirmed_gender(body: &Value, fallback: &str) -> String {
+    match body.get("gender") {
+        Some(v) if !v.is_null() => normalize_gender(&value_to_text(v)).to_string(),
+        _ => normalize_gender(fallback).to_string(),
+    }
+}
+
 fn opt_i64(body: &Value, key: &str) -> Option<i64> {
     match body.get(key) {
         Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
@@ -685,7 +695,7 @@ struct CharacterRow {
 
 fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Response> {
     conn.query_row(
-        "SELECT c.id,COALESCE(CAST(c.name AS TEXT),''),CAST(c.age AS INTEGER),COALESCE(CAST(c.summary AS TEXT),''),COALESCE(CAST(c.description AS TEXT),''),COALESCE(CAST(c.avatar_path AS TEXT),''),COALESCE(CAST(c.relationship AS TEXT),'陌生人'),COALESCE(CAST(c.gender AS TEXT),'女'),COALESCE(CAST(c.source AS TEXT),'manual'),COALESCE(CAST(c.theater_opening AS TEXT),''),COALESCE(CAST(c.alternate_greetings AS TEXT),'[]'),COALESCE(CAST(c.created_at AS TEXT),''),\
+        "SELECT c.id,COALESCE(CAST(c.name AS TEXT),''),CAST(c.age AS INTEGER),COALESCE(CAST(c.summary AS TEXT),''),COALESCE(CAST(c.description AS TEXT),''),COALESCE(CAST(c.avatar_path AS TEXT),''),COALESCE(CAST(c.relationship AS TEXT),'陌生人'),COALESCE(CAST(c.gender AS TEXT),''),COALESCE(CAST(c.source AS TEXT),'manual'),COALESCE(CAST(c.theater_opening AS TEXT),''),COALESCE(CAST(c.alternate_greetings AS TEXT),'[]'),COALESCE(CAST(c.created_at AS TEXT),''),\
                 COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]'),COALESCE(CAST(c.mode AS TEXT),'long'),COALESCE(CAST(c.mode_switches AS TEXT),'') \
          FROM characters c LEFT JOIN relationships r ON r.character_id=c.id WHERE c.id=?1",
         [id],
@@ -1308,7 +1318,7 @@ async fn create_character(
         &summary,
         description.trim(),
         &opt_text(&body, "relationship").unwrap_or_else(|| "陌生人".into()),
-        &opt_text(&body, "gender").unwrap_or_else(|| "女".into()),
+        &opt_text(&body, "gender").unwrap_or_default(),
         "manual",
         opt_str(&body, "theater_opening").unwrap_or_default().trim(),
     )?;
@@ -1431,6 +1441,9 @@ async fn import_preview(
     };
     Ok(ok_json(json!({
         "name": parsed.name,
+        // 卡内性别归一（女/男/其他）；空串=判不出，前端请用户确认，
+        // 后端不默认「女」（0.1.18）。
+        "gender": parsed.gender,
         "summary": mask(&parsed.summary, summary_level),
         "description_len": parsed.description.chars().count(),
         "has_opening": !parsed.first_mes.trim().is_empty(),
@@ -1519,6 +1532,7 @@ async fn import_character(
             "这张角色卡附带的世界书/正则/多开场白太多，已取消导入（原有数据未改动）。",
         ));
     }
+    let gender_input = confirmed_gender(&body, &parsed.gender);
     let imported_regex_rules = regex_rules.len();
     let imported_world_entries = parsed.world_entries.len();
     // 整卡导入一个事务：中途失败不留半个角色。
@@ -1533,7 +1547,7 @@ async fn import_character(
             &summary,
             &description,
             &relationship,
-            &opt_text(&body, "gender").unwrap_or_else(|| "女".into()),
+            &gender_input,
             "tavern",
             &theater_opening,
         )?;
@@ -1740,6 +1754,7 @@ async fn update_character(
                 return Err(bad_request("名字不能为空。"));
             }
             let value = if field == "gender" {
+                // 空/判不出存空串=未知保留，不默认「女」（0.1.18）。
                 normalize_gender(&v).to_string()
             } else if field == "theater_opening" {
                 truncate_chars(v.trim(), 12_000)
@@ -2757,6 +2772,44 @@ fn log_conn_error(conn: &Connection, event: &str, message: &str) {
 /// settings.user_name（可为空，宏展开时空用「你」）。
 fn user_name_of(conn: &Connection) -> String {
     get_setting(conn, "user_name")
+}
+
+/// 对方身份（0.1.18 性别全套）：主身份来自 settings
+/// user_name/user_gender/user_pronoun/user_intro；剧场所选身份来自
+/// theater_personas（name/description/gender/pronoun）。
+/// gender 已归一（女/男/其他/空=未填），pronoun 为生效代词
+/// （显式优先、性别派生、都未填为空）。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct UserIdentity {
+    name: String,
+    intro: String,
+    gender: String,
+    pronoun: String,
+}
+
+impl UserIdentity {
+    fn new(name: &str, intro: &str, gender: &str, pronoun: &str) -> Self {
+        UserIdentity {
+            name: name.trim().to_string(),
+            intro: truncate_chars(intro.trim(), 300),
+            gender: normalize_gender(gender).to_string(),
+            pronoun: effective_pronoun(pronoun, gender),
+        }
+    }
+    /// 性别代词注入一句话（含一句话设定）。
+    fn context(&self) -> String {
+        user_identity_context(&self.gender, &self.pronoun, &self.intro)
+    }
+}
+
+/// 主身份：settings 三字段 + user_name（旧数据无三字段=未填口径）。
+fn main_identity_of(conn: &Connection) -> UserIdentity {
+    UserIdentity::new(
+        &get_setting(conn, "user_name"),
+        &get_setting(conn, "user_intro"),
+        &get_setting(conn, "user_gender"),
+        &get_setting(conn, "user_pronoun"),
+    )
 }
 
 /// 状态字段 -> JSON 数组 [{label, value}]。
@@ -4163,14 +4216,27 @@ fn collect_context(
 
 /// system 固定前缀（0.1.8 提示词缓存）：人设/关系/阶段/卡指令等
 /// 不随每轮变化的内容靠前，服务商前缀缓存才能命中。
-fn base_system_stable(c: &CharacterRow, user_name: &str, daily: bool) -> String {
+/// identity 是本轮对方身份（日常/主动/日记=主身份，剧场=所选身份
+/// 或主身份），性别代词一句话在此注入（0.1.18）。
+fn base_system_stable(
+    c: &CharacterRow,
+    user_name: &str,
+    identity: &UserIdentity,
+    daily: bool,
+) -> String {
     let mut system = String::new();
     system.push_str(&format!("你是{}，一个真实生活着的人。\n", c.name));
-    system.push_str(&format!(
-        "你的性别是{}，别人称呼你时用代词「{}」。\n",
-        c.gender,
-        pronoun_for_gender(&c.gender)
-    ));
+    if normalize_gender(&c.gender).is_empty() {
+        system.push_str(
+            "你的性别没有填写：不要自行推断自己的性别与身体特征，别人称呼你时用你的名字或「TA」，跟随设定与对方的说法。\n",
+        );
+    } else {
+        system.push_str(&format!(
+            "你的性别是{}，别人称呼你时用代词「{}」。\n",
+            c.gender,
+            pronoun_for_gender(&c.gender)
+        ));
+    }
     if let Some(age) = c.age {
         system.push_str(&format!("你今年{age}岁。\n"));
     }
@@ -4213,6 +4279,7 @@ fn base_system_stable(c: &CharacterRow, user_name: &str, daily: bool) -> String 
     if !user_name.trim().is_empty() {
         system.push_str(&format!("对方的名字是「{}」。\n", user_name.trim()));
     }
+    system.push_str(&identity.context());
     system.push_str(&format!(
         "你们的关系是「{}」，{}，{}，{}。你称呼对方为「{}」。\n",
         c.relationship,
@@ -4276,8 +4343,14 @@ fn routine_status_for(conn: &Connection, c: &CharacterRow, local_time: Option<&s
 }
 
 /// system 公共部分：固定前缀 + 动态后缀（语义与旧版一致，只调顺序）。
-fn base_system(c: &CharacterRow, local_time: Option<&str>, user_name: &str, daily: bool) -> String {
-    let mut system = base_system_stable(c, user_name, daily);
+fn base_system(
+    c: &CharacterRow,
+    local_time: Option<&str>,
+    user_name: &str,
+    identity: &UserIdentity,
+    daily: bool,
+) -> String {
+    let mut system = base_system_stable(c, user_name, identity, daily);
     system.push_str(&base_system_dynamic(c, local_time, daily));
     system
 }
@@ -4447,7 +4520,7 @@ fn build_daily_messages(
         t
     };
     let ctx = collect_context(conn, id, &expanded_text, &hit_text, &allowed, &user_name, &c.name)?;
-    let mut system = base_system_stable(c, &user_name, true);
+    let mut system = base_system_stable(c, &user_name, &main_identity_of(conn), true);
     system.push_str("你正在和对方日常聊天。\n");
     if l1_allowed {
         system.push_str(
@@ -5290,21 +5363,32 @@ fn weather_enabled(conn: &Connection) -> bool {
     get_setting(conn, "weather_enabled") != "0"
 }
 
-/// 安静时段（0.1.14）：全局默认，默认关；开后该时段 TA 不主动
-/// （手动 force 不受限，与作息包口径一致）。小时粒度，支持跨夜。
-fn quiet_hours(conn: &Connection) -> (bool, i64, i64) {
-    let hour = |key: &str, fallback: i64| {
+/// 安静时段（0.1.14，0.1.18 加分钟）：全局默认，默认关；开后该时段
+/// TA 不主动（手动 force 不受限，与作息包口径一致）。时分粒度、
+/// 支持跨夜；旧数据无分钟键默认 0，行为与旧版整点一致。
+/// 返回 (enabled, start_hour, start_minute, end_hour, end_minute)。
+fn quiet_hours(conn: &Connection) -> (bool, i64, i64, i64, i64) {
+    let part = |key: &str, max: i64, fallback: i64| {
         get_setting(conn, key).parse::<i64>().ok()
-            .filter(|h| (0..=23).contains(h)).unwrap_or(fallback)
+            .filter(|v| (0..=max).contains(v)).unwrap_or(fallback)
     };
     (get_setting(conn, "quiet_hours_enabled") == "1",
-     hour("quiet_hours_start", 23), hour("quiet_hours_end", 8))
+     part("quiet_hours_start", 23, 23),
+     part("quiet_hours_start_minute", 59, 0),
+     part("quiet_hours_end", 23, 8),
+     part("quiet_hours_end_minute", 59, 0))
 }
 
-fn in_quiet_hours(hour: i64, start: i64, end: i64) -> bool {
+/// 当日分钟数判定：[start, end)，跨夜环绕；start==end 视为未设不拦。
+fn in_quiet_minutes(now: i64, start: i64, end: i64) -> bool {
     if start == end { return false; }
-    if start < end { hour >= start && hour < end }
-    else { hour >= start || hour < end }
+    if start < end { now >= start && now < end }
+    else { now >= start || now < end }
+}
+
+#[cfg(test)]
+fn in_quiet_hours(hour: i64, start: i64, end: i64) -> bool {
+    in_quiet_minutes(hour * 60, start * 60, end * 60)
 }
 
 /// settings 兼容视图：base_url/model/api_key 掩码来自主配置。
@@ -5337,11 +5421,18 @@ fn settings_json(conn: &Connection) -> Value {
         "weather_enabled": weather_enabled(conn),
         "quiet_hours_enabled": quiet_hours(conn).0,
         "quiet_hours_start": quiet_hours(conn).1,
-        "quiet_hours_end": quiet_hours(conn).2,
+        "quiet_hours_start_minute": quiet_hours(conn).2,
+        "quiet_hours_end": quiet_hours(conn).3,
+        "quiet_hours_end_minute": quiet_hours(conn).4,
         "prompt_pack": prompt_pack,
         // 自写指令词包：默认空、无预置，与插件包词包共存互不覆盖。
         "custom_prompt_pack": get_setting(conn, "custom_prompt_pack"),
         "user_name": get_setting(conn, "user_name"),
+        // 主身份（0.1.18）：gender 归一（女/男/其他/空=未填），
+        // pronoun 生效代词（显式优先、性别派生、都未填为空）。
+        "user_gender": main_identity_of(conn).gender,
+        "user_pronoun": main_identity_of(conn).pronoun,
+        "user_intro": get_setting(conn, "user_intro"),
         "user_city": get_setting(conn, "user_city"),
         "weather_status": weather_status_json(conn),
     })
@@ -5410,8 +5501,13 @@ async fn get_settings(
         "weather_enabled": full["weather_enabled"],
         "quiet_hours_enabled": full["quiet_hours_enabled"],
         "quiet_hours_start": full["quiet_hours_start"],
+        "quiet_hours_start_minute": full["quiet_hours_start_minute"],
         "quiet_hours_end": full["quiet_hours_end"],
+        "quiet_hours_end_minute": full["quiet_hours_end_minute"],
         "user_name": full["user_name"],
+        "user_gender": full["user_gender"],
+        "user_pronoun": full["user_pronoun"],
+        "user_intro": full["user_intro"],
         "user_city": full["user_city"],
     })))
 }
@@ -5448,6 +5544,21 @@ async fn put_settings(
     }
     if let Some(v) = opt_str(&body, "user_city") {
         set_setting(&conn, "user_city", &truncate_chars(v.trim(), 40))
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    // 主身份三字段（0.1.18）：只带了才改，带空串=清空未填；
+    // gender 归一后存（判不出存空，不默认任何性别），
+    // pronoun/intro 截断防塞长文。
+    if let Some(v) = opt_str(&body, "user_gender") {
+        set_setting(&conn, "user_gender", normalize_gender(&v))
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    if let Some(v) = opt_str(&body, "user_pronoun") {
+        set_setting(&conn, "user_pronoun", &truncate_chars(v.trim(), 20))
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    if let Some(v) = opt_str(&body, "user_intro") {
+        set_setting(&conn, "user_intro", &truncate_chars(v.trim(), 300))
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
     }
     // 入口常驻：总开关与自写词包随时可写；插件包词包仍需已装才可写。
@@ -5501,11 +5612,20 @@ async fn put_settings(
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
     }
     for key in ["quiet_hours_start", "quiet_hours_end"] {
-        if let Some(h) = body.get(key).and_then(|v| v.as_i64()) {
+        if let Some(h) = opt_i64(&body, key) {
             if !(0..=23).contains(&h) {
                 return Err(bad_request("安静时段的小时要在 0–23 之间。"));
             }
             set_setting(&conn, key, &h.to_string())
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+    }
+    for key in ["quiet_hours_start_minute", "quiet_hours_end_minute"] {
+        if let Some(m) = opt_i64(&body, key) {
+            if !(0..=59).contains(&m) {
+                return Err(bad_request("安静时段的分钟要在 0–59 之间。"));
+            }
+            set_setting(&conn, key, &m.to_string())
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
         }
     }
@@ -6139,6 +6259,8 @@ struct TheaterSession {
     status: String,
     persona_name: String,
     persona_desc: String,
+    persona_gender: String,
+    persona_pronoun: String,
     summary: String,
     summary_upto_id: i64,
     scene_id: String,
@@ -6154,7 +6276,7 @@ struct TheaterSession {
 
 fn load_session(conn: &Connection, session_id: i64) -> Result<Option<TheaterSession>, Response> {
     conn.query_row(
-        "SELECT character_id,title,scene_prompt,level,status,COALESCE(persona_name,''),COALESCE(persona_desc,''),COALESCE(summary,''),COALESCE(summary_upto_id,0),COALESCE(scene_id,''),COALESCE(plugin_id,''),COALESCE(chapter,0),COALESCE(goal,''),COALESCE(end_condition,''),COALESCE(flags_json,'[]'),COALESCE(completed,0),COALESCE(settlement_json,''),COALESCE(image_path,'') FROM theater_sessions WHERE id=?1",
+        "SELECT character_id,title,scene_prompt,level,status,COALESCE(persona_name,''),COALESCE(persona_desc,''),COALESCE(summary,''),COALESCE(summary_upto_id,0),COALESCE(scene_id,''),COALESCE(plugin_id,''),COALESCE(chapter,0),COALESCE(goal,''),COALESCE(end_condition,''),COALESCE(flags_json,'[]'),COALESCE(completed,0),COALESCE(settlement_json,''),COALESCE(image_path,''),COALESCE(persona_gender,''),COALESCE(persona_pronoun,'') FROM theater_sessions WHERE id=?1",
         [session_id],
         |r| {
             Ok(TheaterSession {
@@ -6176,6 +6298,8 @@ fn load_session(conn: &Connection, session_id: i64) -> Result<Option<TheaterSess
                 completed: r.get::<_, i64>(15)? != 0,
                 settlement_json: r.get(16)?,
                 image_path: r.get(17)?,
+                persona_gender: r.get(18)?,
+                persona_pronoun: r.get(19)?,
             })
         },
     )
@@ -6412,28 +6536,35 @@ async fn theater_personas_list(State(state): State<Arc<AppState>>) -> ApiResult 
     Ok(ok_json(json!({"personas": export_personas(&conn).0})))
 }
 
-fn persona_fields(body: &Value) -> Result<(String, String, i64), Response> {
+/// 身份字段：gender/pronoun 用 Option 区分「没带」（更新时保留原值，
+/// 旧客户端不误清）与「带空串」（清空未填）。gender 归一后存，
+/// pronoun 截 20 字；description 即一句话设定。
+fn persona_fields(
+    body: &Value,
+) -> Result<(String, String, i64, Option<String>, Option<String>), Response> {
     let name = truncate_chars(opt_str(body, "name").unwrap_or_default().trim(), 40);
     if name.is_empty() {
         return Err(bad_request("身份名字不能为空。"));
     }
     let desc = truncate_chars(opt_str(body, "description").unwrap_or_default().trim(), 300);
     let bound = body.get("bound_character_id").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
-    Ok((name, desc, bound))
+    let gender = opt_str(body, "gender").map(|v| normalize_gender(&v).to_string());
+    let pronoun = opt_str(body, "pronoun").map(|v| truncate_chars(v.trim(), 20));
+    Ok((name, desc, bound, gender, pronoun))
 }
 
 async fn theater_persona_create(
     State(state): State<Arc<AppState>>,
     Json(body): Json<Value>,
 ) -> ApiResult {
-    let (name, desc, bound) = persona_fields(&body)?;
+    let (name, desc, bound, gender, pronoun) = persona_fields(&body)?;
     let conn = state.conn()?;
     if bound > 0 && load_character(&conn, bound)?.is_none() {
         return Err(bad_request("绑定的角色不存在。"));
     }
     conn.execute(
-        "INSERT INTO theater_personas(name,description,created_at,last_used_at,bound_character_id) VALUES(?1,?2,?3,?3,?4)",
-        params![name, desc, now_iso(), bound],
+        "INSERT INTO theater_personas(name,description,gender,pronoun,created_at,last_used_at,bound_character_id) VALUES(?1,?2,?3,?4,?5,?5,?6)",
+        params![name, desc, gender.unwrap_or_default(), pronoun.unwrap_or_default(), now_iso(), bound],
     ).map_err(db_err)?;
     Ok(ok_json(json!({"ok": true, "id": conn.last_insert_rowid()})))
 }
@@ -6443,14 +6574,17 @@ async fn theater_persona_update(
     AxumPath(id): AxumPath<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult {
-    let (name, desc, bound) = persona_fields(&body)?;
+    let (name, desc, bound, gender, pronoun) = persona_fields(&body)?;
     let conn = state.conn()?;
     if bound > 0 && load_character(&conn, bound)?.is_none() {
         return Err(bad_request("绑定的角色不存在。"));
     }
+    // gender/pronoun 没带保留原值（COALESCE 参数为空时取原列），
+    // 带了（含空串清空）按带的值写。
     let changed = conn.execute(
-        "UPDATE theater_personas SET name=?1,description=?2,bound_character_id=?3 WHERE id=?4",
-        params![name, desc, bound, id],
+        "UPDATE theater_personas SET name=?1,description=?2,bound_character_id=?3,\
+         gender=COALESCE(?4,gender),pronoun=COALESCE(?5,pronoun) WHERE id=?6",
+        params![name, desc, bound, gender, pronoun, id],
     ).map_err(db_err)?;
     if changed == 0 {
         return Err(not_found("这个身份不存在。"));
@@ -6546,13 +6680,15 @@ fn personas_query(conn: &Connection, limit: Option<i64>) -> (Vec<Value>, usize) 
         Some(n) => format!(
             "SELECT CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
              COALESCE(CAST(description AS TEXT),''),COALESCE(CAST(bound_character_id AS INTEGER),0),\
-             COALESCE((SELECT name FROM characters WHERE id=theater_personas.bound_character_id),'') \
+             COALESCE((SELECT name FROM characters WHERE id=theater_personas.bound_character_id),''),\
+             COALESCE(CAST(gender AS TEXT),''),COALESCE(CAST(pronoun AS TEXT),'') \
              FROM theater_personas \
              ORDER BY last_used_at DESC, CAST(id AS INTEGER) DESC LIMIT {n}"
         ),
         None => "SELECT CAST(id AS INTEGER),COALESCE(CAST(name AS TEXT),''),\
              COALESCE(CAST(description AS TEXT),''),COALESCE(CAST(bound_character_id AS INTEGER),0),\
-             COALESCE((SELECT name FROM characters WHERE id=theater_personas.bound_character_id),'') \
+             COALESCE((SELECT name FROM characters WHERE id=theater_personas.bound_character_id),''),\
+             COALESCE(CAST(gender AS TEXT),''),COALESCE(CAST(pronoun AS TEXT),'') \
              FROM theater_personas \
              ORDER BY last_used_at DESC, CAST(id AS INTEGER) DESC"
             .to_string(),
@@ -6569,9 +6705,13 @@ fn personas_query(conn: &Connection, limit: Option<i64>) -> (Vec<Value>, usize) 
         }
     };
     let mapped = match stmt.query_map([], |r| {
+        let gender = normalize_gender(&r.get::<_, String>(5)?).to_string();
+        let pronoun = effective_pronoun(&r.get::<_, String>(6)?, &gender);
         Ok(json!({
             "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?,
             "description": r.get::<_, String>(2)?,
+            "gender": gender,
+            "pronoun": pronoun,
             "bound_character_id": r.get::<_, i64>(3)?,
             "bound_character_name": r.get::<_, String>(4)?,
         }))
@@ -6604,34 +6744,56 @@ fn personas_query(conn: &Connection, limit: Option<i64>) -> (Vec<Value>, usize) 
     (personas, skipped)
 }
 
-/// 解析本场身份：persona_id 优先，其次 persona_name/desc 新建并保存；空=我自己。
-fn resolve_persona(conn: &Connection, body: &Value) -> (String, String) {
+/// 解析本场身份：persona_id 优先，其次 persona_name/desc 新建并保存；
+/// 空（name 为空）=没选身份，剧场按主身份走。所选身份带
+/// gender/pronoun（persona_gender/persona_pronoun，兼容 gender/pronoun）。
+fn resolve_persona(conn: &Connection, body: &Value) -> UserIdentity {
     if let Some(pid) = body.get("persona_id").and_then(|v| v.as_i64()) {
-        if let Ok((name, desc)) = conn.query_row(
-            "SELECT name,description FROM theater_personas WHERE id=?1", [pid],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+        if let Ok((name, desc, gender, pronoun)) = conn.query_row(
+            "SELECT name,description,COALESCE(gender,''),COALESCE(pronoun,'') \
+             FROM theater_personas WHERE id=?1", [pid],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?, r.get::<_, String>(3)?))) {
             let _ = conn.execute("UPDATE theater_personas SET last_used_at=?1 WHERE id=?2", params![now_iso(), pid]);
-            return (name, desc);
+            return UserIdentity::new(&name, &desc, &gender, &pronoun);
         }
     }
     let name = opt_str(body, "persona_name").unwrap_or_default().trim().to_string();
-    if name.is_empty() { return (String::new(), String::new()); }
+    if name.is_empty() { return UserIdentity::default(); }
     let name = truncate_chars(&name, 40);
     let desc = truncate_chars(opt_str(body, "persona_desc").unwrap_or_default().trim(), 300);
+    let gender = opt_str(body, "persona_gender")
+        .or_else(|| opt_str(body, "gender"))
+        .unwrap_or_default();
+    let pronoun = opt_str(body, "persona_pronoun")
+        .or_else(|| opt_str(body, "pronoun"))
+        .unwrap_or_default();
+    let identity = UserIdentity::new(&name, &desc, &gender, &pronoun);
     // 0.1.13 临时身份：只用这一场，不进身份列表。
     if body.get("persona_temporary").and_then(|v| v.as_bool()).unwrap_or(false) {
-        return (name, desc);
+        return identity;
     }
     let existing: Option<i64> = conn.query_row(
         "SELECT id FROM theater_personas WHERE name=?1 AND description=?2",
         params![name, desc], |r| r.get(0)).optional().ok().flatten();
     match existing {
-        Some(pid) => { let _ = conn.execute("UPDATE theater_personas SET last_used_at=?1 WHERE id=?2", params![now_iso(), pid]); }
+        Some(pid) => {
+            let _ = conn.execute("UPDATE theater_personas SET last_used_at=?1 WHERE id=?2", params![now_iso(), pid]);
+            // 本场带了性别/代词而存量为空时补上，不覆盖已有设定。
+            if !identity.gender.is_empty() || !identity.pronoun.is_empty() {
+                let _ = conn.execute(
+                    "UPDATE theater_personas SET \
+                     gender=CASE WHEN COALESCE(gender,'')='' THEN ?1 ELSE gender END,\
+                     pronoun=CASE WHEN COALESCE(pronoun,'')='' THEN ?2 ELSE pronoun END \
+                     WHERE id=?3",
+                    params![identity.gender, identity.pronoun, pid]);
+            }
+        }
         None => { let _ = conn.execute(
-            "INSERT INTO theater_personas(name,description,created_at,last_used_at) VALUES(?1,?2,?3,?3)",
-            params![name, desc, now_iso()]); }
+            "INSERT INTO theater_personas(name,description,gender,pronoun,created_at,last_used_at) VALUES(?1,?2,?3,?4,?5,?5)",
+            params![name, desc, identity.gender, identity.pronoun, now_iso()]); }
     }
-    (name, desc)
+    identity
 }
 
 /// 卡自带状态字段（开场白+备选开场识别出的字段，保序去重）。
@@ -6801,8 +6963,20 @@ fn theater_lines(conn: &Connection, character_id: i64, session_id: i64) -> Vec<(
     lines
 }
 
+/// 摘要里角色台词的署名：用角色名，不写死「她：」（0.1.18）；
+/// 角色读不出时退「TA」。
+fn character_name_of(conn: &Connection, character_id: i64) -> String {
+    conn.query_row(
+        "SELECT COALESCE(CAST(name AS TEXT),'') FROM characters WHERE id=?1",
+        [character_id], |r| r.get::<_, String>(0))
+        .ok()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "TA".to_string())
+}
+
 /// 长场摘要：超过 24 条时把早期剧情压成摘要存档，后续只带摘要+最近台词。
 fn refresh_theater_summary(conn: &Connection, character_id: i64, session_id: i64) -> (String, i64) {
+    let char_name = character_name_of(conn, character_id);
     let lines = theater_lines(conn, character_id, session_id);
     let (mut summary, mut upto) = conn.query_row(
         "SELECT COALESCE(summary,''),COALESCE(summary_upto_id,0) FROM theater_sessions WHERE id=?1",
@@ -6814,7 +6988,7 @@ fn refresh_theater_summary(conn: &Connection, character_id: i64, session_id: i64
         if target_upto > upto {
             let early: Vec<String> = lines.iter().filter(|(id, _, _, _)| *id > upto && *id <= target_upto)
                 .map(|(_, role, content, _)| {
-                    let who = if role == "user" { "对方" } else { "她" };
+                    let who = if role == "user" { "对方" } else { char_name.as_str() };
                     format!("{who}：{}", truncate_chars(&strip_status_bar(content).0.replace('\n', " "), 120))
                 }).collect();
             if !early.is_empty() {
@@ -6835,6 +7009,7 @@ fn refresh_theater_summary(conn: &Connection, character_id: i64, session_id: i64
 async fn refresh_theater_summary_model(state: &AppState, character_id: i64, session_id: i64) {
     let job = {
         let Ok(conn) = state.conn() else { return };
+        let char_name = character_name_of(&conn, character_id);
         let lines = theater_lines(&conn, character_id, session_id);
         if lines.len() <= 24 {
             return;
@@ -6851,7 +7026,7 @@ async fn refresh_theater_summary_model(state: &AppState, character_id: i64, sess
         let early: Vec<String> = lines.iter()
             .filter(|(id, _, _, _)| *id > upto && *id <= target_upto)
             .map(|(_, role, content, _)| {
-                let who = if role == "user" { "对方" } else { "她" };
+                let who = if role == "user" { "对方" } else { char_name.as_str() };
                 format!("{who}：{}", truncate_chars(&strip_status_bar(content).0.replace('\n', " "), 300))
             }).collect();
         if early.is_empty() {
@@ -7350,7 +7525,7 @@ fn character_extension_preview_json(conn: &Connection, m: &Value) -> Value {
         "package_type": "character",
         "package_id": package_id,
         "name": ext_str(&character, "name"),
-        "gender": ext_str(&character, "gender"),
+        "gender": normalize_gender(ext_str(&character, "gender")),
         "age": character.get("age").cloned().unwrap_or(Value::Null),
         "summary": ext_str(&character, "summary"),
         "has_avatar": character.get("avatar").map(|v| !v.is_null()).unwrap_or(false),
@@ -7541,6 +7716,8 @@ async fn character_extension_install(
     let summary = if summary_raw.is_empty() {
         first_sentence_summary(&description)
     } else { summary_raw };
+    // 顶层 gender 是用户确认值（含空=未知），覆盖包内性别。
+    let gender_input = confirmed_gender(&body, ext_str(&character, "gender"));
     let id = insert_character(
         &tx,
         ext_str(&character, "name").trim(),
@@ -7548,7 +7725,7 @@ async fn character_extension_install(
         &summary,
         &description,
         &relationship,
-        ext_str(&character, "gender"),
+        &gender_input,
         "extension",
         openings.first().map(|s| s.as_str()).unwrap_or(""),
     )?;
@@ -8170,8 +8347,7 @@ async fn theater_turn(
     level: Level,
     history: Vec<(String, String)>,
     local_time: Option<&str>,
-    persona_name: &str,
-    persona_desc: &str,
+    persona: &UserIdentity,
     summary: &str,
     choices_override: Option<bool>,
     serial: Option<SerialContext>,
@@ -8184,10 +8360,20 @@ async fn theater_turn(
         if profiles.is_empty() {
             return Err(no_api_key_err());
         }
-        // 本场身份优先于设置名字（{{user}} 替换与称呼都按身份走）。
-        let user_name = if persona_name.trim().is_empty() {
+        // 本场身份优先于设置名字（{{user}} 替换与称呼都按身份走）；
+        // 没选身份（name 空）按主身份性别/代词/一句话设定走，
+        // 选了就只按所选身份（性别未填也不借主身份，见不要推断句）。
+        let identity = if persona.name.trim().is_empty() {
+            main_identity_of(&conn)
+        } else {
+            // 所选身份的一句话设定在下方【本场身份】行注入，这里不重复。
+            let mut selected = persona.clone();
+            selected.intro.clear();
+            selected
+        };
+        let user_name = if persona.name.trim().is_empty() {
             user_name_of(&conn)
-        } else { persona_name.trim().to_string() };
+        } else { persona.name.trim().to_string() };
         // 本场临时开关（演出页「选项」按钮）优先于全局，离开恢复全局。
         let choices_enabled = choices_override.unwrap_or_else(|| theater_choices_enabled(&conn));
         ensure_default_status_fields(&conn, c, level, title);
@@ -8208,8 +8394,8 @@ async fn theater_turn(
         }
         let ctx = collect_context(&conn, c.id, &query, &hit_text, &allowed, &user_name, &c.name)?;
 
-        let mut system = base_system_stable(c, &user_name, false);
-        system.push_str(THEATER_STYLE_GUIDE);
+        let mut system = base_system_stable(c, &user_name, &identity, false);
+        system.push_str(&with_pronoun(THEATER_STYLE_GUIDE, &c.gender));
         system.push_str(&plugin_pack_context(&conn, c.id, &allowed, true, &user_name, &c.name));
         system.push_str(&life_pack_context(&conn, c, local_time, &user_name));
         // 0.1.15 随机事件（剧场 scope，本场 level 内才注入，不串账）。
@@ -8221,10 +8407,10 @@ async fn theater_turn(
         system.push_str(&with_pronoun(
             "你就是她本人，沉浸在这一幕里，不要跳出角色，不要提自己是 AI 或模型。\n【长度与节奏】每轮 reply 写 300-600 字、4-8 个短段落：先一两句环境或动作旁白定场，再台词与动作交替推进，段落之间用空行分隔；不要一句话就停，也不要大段独白灌水，结尾留一个能让对方接的钩子（动作、问题或未说完的话）。\n【排版】旁白段以（开头、）结尾写动作神态与环境；台词段用「」包裹她说的话；旁白与台词分段交替，不要混在同一段。\n", &c.gender));
         system.push_str(&base_system_dynamic(c, local_time, false));
-        if !persona_name.trim().is_empty() {
+        if !persona.name.trim().is_empty() {
             system.push_str(&format!("【本场身份】这一幕里对方是「{}」{}。只在这一幕里按这个身份演，日常关系不受影响。\n",
-                persona_name.trim(),
-                if persona_desc.trim().is_empty() { String::new() } else { format!("：{}", persona_desc.trim()) }));
+                persona.name.trim(),
+                if persona.intro.trim().is_empty() { String::new() } else { format!("：{}", persona.intro.trim()) }));
         }
         if !summary.trim().is_empty() {
             system.push_str(&format!("【此前剧情摘要】{}\n顺着摘要与最近台词继续，不要重复已经演过的内容。\n", truncate_chars(summary.trim(), 2000)));
@@ -8390,7 +8576,7 @@ async fn theater_start(
     let greeting_index = body.get("greeting_index").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
     let choices_override = opt_bool(&body, "choices_enabled");
     state.mark_foreground();
-    let (c, title, scene_prompt, level, persona_name, persona_desc, greeting_text,
+    let (c, title, scene_prompt, level, persona, greeting_text,
          serial_ctx, session_meta, global_choices_enabled) = {
         let conn = state.conn()?;
         let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
@@ -8473,7 +8659,7 @@ async fn theater_start(
             .unwrap_or_else(|| {
                 if is_card_opening {
                     // 后续 theater/chat 的场景上下文：开场白剥状态后截断注入。
-                    let (pname, _) = resolve_persona(&conn, &body);
+                    let pname = resolve_persona(&conn, &body).name;
                     let user_name = if pname.is_empty() { user_name_of(&conn) } else { pname };
                     let (clean, _) = strip_status_bar(&expand_macros(
                         &greeting_text,
@@ -8569,7 +8755,7 @@ async fn theater_start(
         }
         // 先校验分级锁定（403），再谈密钥与模型。
         check_level_unlocked(&conn, &c, level)?;
-        let (persona_name, persona_desc) = resolve_persona(&conn, &body);
+        let persona = resolve_persona(&conn, &body);
         ensure_default_status_fields(&conn, &c, level, &title);
         // 连载上下文与会话元数据（普通幕为空，不受影响）。
         let serial_ctx = plugin_scene.as_ref()
@@ -8590,7 +8776,7 @@ async fn theater_start(
             p.image.clone(),
         )).unwrap_or_default();
         let global_choices_enabled = theater_choices_enabled(&conn);
-        (c, title, scene_prompt, level, persona_name, persona_desc, greeting_text,
+        (c, title, scene_prompt, level, persona, greeting_text,
          serial_ctx, session_meta, global_choices_enabled)
     };
     let choices_enabled_now = choices_override.unwrap_or(global_choices_enabled);
@@ -8598,7 +8784,7 @@ async fn theater_start(
         // 卡片开场：不调模型（无密钥/模型故障也能开场），开场白剥状态栏入
         // status（自定义字段同名更新落库并合并），choices 用默认三项。
         let conn = state.conn()?;
-        let user_name = if persona_name.is_empty() { user_name_of(&conn) } else { persona_name.clone() };
+        let user_name = if persona.name.is_empty() { user_name_of(&conn) } else { persona.name.clone() };
         let allowed = |l: Level| l <= level;
         let status_labels: Vec<String> = enabled_status_pairs(&conn, id, &allowed)
             .iter()
@@ -8633,8 +8819,7 @@ async fn theater_start(
             level,
             history,
             local_time.as_deref(),
-            &persona_name,
-            &persona_desc,
+            &persona,
             "",
             choices_override,
             serial_ctx.clone(),
@@ -8651,9 +8836,10 @@ async fn theater_start(
             &format!("开新幕自动结束旧 active 场 character={id} sessions={ended_previous:?}"));
     }
     conn.execute(
-        "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,persona_name,persona_desc,scene_id,plugin_id,chapter,goal,end_condition,flags_json,image_path,created_at,ended_at) \
-         VALUES(?1,?2,?3,?4,'active',?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,NULL)",
-        params![id, title, scene_prompt, level.as_str(), persona_name, persona_desc,
+        "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,persona_name,persona_desc,persona_gender,persona_pronoun,scene_id,plugin_id,chapter,goal,end_condition,flags_json,image_path,created_at,ended_at) \
+         VALUES(?1,?2,?3,?4,'active',?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,NULL)",
+        params![id, title, scene_prompt, level.as_str(), persona.name, persona.intro,
+            persona.gender, persona.pronoun,
             session_meta.0, session_meta.1, session_meta.2, session_meta.3,
             session_meta.4, session_meta.5, session_meta.6, now_iso()],
     )
@@ -8682,7 +8868,9 @@ async fn theater_start(
         "choices": choices,
         "status": status_value(&status),
         "address_term": c.address_term,
-        "persona_name": persona_name,
+        "persona_name": persona.name,
+        "persona_gender": persona.gender,
+        "persona_pronoun": persona.pronoun,
         "choices_enabled": global_choices_enabled,
         "chapter": session_meta.2,
         "plugin_id": session_meta.1,
@@ -8883,8 +9071,12 @@ async fn theater_chat_core(
         session.level,
         history,
         local_time.as_deref(),
-        &session.persona_name,
-        &session.persona_desc,
+        &UserIdentity::new(
+            &session.persona_name,
+            &session.persona_desc,
+            &session.persona_gender,
+            &session.persona_pronoun,
+        ),
         &session.summary,
         choices_override,
         serial_ctx,
@@ -9096,6 +9288,8 @@ async fn theater_resume(
         "status": status_value(&status),
         "address_term": c.address_term,
         "persona_name": session.persona_name,
+        "persona_gender": normalize_gender(&session.persona_gender),
+        "persona_pronoun": effective_pronoun(&session.persona_pronoun, &session.persona_gender),
         "choices_enabled": theater_choices_enabled(&conn),
         "chapter": session.chapter,
         "plugin_id": session.plugin_id,
@@ -9352,7 +9546,7 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
                 assistant_rounds += 1;
             }
             let who = if role == "user" { "对方" } else { &c.name };
-            // 注入提取模型前：宏展开，她的话剥状态栏。
+            // 注入提取模型前：宏展开，角色的话剥状态栏。
             let cleaned = if role == "assistant" {
                 strip_status_bar(content).0
             } else {
@@ -9361,18 +9555,36 @@ async fn run_extraction(state: &AppState, id: i64) -> Result<Value, Response> {
             let expanded = expand_macros(&cleaned, &user_name, &c.name);
             transcript.push_str(&format!("{who}：{}\n", truncate_chars(&expanded, 500)));
         }
+        // 0.1.18：主身份性别/代词一句话 + 角色性别/代词；
+        // 示例代词按字段生成，未填时用「对方」，不写死他/她。
+        let identity = main_identity_of(&conn);
+        let user_ref = if identity.pronoun.is_empty() {
+            "对方".to_string()
+        } else {
+            identity.pronoun.clone()
+        };
+        let char_gender_line = if normalize_gender(&c.gender).is_empty() {
+            format!("{}的性别没有填写，称呼{}时用名字或「TA」，不要推断{}的性别与身体特征。\n",
+                c.name, c.name, c.name)
+        } else {
+            format!("{}的性别是{}，称呼{}时用代词「{}」。\n",
+                c.name, c.gender, c.name, pronoun_for_gender(&c.gender))
+        };
         let system = format!(
             "你是关系与记忆分析器。根据下面{}与对方的日常聊天记录，提取值得长期记住的事，并评估关系变化。\n\
+             {}{}\
              只输出一个 JSON 对象，不要输出其它文字，格式：\
              {{\"memories\":[{{\"content\":\"一句陈述\",\"importance\":0.0,\"level\":\"L0\"}}],\
              \"closeness_delta\":0.0,\"trust_delta\":0.0,\"initiative_delta\":0.0,\"address_term\":\"\",\"emotion_delta\":0.0,\"emotion_reason\":\"\"}}\n\
              规则：\n\
-             - memories 只记真正值得记住的：对方的喜好、习惯、重要经历、约定、情绪事件；寒暄和流水账不要记。没有就给空数组。content 用第三人称一句陈述（如「他喜欢喝手冲咖啡」），importance 0-1，level 只能是 L0 或 L1（暧昧亲昵相关才 L1）。\n\
+             - memories 只记真正值得记住的：对方的喜好、习惯、重要经历、约定、情绪事件；寒暄和流水账不要记。没有就给空数组。content 用第三人称一句陈述（如「{}喜欢喝手冲咖啡」），importance 0-1，level 只能是 L0 或 L1（暧昧亲昵相关才 L1）。\n\
              - 三个 delta 是亲近/信任/主动的变化量，范围 -0.03 到 0.03。证据驱动：记录里有明确证据（对方倾诉、示好、冷淡、争执等）才给非零值，没有证据一律给 0，不要为了变化而变化。\n\
              - address_term：只有当对方在记录里明确希望被这样称呼、或关系明显进了一步时才填新称呼，否则填空字符串。\n\
-             - emotion_delta：她当前心情的变化，范围 -0.5 到 0.5（正=更开心，负=更低落）。有明确情绪事件（被夸、被冷落、吵架、和好、收到惊喜、对方说准备了礼物等）必须给幅度至少 0.3 的非零值（如开心 0.35、委屈 -0.35），不要只给 0.05 这种小数值；没有明确事件才给 0。emotion_reason 用一句话写缘由（如「他记得她提过的小事」），没有就填空字符串。\n\
-             当前关系：「{}」，亲近 {:.2}，信任 {:.2}，主动 {:.2}，她称呼对方为「{}」。",
-            c.name, c.relationship, c.closeness, c.trust, c.initiative, c.address_term
+             - emotion_delta：{}当前心情的变化，范围 -0.5 到 0.5（正=更开心，负=更低落）。有明确情绪事件（被夸、被冷落、吵架、和好、收到惊喜、对方说准备了礼物等）必须给幅度至少 0.3 的非零值（如开心 0.35、委屈 -0.35），不要只给 0.05 这种小数值；没有明确事件才给 0。emotion_reason 用一句话写缘由（如「{}记得{}提过的小事」），没有就填空字符串。\n\
+             当前关系：「{}」，亲近 {:.2}，信任 {:.2}，主动 {:.2}，{}称呼对方为「{}」。",
+            c.name, char_gender_line, identity.context(), user_ref,
+            c.name, user_ref, pronoun_for_gender(&c.gender),
+            c.relationship, c.closeness, c.trust, c.initiative, c.name, c.address_term
         );
         let messages = assemble_prompt(
             &system,
@@ -10297,8 +10509,12 @@ async fn proactive_message(
             }
         }
         if !force {
-            let (on, start, end) = quiet_hours(&conn);
-            if on && in_quiet_hours(resolve_local_hour(local_time.as_deref()) as i64, start, end) {
+            let (on, start_h, start_m, end_h, end_m) = quiet_hours(&conn);
+            if on && in_quiet_minutes(
+                resolve_local_minutes(local_time.as_deref()) as i64,
+                start_h * 60 + start_m,
+                end_h * 60 + end_m,
+            ) {
                 return Ok(ok_json(json!({"sent": false, "reason": "quiet_hours"})));
             }
         }
@@ -10355,8 +10571,8 @@ async fn proactive_message(
         let query = recent.last().map(|(_, c)| c.clone()).unwrap_or_default();
         let ctx = collect_context(&conn, id, &query, &hit_text, &allowed, &user_name, &c.name)?;
 
-        let mut system = base_system(&c, local_time.as_deref(), &user_name, true);
-        system.push_str("你想主动给对方发一条消息——不是回复，是你先开口找他。\n");
+        let mut system = base_system(&c, local_time.as_deref(), &user_name, &main_identity_of(&conn), true);
+        system.push_str("你想主动给对方发一条消息——不是回复，是你先开口找对方。\n");
         system.push_str(&proactive_tone(&c.relationship, c.closeness, l1_allowed));
         system.push('\n');
         system.push_str(&emoji_guidance(&c));
@@ -10649,7 +10865,7 @@ async fn generate_diary_inner(
             };
             transcript.push_str(&format!("{who}：{}\n", truncate_chars(content, 400)));
         }
-        let mut system = base_system(&c, local_time.as_deref(), &user_name, true);
+        let mut system = base_system(&c, local_time.as_deref(), &user_name, &main_identity_of(&conn), true);
         system.push_str(&anniversary_context(&conn, &c, local_time.as_deref()));
         system.push_str(&emotion_context(&c));
         let (life_text, life_ids) = life_context(&conn, &c, local_time.as_deref(), "diary");
@@ -11341,7 +11557,9 @@ fn export_character_json(
          COALESCE(CAST(end_condition AS TEXT),''),COALESCE(CAST(flags_json AS TEXT),'[]'),\
          COALESCE(CAST(completed AS INTEGER),0),\
          COALESCE(CAST(settlement_json AS TEXT),''),\
-         COALESCE(CAST(image_path AS TEXT),'') FROM theater_sessions \
+         COALESCE(CAST(image_path AS TEXT),''),\
+         COALESCE(CAST(persona_gender AS TEXT),''),\
+         COALESCE(CAST(persona_pronoun AS TEXT),'') FROM theater_sessions \
          WHERE CAST(character_id AS INTEGER)=?1 ORDER BY CAST(id AS INTEGER) ASC",
         id,
         |r| {
@@ -11366,6 +11584,9 @@ fn export_character_json(
                 "completed": r.get::<_, i64>(17)? != 0,
                 "settlement_json": r.get::<_, String>(18)?,
                 "image_path": r.get::<_, String>(19)?,
+                "persona_gender": normalize_gender(&r.get::<_, String>(20)?),
+                "persona_pronoun": effective_pronoun(
+                    &r.get::<_, String>(21)?, &r.get::<_, String>(20)?),
             }))
         },
     )?;
@@ -11586,7 +11807,7 @@ fn export_character_json(
     Ok(Some((exported, skipped_total)))
 }
 
-/// 导出全部数据。绝不含任何密钥：settings 只导 base_url/model/tl_global/prompt_pack/user_name，
+/// 导出全部数据。绝不含任何密钥：settings 只导 base_url/model/开关/词包/主身份等非密钥项，
 /// model_profiles 只导 name/base_url/model/主备标记/时间戳（连密钥字段名都不出现）。
 async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
     let conn = state.conn()?;
@@ -11708,7 +11929,9 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
             "weather_enabled": weather_enabled(&conn),
             "quiet_hours_enabled": quiet_hours(&conn).0,
             "quiet_hours_start": quiet_hours(&conn).1,
-            "quiet_hours_end": quiet_hours(&conn).2,
+            "quiet_hours_start_minute": quiet_hours(&conn).2,
+            "quiet_hours_end": quiet_hours(&conn).3,
+            "quiet_hours_end_minute": quiet_hours(&conn).4,
             "custom_prompt_pack": get_setting(&conn, "custom_prompt_pack"),
             "prompt_pack": if crate::plugins::theater_level_installed(&conn) {
                 crate::plugins::theater_level_prompt_pack(&conn).unwrap_or_default()
@@ -11716,6 +11939,9 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
                 get_setting(&conn, "prompt_pack")
             },
             "user_name": get_setting(&conn, "user_name"),
+            "user_gender": main_identity_of(&conn).gender,
+            "user_pronoun": main_identity_of(&conn).pronoun,
+            "user_intro": get_setting(&conn, "user_intro"),
             "user_city": get_setting(&conn, "user_city"),
             "hidden_preset_scenes": hidden_preset_ids(&conn),
         },
@@ -11890,7 +12116,7 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
         if !settings.is_object() {
             return Err(bad_request("备份里的 settings 类型不对，文件可能损坏，已取消导入（原有数据未改动）。"));
         }
-        for field in ["base_url", "model", "user_name", "user_city", "prompt_pack", "theater_level_state", "adult_plugin_state"] {
+        for field in ["base_url", "model", "user_name", "user_gender", "user_pronoun", "user_intro", "user_city", "prompt_pack", "theater_level_state", "adult_plugin_state"] {
             if let Some(v) = settings.get(field) {
                 if !v.is_null() && !v.is_string() {
                     return Err(bad_request(&format!(
@@ -11983,8 +12209,8 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
         validate_scalar_fields(
             persona,
             &ctx,
-            &["name", "description"],
-            &["id"],
+            &["name", "description", "gender", "pronoun"],
+            &["id", "bound_character_id"],
             &[],
         )?;
     }
@@ -12203,7 +12429,7 @@ fn validate_backup_value(backup: &Value, mode: &str) -> Result<Vec<Value>, Respo
                 MAX_THEATER_SESSIONS_PER_CHARACTER,
                 &[
                     "title", "scene_prompt", "level", "status", "created_at", "ended_at",
-                    "persona_name", "persona_desc", "summary",
+                    "persona_name", "persona_desc", "persona_gender", "persona_pronoun", "summary",
                     "scene_id", "plugin_id", "goal", "end_condition",
                     "flags_json", "settlement_json", "image_path",
                 ],
@@ -13072,8 +13298,8 @@ fn import_backup_value_inner(
                 .and_then(|x| x.as_str())
                 .map(|x| x.to_string());
             tx.execute(
-                "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,created_at,ended_at,persona_name,persona_desc,summary,summary_upto_id,scene_id,plugin_id,chapter,goal,end_condition,flags_json,completed,settlement_json,image_path) \
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                "INSERT INTO theater_sessions(character_id,title,scene_prompt,level,status,created_at,ended_at,persona_name,persona_desc,persona_gender,persona_pronoun,summary,summary_upto_id,scene_id,plugin_id,chapter,goal,end_condition,flags_json,completed,settlement_json,image_path) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
                 params![
                     new_id,
                     v_str(s, "title"),
@@ -13084,6 +13310,9 @@ fn import_backup_value_inner(
                     ended_at,
                     v_str(s, "persona_name"),
                     v_str(s, "persona_desc"),
+                    // 旧备份无此二字段=未填空串。
+                    normalize_gender(&v_str(s, "persona_gender")).to_string(),
+                    truncate_chars(v_str(s, "persona_pronoun").trim(), 20),
                     v_str(s, "summary"),
                     truncate_chars(&v_str(s, "scene_id"), 200),
                     truncate_chars(&v_str(s, "plugin_id"), 200),
@@ -13481,7 +13710,7 @@ fn import_backup_value_inner(
         }
     }
     // settings 导入：只认这几项，api_key 即使备份里有也忽略，绝不覆盖本机密钥。
-    // 旧备份无 user_name 时不改本机现有值。
+    // 旧备份无 user_name/主身份三字段时不改本机现有值（容错）。
     if let Some(settings) = backup.get("settings") {
         // base/model 写到主配置（旧名 deepseek-chat 归一为 deepseek-flash），
         // 密钥不碰；user_name 存 settings。
@@ -13496,6 +13725,20 @@ fn import_backup_value_inner(
         }
         if let Some(v) = settings.get("user_name").and_then(|x| x.as_str()) {
             set_setting(&tx, "user_name", v.trim())
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+        // 主身份三字段随备份往返：带了才写（空串=未填原样恢复），
+        // gender 归一、pronoun/intro 截断，与 settings 接口同口径。
+        if let Some(v) = settings.get("user_gender").and_then(|x| x.as_str()) {
+            set_setting(&tx, "user_gender", normalize_gender(v))
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+        if let Some(v) = settings.get("user_pronoun").and_then(|x| x.as_str()) {
+            set_setting(&tx, "user_pronoun", &truncate_chars(v.trim(), 20))
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+        if let Some(v) = settings.get("user_intro").and_then(|x| x.as_str()) {
+            set_setting(&tx, "user_intro", &truncate_chars(v.trim(), 300))
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
         }
         // 已删预设幕清单：只认现存 preset 幕 + 插件幕 id
@@ -13559,9 +13802,16 @@ fn import_backup_value_inner(
             let _ = set_setting(&tx, "quiet_hours_enabled", if b { "1" } else { "0" });
         }
         for key in ["quiet_hours_start", "quiet_hours_end"] {
-            if let Some(h) = settings.and_then(|s| s.get(key)).and_then(|v| v.as_i64())
+            if let Some(h) = settings.and_then(|s| opt_i64(s, key))
                 .filter(|h| (0..=23).contains(h)) {
                 let _ = set_setting(&tx, key, &h.to_string());
+            }
+        }
+        // 安静时段分钟随备份往返；旧备份无此字段不改本机（默认 0 口径）。
+        for key in ["quiet_hours_start_minute", "quiet_hours_end_minute"] {
+            if let Some(m) = settings.and_then(|s| opt_i64(s, key))
+                .filter(|m| (0..=59).contains(m)) {
+                let _ = set_setting(&tx, key, &m.to_string());
             }
         }
         // 自写词包与总开关常驻：备份带了就恢复，不依赖插件包。
@@ -13628,6 +13878,9 @@ fn import_backup_value_inner(
                 continue;
             }
             let desc = truncate_chars(v_str(item, "description").trim(), 300);
+            // 性别/代词随备份往返；旧备份无字段=未填空串。
+            let gender = normalize_gender(&v_str(item, "gender")).to_string();
+            let pronoun = truncate_chars(v_str(item, "pronoun").trim(), 20);
             let old_bound = item.get("bound_character_id").and_then(|v| v.as_i64()).unwrap_or(0);
             let bound = character_id_map.iter()
                 .find(|(old, _)| *old == old_bound).map(|(_, new)| *new).unwrap_or(0);
@@ -13636,9 +13889,17 @@ fn import_backup_value_inner(
                 params![name, desc], |_| Ok(true)).unwrap_or(false);
             if !exists {
                 tx.execute(
-                    "INSERT INTO theater_personas(name,description,created_at,last_used_at,bound_character_id) VALUES(?1,?2,?3,?3,?4)",
-                    params![name, desc, now_iso(), bound])
+                    "INSERT INTO theater_personas(name,description,gender,pronoun,created_at,last_used_at,bound_character_id) VALUES(?1,?2,?3,?4,?5,?5,?6)",
+                    params![name, desc, gender, pronoun, now_iso(), bound])
                     .map_err(db_err)?;
+            } else if !gender.is_empty() || !pronoun.is_empty() {
+                // merge 去重命中：本机性别/代词为空时用备份补上，不覆盖已有。
+                let _ = tx.execute(
+                    "UPDATE theater_personas SET \
+                     gender=CASE WHEN COALESCE(gender,'')='' THEN ?1 ELSE gender END,\
+                     pronoun=CASE WHEN COALESCE(pronoun,'')='' THEN ?2 ELSE pronoun END \
+                     WHERE name=?3 AND description=?4",
+                    params![gender, pronoun, name, desc]);
             }
         }
     }
@@ -14198,7 +14459,7 @@ mod tests {
         conn.execute("INSERT INTO characters(name,description,card_system_prompt,use_card_system_prompt,created_at) VALUES('阿渔','性格开朗','卡指令固定文本',1,'t')", []).unwrap();
         let cid = conn.last_insert_rowid();
         let c = load_character(&conn, cid).unwrap().unwrap();
-        let system = base_system(&c, Some("2026-12-29T20:00:00+08:00"), "小明", true);
+        let system = base_system(&c, Some("2026-12-29T20:00:00+08:00"), "小明", &UserIdentity::default(), true);
         let card_at = system.find("卡指令固定文本").unwrap();
         let time_at = system.find("2026").unwrap_or(usize::MAX);
         assert!(card_at < time_at, "固定卡指令应在动态时间之前: {system}");
@@ -14227,11 +14488,13 @@ mod tests {
         ensure_default_status_fields(&conn, &c, Level::L0, "市集");
         assert_eq!(load_status_fields(&conn, cid).len(), 5);
         // 身份保存与复用
-        let (n1, d1) = resolve_persona(&conn, &json!({"persona_name":"陈主管","persona_desc":"她的部门主管"}));
-        assert_eq!((n1.as_str(), d1.as_str()), ("陈主管", "她的部门主管"));
-        let _ = resolve_persona(&conn, &json!({"persona_name":"陈主管","persona_desc":"她的部门主管"}));
+        let p1 = resolve_persona(&conn, &json!({"persona_name":"陈主管","persona_desc":"部门主管","persona_gender":"女性"}));
+        assert_eq!((p1.name.as_str(), p1.intro.as_str()), ("陈主管", "部门主管"));
+        assert_eq!((p1.gender.as_str(), p1.pronoun.as_str()), ("女", "她"));
+        let _ = resolve_persona(&conn, &json!({"persona_name":"陈主管","persona_desc":"部门主管"}));
         assert_eq!(list_personas(&conn).len(), 1);
-        assert_eq!(resolve_persona(&conn, &json!({})), (String::new(), String::new()));
+        assert_eq!(list_personas(&conn)[0]["gender"], "女");
+        assert_eq!(resolve_persona(&conn, &json!({})), UserIdentity::default());
         // 世界书深触发：常驻恒带、次级需双命中、概率 0 永不带
         conn.execute_batch(&format!(
             "INSERT INTO world_entries(character_id,keywords,content,level,enabled,is_constant,probability,depth) VALUES({cid},'','常驻设定','L0',1,1,100,4);
@@ -14257,7 +14520,8 @@ mod tests {
             ).unwrap();
         }
         let (summary, upto) = refresh_theater_summary(&conn, cid, sid);
-        assert!(summary.contains("第1句台词"));
+        assert!(summary.contains("阿渔：第1句台词"), "{summary}");
+        assert!(!summary.contains("她："), "{summary}");
         assert!(upto > 0);
     }
     #[test]
@@ -14717,6 +14981,17 @@ mod tests {
         assert!(!in_quiet_hours(12, 23, 8));
         assert!(in_quiet_hours(13, 12, 14));
         assert!(!in_quiet_hours(12, 12, 12));
+        // 安静时段分钟粒度（0.1.18）：23:30–07:45 跨夜，[start,end)。
+        assert!(!in_quiet_minutes(23 * 60 + 29, 23 * 60 + 30, 7 * 60 + 45));
+        assert!(in_quiet_minutes(23 * 60 + 30, 23 * 60 + 30, 7 * 60 + 45));
+        assert!(in_quiet_minutes(7 * 60 + 44, 23 * 60 + 30, 7 * 60 + 45));
+        assert!(!in_quiet_minutes(7 * 60 + 45, 23 * 60 + 30, 7 * 60 + 45));
+        assert!(!in_quiet_minutes(12 * 60, 23 * 60 + 30, 7 * 60 + 45));
+        // 顶层 gender 确认值（含空=未知）覆盖包/卡内值；没带用 fallback。
+        assert_eq!(confirmed_gender(&json!({"gender": "男性"}), ""), "男");
+        assert_eq!(confirmed_gender(&json!({"gender": ""}), "女"), "");
+        assert_eq!(confirmed_gender(&json!({}), "woman"), "女");
+        assert_eq!(confirmed_gender(&json!({"gender": null}), "非二元"), "其他");
     }
 
     #[test]
@@ -14805,6 +15080,28 @@ mod tests {
     }
 
     #[test]
+    fn extension_preview_gender_prefill_0118() {
+        // 角色包预览回 gender 供前端预填：判得出归一、判不出回空。
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-ext-gender-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        let m = json!({"package_id": "pkg-gender",
+            "character": {"name": "甲", "gender": "男生"}});
+        assert_eq!(character_extension_preview_json(&conn, &m)["gender"], "男");
+        let m = json!({"package_id": "pkg-gender-2",
+            "character": {"name": "乙", "gender": "未知"}});
+        assert_eq!(character_extension_preview_json(&conn, &m)["gender"], "");
+        let m = json!({"package_id": "pkg-gender-3",
+            "character": {"name": "丙"}});
+        assert_eq!(character_extension_preview_json(&conn, &m)["gender"], "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn persona_binding_and_temporary_not_saved() {
         let dir = std::env::temp_dir()
             .join(format!("tazai-persona-test-{}", std::process::id()));
@@ -14823,10 +15120,12 @@ mod tests {
         assert_eq!(listed[0]["bound_character_id"], cid);
         assert_eq!(listed[0]["bound_character_name"], "甲");
         // 临时身份不进列表
-        let (name, _) = resolve_persona(&conn, &json!({
-            "persona_name": "路人", "persona_temporary": true
+        let temp = resolve_persona(&conn, &json!({
+            "persona_name": "路人", "persona_temporary": true,
+            "persona_gender": "男性", "persona_pronoun": "他"
         }));
-        assert_eq!(name, "路人");
+        assert_eq!(temp.name, "路人");
+        assert_eq!((temp.gender.as_str(), temp.pronoun.as_str()), ("男", "他"));
         assert_eq!(export_personas(&conn).0.len(), 1);
     }
 

@@ -60,6 +60,33 @@ object CardFile {
         cleanCharacterSummary(raw)
     }.getOrDefault("")
 
+    /**
+     * 卡里明写的性别（0.1.18）：只认显式字段（gender/sex，含
+     * extensions 里）与设定里「性别：女」这类明写，不从代词猜；
+     * 判不出返回 ""，导入页弹确认让用户选，绝不默认女。
+     * 后端预览若也判了性别，以后端为准、这里只作前端兜底。
+     */
+    fun detectGender(card: JSONObject): String = runCatching {
+        val data = card.optJSONObject("data") ?: card
+        val candidates = listOf(
+            data.optSafeText("gender"), data.optSafeText("sex"),
+            card.optSafeText("gender"), card.optSafeText("sex"),
+            data.optJSONObject("extensions")?.optSafeText("gender").orEmpty(),
+            card.optJSONObject("extensions")?.optSafeText("gender").orEmpty(),
+        )
+        for (raw in candidates) {
+            val g = normalizeGender(raw)
+            if (g.isNotEmpty()) return@runCatching g
+        }
+        val text = data.optSafeText("description")
+            .ifBlank { data.optSafeText("personality") }
+        val match = Regex(
+            "(?:性别|gender|sex)\\s*[:：]\\s*([A-Za-z\\u4e00-\\u9fa5]{1,12})",
+            RegexOption.IGNORE_CASE,
+        ).find(text)
+        normalizeGender(match?.groupValues?.getOrNull(1).orEmpty())
+    }.getOrDefault("")
+
     private fun isPng(b: ByteArray): Boolean =
         b.size > 8 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() &&
             b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()

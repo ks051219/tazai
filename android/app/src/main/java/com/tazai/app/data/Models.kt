@@ -29,29 +29,48 @@ data class CharacterItem(
     val nextAnniversary: String = "",
     // 0.0.20 手账更新提示：有新日记/新记忆未看时非空，红点据此显示。
     val journalUpdate: String = "",
-    // 0.0.20 角色性别：女/男/其他，存量与旧后端默认「女」。
-    val gender: String = "女",
+    // 0.1.18 角色性别：女/男/其他；判不出为 ""（未知），绝不默认「女」。
+    val gender: String = "",
     // 0.1.15 角色模式预设：long/light/oneshot，旧后端缺字段按长期养成。
     val mode: String = "long",
 ) {
-    /** 第三人称代词：女→她，男→他，其他→TA。 */
+    /** 第三人称代词：女→她，男→他，其他/未知→TA（未知不冒充「她」）。 */
     val pronoun: String get() = pronounForGender(gender)
 }
 
-/** 性别归一：只认女/男/其他，其余（旧数据/怪值）按「女」保持现状。 */
-fun normalizeGender(raw: String): String = when (raw.trim()) {
-    "男" -> "男"
-    "其他" -> "其他"
-    else -> "女"
+/**
+ * 性别归一（0.1.18 扩表）：常见中英文写法归到女/男/其他；
+ * 判不出（空、未知、不填、怪值）返回 "" 表示未知，调用方必须
+ * 让用户确认，绝不静默变「女」。
+ */
+fun normalizeGender(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+    "女", "女性", "女生", "女孩", "女子", "她", "f", "female", "woman", "girl" -> "女"
+    "男", "男性", "男生", "男孩", "男子", "他", "m", "male", "man", "boy" -> "男"
+    "其他", "其它", "非二元", "无性别", "双性", "other", "nonbinary",
+    "non-binary", "nb", "ta" -> "其他"
+    else -> ""
 }
 
+/** 性别是否已确认（女/男/其他之一）；未知时建/导入/入住必须弹确认。 */
+fun isGenderKnown(raw: String): Boolean = normalizeGender(raw).isNotEmpty()
+
 fun pronounForGender(gender: String): String = when (normalizeGender(gender)) {
+    "女" -> "她"
     "男" -> "他"
-    "其他" -> "TA"
-    else -> "她"
+    else -> "TA"
 }
 
 val GENDERS = listOf("女", "男", "其他")
+
+/** 用户/身份性别选项：「不填」落库为空串，与角色的强制确认不同。 */
+val USER_GENDERS = listOf("女", "男", "其他", "不填")
+
+/** 用户性别显示值：已填显示本身，未填/未知显示「不填」。 */
+fun userGenderLabel(raw: String): String =
+    normalizeGender(raw).ifBlank { "不填" }
+
+/** 用户性别落库值：「不填」与未知都存空串。 */
+fun userGenderValue(label: String): String = normalizeGender(label)
 
 /**
  * 状态胶囊尺寸（0.0.21 修复，0.1.15 列表压扁降到 12sp）：胶囊固定宽 =
@@ -97,7 +116,7 @@ data class CharacterDetail(
     val stageName: String = "",
     val stageUnlockText: String = "",
     val stageNextHint: String = "",
-    val gender: String = "女",
+    val gender: String = "",
     // 0.1.0：城市、卡内指令勾选、情绪。
     val city: String = "",
     val cardSystemPromptLen: Int = 0,
@@ -308,6 +327,8 @@ data class ImportPreview(
     val hasTheaterLevelContent: Boolean = false,
     /** 整卡判定依据处数（标注诚实批）。 */
     val theaterLevelEvidence: Int = 0,
+    /** 卡里判出的性别（0.1.18）：女/男/其他，判不出为 ""，导入前须确认。 */
+    val gender: String = "",
 )
 
 fun parseImportPreview(o: JSONObject): ImportPreview {
@@ -339,6 +360,7 @@ fun parseImportPreview(o: JSONObject): ImportPreview {
         theaterLevelInstalled = o.optFlexibleBoolean("theater_level_installed", false),
         hasTheaterLevelContent = o.optFlexibleBoolean("has_theater_level_content", false),
         theaterLevelEvidence = o.optInt("theater_level_evidence").coerceAtLeast(0),
+        gender = normalizeGender(o.optSafeText("gender")),
     )
 }
 
@@ -383,6 +405,10 @@ data class AppSettings(
     val customPromptPack: String = "",
     val userName: String = "",
     val userCity: String = "",
+    /** 主身份（0.1.18）：性别女/男/其他/""=不填，代词与一句话设定。 */
+    val userGender: String = "",
+    val userPronoun: String = "",
+    val userIntro: String = "",
     val weatherStatus: List<WeatherStatus> = emptyList(),
     /** 剧场选项开关：默认开，关掉后演出页不显示选项。 */
     val theaterChoicesEnabled: Boolean = true,
@@ -390,10 +416,13 @@ data class AppSettings(
     val streamingEnabled: Boolean = true,
     /** 天气感知开关（0.1.14）：默认开。 */
     val weatherEnabled: Boolean = true,
-    /** 安静时段（0.1.14）：默认关，23:00–08:00。 */
+    /** 安静时段（0.1.14）：默认关，23:00–08:00。0.1.18 起可自选时分；
+     *  分钟字段后端未回时为 null，界面用本机保存的分钟保底显示。 */
     val quietHoursEnabled: Boolean = false,
     val quietHoursStart: Int = 23,
     val quietHoursEnd: Int = 8,
+    val quietHoursStartMinute: Int? = null,
+    val quietHoursEndMinute: Int? = null,
 )
 
 /** 最近一次天气查询结果（0.1.1 设置页可验证）。 */
@@ -663,6 +692,20 @@ fun parseTheaterSettlement(o: JSONObject): TheaterSettlement? {
 data class TheaterPersona(
     val id: Long, val name: String, val description: String = "",
     val boundCharacterId: Long = 0, val boundCharacterName: String = "",
+    /** 每身份性别/代词（0.1.18）：gender 女/男/其他/""=不填；description 是一句话设定。 */
+    val gender: String = "",
+    val pronoun: String = "",
+)
+
+/** 身份对象容错解析（列表与选幕共用）：旧后端缺 gender/pronoun 时为空。 */
+fun parseTheaterPersona(o: JSONObject): TheaterPersona = TheaterPersona(
+    id = o.optLong("id"),
+    name = o.optSafeText("name"),
+    description = o.optSafeText("description"),
+    boundCharacterId = o.optLong("bound_character_id"),
+    boundCharacterName = o.optSafeText("bound_character_name"),
+    gender = normalizeGender(o.optSafeText("gender")),
+    pronoun = o.optSafeText("pronoun").trim(),
 )
 data class TheaterGreeting(val index: Int, val preview: String, val locked: Boolean = false)
 
@@ -1177,6 +1220,9 @@ fun parseSettings(o: JSONObject): AppSettings = AppSettings(
     customPromptPack = o.optString("custom_prompt_pack"),
     userName = o.optString("user_name"),
     userCity = o.optString("user_city"),
+    userGender = normalizeGender(o.optSafeText("user_gender")),
+    userPronoun = o.optSafeText("user_pronoun").trim(),
+    userIntro = o.optSafeText("user_intro").trim(),
     weatherStatus = parseWeatherStatus(o),
     theaterChoicesEnabled = o.optFlexibleBoolean("theater_choices_enabled", true),
     streamingEnabled = o.optFlexibleBoolean("streaming_enabled", true),
@@ -1184,6 +1230,12 @@ fun parseSettings(o: JSONObject): AppSettings = AppSettings(
     quietHoursEnabled = o.optFlexibleBoolean("quiet_hours_enabled", false),
     quietHoursStart = o.optInt("quiet_hours_start", 23).coerceIn(0, 23),
     quietHoursEnd = o.optInt("quiet_hours_end", 8).coerceIn(0, 23),
+    quietHoursStartMinute = if (o.has("quiet_hours_start_minute") &&
+        !o.isNull("quiet_hours_start_minute")
+    ) o.optInt("quiet_hours_start_minute", 0).coerceIn(0, 59) else null,
+    quietHoursEndMinute = if (o.has("quiet_hours_end_minute") &&
+        !o.isNull("quiet_hours_end_minute")
+    ) o.optInt("quiet_hours_end_minute", 0).coerceIn(0, 59) else null,
 )
 
 /** 模型配置对象，字段形状容错；掩码也兼容旧字段名 api_key。 */
@@ -2073,7 +2125,8 @@ fun parseCharacterExtensionPreview(o: JSONObject): CharacterExtensionPreview {
     val coverage = o.optJSONObject("coverage")
     return CharacterExtensionPreview(
         name = o.optSafeText("name").trim(),
-        gender = o.optSafeText("gender").trim(),
+        // 入住性别判不出保持 ""，确认弹窗强制选，不静默变女。
+        gender = normalizeGender(o.optSafeText("gender")),
         age = if (o.isNull("age")) null else o.optInt("age").takeIf { it > 0 },
         summary = o.optSafeText("summary").trim(),
         hasAvatar = o.optFlexibleBoolean("has_avatar", false),

@@ -2,6 +2,8 @@ package com.tazai.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -114,6 +116,8 @@ fun IdentityManager(
                         fontWeight = FontWeight.SemiBold)
                     Text(
                         listOf(
+                            listOf(persona.gender, persona.pronoun)
+                                .filter { it.isNotBlank() }.joinToString(" · "),
                             persona.description,
                             if (persona.boundCharacterId > 0)
                                 "已绑定 · ${persona.boundCharacterName.ifBlank { "某位 TA" }}"
@@ -139,6 +143,8 @@ fun IdentityManager(
         val initial = editing
         var name by remember(initial?.id, adding) { mutableStateOf(initial?.name ?: "") }
         var desc by remember(initial?.id, adding) { mutableStateOf(initial?.description ?: "") }
+        var gender by remember(initial?.id, adding) { mutableStateOf(initial?.gender ?: "") }
+        var pronoun by remember(initial?.id, adding) { mutableStateOf(initial?.pronoun ?: "") }
         var boundId by remember(initial?.id, adding) {
             mutableStateOf(initial?.boundCharacterId ?: 0L)
         }
@@ -148,10 +154,16 @@ fun IdentityManager(
             title = if (initial == null) "新增身份" else "编辑身份",
             onDismiss = { adding = false; editing = null },
             content = {
-                Column {
+                // 字段变多后弹窗内容可滚，小屏/大字号不溢出。
+                Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
                     LabeledField("名字", name, { name = it }, "比如：陈主管")
-                    LabeledField("一句话身份（选填）", desc, { desc = it },
-                        "比如：对方的部门主管", singleLine = false, minLines = 2)
+                    IdentityFields(
+                        gender = gender, onGenderChange = { gender = it },
+                        pronoun = pronoun, onPronounChange = { pronoun = it },
+                        intro = desc, onIntroChange = { desc = it },
+                        introLabel = "一句话设定（选填）",
+                        introHint = "比如：对方的部门主管，表面严厉其实护短",
+                    )
                     Spacer(Modifier.height(10.dp))
                     Text("绑定角色", style = MaterialTheme.typography.labelMedium,
                         color = Palette.Muted)
@@ -203,8 +215,11 @@ fun IdentityManager(
                             saving = true
                             scope.launch {
                                 runCatching {
-                                    if (initial == null) Api.createPersona(name, desc, boundId)
-                                    else Api.updatePersona(initial.id, name, desc, boundId)
+                                    if (initial == null) {
+                                        Api.createPersona(name, desc, boundId, gender, pronoun)
+                                    } else {
+                                        Api.updatePersona(initial.id, name, desc, boundId, gender, pronoun)
+                                    }
                                 }.onSuccess {
                                     adding = false; editing = null; reload(force = true)
                                     showMessage("身份保存好了。")

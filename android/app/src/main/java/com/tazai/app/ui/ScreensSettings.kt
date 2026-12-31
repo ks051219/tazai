@@ -19,7 +19,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,8 +43,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.tazai.app.core.AppUpdate
-import com.tazai.app.core.UpdateInfo
 import com.tazai.app.data.Api
 import com.tazai.app.data.ApiException
 import com.tazai.app.data.BackupCrypto
@@ -65,7 +66,141 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-enum class SettingsPage { Hub, ChatPrefs, Plugins, Model, Data, AppLock, Update, Logs }
+enum class SettingsPage { Hub, ChatPrefs, Plugins, Model, Data, AppLock, Logs }
+
+/**
+ * 安静时段（0.1.18）：起止时分自选（不再只有预设整点），
+ * 点时间开时分选择器，选好即保存。开关行与说明分开排，不重叠。
+ */
+@Composable
+private fun QuietHoursSection(
+    quietOn: Boolean,
+    startHour: Int,
+    startMinute: Int,
+    endHour: Int,
+    endMinute: Int,
+    onToggle: (Boolean) -> Unit,
+    onStartChange: (Int, Int) -> Unit,
+    onEndChange: (Int, Int) -> Unit,
+) {
+    var pickingStart by remember { mutableStateOf(false) }
+    var pickingEnd by remember { mutableStateOf(false) }
+    SwitchRow(
+        "安静时段",
+        "这段时间 TA 不主动发消息，你手动让 TA 找你不受限",
+        quietOn,
+    ) { on -> onToggle(on) }
+    if (quietOn) {
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            QuietTimeButton(
+                label = "开始",
+                hour = startHour, minute = startMinute,
+                modifier = Modifier.weight(1f),
+            ) { pickingStart = true }
+            Text("到", color = Palette.Muted)
+            QuietTimeButton(
+                label = "结束",
+                hour = endHour, minute = endMinute,
+                modifier = Modifier.weight(1f),
+            ) { pickingEnd = true }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (startHour == endHour && startMinute == endMinute) {
+                "开始和结束是同一时间，等于没有安静时段，换个时间吧。"
+            } else {
+                "每天 ${quietTimeLabel(startHour, startMinute)} 到 " +
+                    "${quietTimeLabel(endHour, endMinute)}，TA 安安静静不主动找你。"
+            },
+            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        )
+    }
+    if (pickingStart) {
+        QuietTimePickerDialog(
+            title = "安静时段从几点开始",
+            hour = startHour, minute = startMinute,
+            onDismiss = { pickingStart = false },
+            onConfirm = { h, m -> pickingStart = false; onStartChange(h, m) },
+        )
+    }
+    if (pickingEnd) {
+        QuietTimePickerDialog(
+            title = "安静时段到几点结束",
+            hour = endHour, minute = endMinute,
+            onDismiss = { pickingEnd = false },
+            onConfirm = { h, m -> pickingEnd = false; onEndChange(h, m) },
+        )
+    }
+}
+
+private fun quietTimeLabel(hour: Int, minute: Int): String =
+    "%02d:%02d".format(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+
+/** 起/止时间按钮：标签 + 大号时间，点开选择器。 */
+@Composable
+private fun QuietTimeButton(
+    label: String,
+    hour: Int,
+    minute: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.height(56.dp),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            )
+            Text(
+                quietTimeLabel(hour, minute),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold, color = Palette.Ink,
+            )
+        }
+    }
+}
+
+/** 时分选择弹窗（24 小时制表盘），确定即保存，点外/取消不改。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuietTimePickerDialog(
+    title: String,
+    hour: Int,
+    minute: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit,
+) {
+    val state = rememberTimePickerState(
+        initialHour = hour.coerceIn(0, 23),
+        initialMinute = minute.coerceIn(0, 59),
+        is24Hour = true,
+    )
+    ThemedDialog(
+        title = title,
+        onDismiss = onDismiss,
+        content = {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TimePicker(state = state)
+            }
+        },
+        buttons = {
+            DialogButtons(
+                confirmLabel = "就这个时间",
+                onDismiss = onDismiss,
+                onConfirm = { onConfirm(state.hour, state.minute) },
+            )
+        },
+    )
+}
 
 /** 聊天偏好（0.1.14 分区版，照设计稿）：小剧场选项 / 流式输出 /
  *  TA 主动联系（含安静时段）/ 天气感知（含名字城市）。 */
@@ -80,6 +215,10 @@ fun ChatPrefsScreen(
     val scope = rememberCoroutineScope()
     var userName by remember { mutableStateOf("") }
     var userCity by remember { mutableStateOf("") }
+    // 主身份（0.1.18）：性别/代词/一句话设定，与名字城市一起保存回显。
+    var userGender by remember { mutableStateOf("") }
+    var userPronoun by remember { mutableStateOf("") }
+    var userIntro by remember { mutableStateOf("") }
     var savingName by remember { mutableStateOf(false) }
     var weatherStatus by remember { mutableStateOf<List<com.tazai.app.data.WeatherStatus>>(emptyList()) }
     var checkingWeather by remember { mutableStateOf(false) }
@@ -89,6 +228,19 @@ fun ChatPrefsScreen(
     var quietOn by remember { mutableStateOf(false) }
     var quietStart by remember { mutableStateOf(23) }
     var quietEnd by remember { mutableStateOf(8) }
+    val quietContext = LocalContext.current
+    var quietStartMinute by remember {
+        mutableStateOf(
+            quietContext.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+                .getInt("quiet_start_minute", 0).coerceIn(0, 59)
+        )
+    }
+    var quietEndMinute by remember {
+        mutableStateOf(
+            quietContext.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+                .getInt("quiet_end_minute", 0).coerceIn(0, 59)
+        )
+    }
     // 分区落点（0.1.17 首帧直达，不动画滚）：0 头 / 1 剧场 / 2 流式 /
     // 3 主动联系 / 之后每位角色一张频率卡（没角色时一张空状态卡）/
     // 最后天气感知（含名字城市）。weather/identity 索引旧版多算了一位。
@@ -106,27 +258,46 @@ fun ChatPrefsScreen(
     LaunchedEffect(characters) {
         runCatching { Api.settings() }.onSuccess {
             userName = it.userName; userCity = it.userCity; weatherStatus = it.weatherStatus
+            userGender = it.userGender; userPronoun = it.userPronoun; userIntro = it.userIntro
             theaterChoices = it.theaterChoicesEnabled
             streaming = it.streamingEnabled
             weatherOn = it.weatherEnabled
             quietOn = it.quietHoursEnabled
             quietStart = it.quietHoursStart; quietEnd = it.quietHoursEnd
+            it.quietHoursStartMinute?.let { m -> quietStartMinute = m }
+            it.quietHoursEndMinute?.let { m -> quietEndMinute = m }
         }
         characters.forEach { c ->
             runCatching { Api.prefs(c.id) }.onSuccess { prefsMap[c.id] = it }
         }
     }
 
-    fun saveQuiet(on: Boolean = quietOn, start: Int = quietStart, end: Int = quietEnd) {
+    fun saveQuiet(
+        on: Boolean = quietOn,
+        start: Int = quietStart,
+        end: Int = quietEnd,
+        startMinute: Int = quietStartMinute,
+        endMinute: Int = quietEndMinute,
+    ) {
+        // 分钟先落本机：后端分钟字段没回之前，界面显示不丢用户选的分钟。
+        quietContext.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putInt("quiet_start_minute", startMinute.coerceIn(0, 59))
+            .putInt("quiet_end_minute", endMinute.coerceIn(0, 59))
+            .apply()
         scope.launch {
             runCatching {
                 Api.putSettings(
                     JSONObject().put("quiet_hours_enabled", on)
                         .put("quiet_hours_start", start).put("quiet_hours_end", end)
+                        .put("quiet_hours_start_minute", startMinute.coerceIn(0, 59))
+                        .put("quiet_hours_end_minute", endMinute.coerceIn(0, 59))
                 )
             }.onSuccess {
                 quietOn = it.quietHoursEnabled
                 quietStart = it.quietHoursStart; quietEnd = it.quietHoursEnd
+                it.quietHoursStartMinute?.let { m -> quietStartMinute = m }
+                it.quietHoursEndMinute?.let { m -> quietEndMinute = m }
             }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
         }
     }
@@ -190,36 +361,22 @@ fun ChatPrefsScreen(
                 "TA 主动联系", "全局安静时段在这里；每个 TA 的主动频率在下方单独调",
                 highlighted = section == "proactive",
             ) {
-                SwitchRow(
-                    "安静时段",
-                    "这段时间 TA 不主动发消息（你手动让 TA 找你不受限）",
-                    quietOn,
-                ) { on -> quietOn = on; saveQuiet(on = on) }
-                if (quietOn) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "从 ${quietStart}:00 到 ${quietEnd}:00",
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text("开始", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                    ChoiceChips(
-                        listOf("21:00", "22:00", "23:00", "0:00"),
-                        "${quietStart}:00",
-                    ) { label ->
-                        quietStart = label.substringBefore(":").toInt()
-                        saveQuiet(start = quietStart)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("结束", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                    ChoiceChips(
-                        listOf("6:00", "7:00", "8:00", "9:00"),
-                        "${quietEnd}:00",
-                    ) { label ->
-                        quietEnd = label.substringBefore(":").toInt()
-                        saveQuiet(end = quietEnd)
-                    }
-                }
+                QuietHoursSection(
+                    quietOn = quietOn,
+                    startHour = quietStart,
+                    startMinute = quietStartMinute,
+                    endHour = quietEnd,
+                    endMinute = quietEndMinute,
+                    onToggle = { on -> quietOn = on; saveQuiet(on = on) },
+                    onStartChange = { h, m ->
+                        quietStart = h; quietStartMinute = m
+                        saveQuiet(start = h, startMinute = m)
+                    },
+                    onEndChange = { h, m ->
+                        quietEnd = h; quietEndMinute = m
+                        saveQuiet(end = h, endMinute = m)
+                    },
+                )
             }
         }
         if (characters.isEmpty()) {
@@ -283,6 +440,15 @@ fun ChatPrefsScreen(
                 LabeledField("名字", userName, { userName = it }, "比如：阿哲")
                 LabeledField("你所在的城市（可选）", userCity, { userCity = it },
                     "比如：泉州。填了 TA 会知道你那边的天气")
+                Text(
+                    "你的性别、代词和一句话设定，TA 会照这个认识你；都可以不填。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                IdentityFields(
+                    gender = userGender, onGenderChange = { userGender = it },
+                    pronoun = userPronoun, onPronounChange = { userPronoun = it },
+                    intro = userIntro, onIntroChange = { userIntro = it },
+                )
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = {
@@ -292,10 +458,16 @@ fun ChatPrefsScreen(
                                 Api.putSettings(
                                     JSONObject().put("user_name", userName.trim())
                                         .put("user_city", userCity.trim())
+                                        .put("user_gender", userGender)
+                                        .put("user_pronoun", userPronoun.trim())
+                                        .put("user_intro", userIntro.trim())
                                 )
                             }.onSuccess {
                                 userName = it.userName
                                 userCity = it.userCity
+                                userGender = it.userGender
+                                userPronoun = it.userPronoun
+                                userIntro = it.userIntro
                                 showMessage("记住了，TA会叫你「${it.userName.ifBlank { "你" }}」。")
                             }.onFailure { showMessage(friendlyError(it, "保存失败。")) }
                             savingName = false
@@ -331,6 +503,9 @@ fun ChatPrefsScreen(
                                 Api.putSettings(
                                     JSONObject().put("user_name", userName.trim())
                                         .put("user_city", userCity.trim())
+                                        .put("user_gender", userGender)
+                                        .put("user_pronoun", userPronoun.trim())
+                                        .put("user_intro", userIntro.trim())
                                 )
                                 Api.weatherRefresh()
                             }.onSuccess { weatherStatus = it }
@@ -551,7 +726,7 @@ fun ModelSettingsScreen(
 
     // 分区落点首帧直达（0.1.17），不动画滚。
     val modelTargetIndex = when (section) {
-        "chat" -> 1; "background" -> 2; "thinking" -> 3; "key" -> 4
+        "chat" -> 1; "background" -> 2; "thinking" -> 3
         else -> 0
     }
     val modelListState = key(section) {
@@ -567,12 +742,14 @@ fun ModelSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader("模型", "聊天、后台、思考与密钥分区", onBack)
+            ScreenHeader("模型", "聊天、后台与深度思考，密钥在各套配置里填", onBack)
             Text(
                 "日常聊天先用主用那套，连不上会自动切到备用。" +
                     "记忆、日记、三维变化、长篇摘要和主动消息素材这些后台活，" +
                     "可以另设一套便宜快的后台模型；不设就用聊天模型，设了但失败也会自动回退。" +
-                    "以前填的已停用模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。",
+                    "以前填的已停用模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。" +
+                    "密钥在每套配置的「编辑」里填，只保存在这台手机上、不随备份导出；" +
+                    "下方每套都标着密钥已填（掩码）还是还没填。",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             Spacer(Modifier.height(14.dp))
@@ -728,52 +905,6 @@ fun ModelSettingsScreen(
                                     }) { Text(label) }
                                 }
                             }
-                    }
-                }
-            }
-        }
-        item {
-            SettingsSectionCard(
-                "密钥", "密钥只保存在这台手机上，不随备份导出",
-                highlighted = section == "key",
-            ) {
-                if (primaryProfile == null) {
-                    Text("还没填密钥，新增配置时一起填。",
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-                } else {
-                    Text(
-                        if (primaryProfile.apiKeySet) {
-                            "API Key：已保存 ${primaryProfile.apiKeyMasked}"
-                        } else "API Key：还没填",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (primaryProfile.baseUrl.isNotBlank()) {
-                        Text("服务地址：${primaryProfile.baseUrl}",
-                            style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                    }
-                    testResults[primaryProfile.id]?.let { result ->
-                        Spacer(Modifier.height(6.dp))
-                        Text(result, style = MaterialTheme.typography.bodyMedium,
-                            color = if (testOk[primaryProfile.id] == true) {
-                                Palette.Accent
-                            } else Palette.Danger)
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { testConnection(primaryProfile) },
-                            enabled = busyAction == null,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(if (busyAction == "test-${primaryProfile.id}") {
-                                "测试中…"
-                            } else "测试连接")
-                        }
-                        OutlinedButton(
-                            onClick = { editing = primaryProfile },
-                            enabled = busyAction == null,
-                            modifier = Modifier.weight(1f),
-                        ) { Text("编辑密钥") }
                     }
                 }
             }
@@ -2102,105 +2233,6 @@ fun LogsScreen(
         )
     }
 }
-
-/** 检查更新：手动强制刷新 GitHub 最新发布（不走限流的 REST API），有新版弹下载安装窗。 */
-@Composable
-fun UpdateScreen(
-    onBack: () -> Unit,
-    showMessage: (String) -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var checking by remember { mutableStateOf(false) }
-    var update by remember { mutableStateOf<UpdateInfo?>(null) }
-    var resultText by remember { mutableStateOf<String?>(null) }
-
-    var autoCheck by remember {
-        mutableStateOf(
-            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
-                .getBoolean("auto_update_check", true)
-        )
-    }
-    var lastCheckAt by remember {
-        mutableStateOf(
-            context.getSharedPreferences("tazai_ui", android.content.Context.MODE_PRIVATE)
-                .getString("last_update_check_at", "") ?: ""
-        )
-    }
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            ScreenHeader("检查更新", "", onBack)
-            SettingsSectionCard(
-                "版本",
-                "当前版本 ${AppUpdate.currentVersionName(context)} · 上次检查 ${lastCheckAt.ifBlank { "尚未检查" }}",
-            ) {
-                Text(
-                    "升级是覆盖安装，角色、聊天和记忆都不会丢。",
-                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
-                )
-                resultText?.let {
-                    Spacer(Modifier.height(10.dp))
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = Palette.Accent)
-                }
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = {
-                        checking = true
-                        resultText = null
-                        scope.launch {
-                            runCatching { AppUpdate.checkForUpdate(context, forceRefresh = true) }
-                                .onSuccess { info ->
-                                    lastCheckAt = java.text.SimpleDateFormat(
-                                        "yyyy-MM-dd HH:mm", java.util.Locale.CHINA
-                                    ).format(java.util.Date())
-                                    context.getSharedPreferences(
-                                        "tazai_ui", android.content.Context.MODE_PRIVATE
-                                    ).edit().putString("last_update_check_at", lastCheckAt)
-                                        .apply()
-                                    if (info != null) {
-                                        update = info
-                                    } else {
-                                        resultText = "已经是最新版本了。"
-                                    }
-                                }
-                                .onFailure {
-                                    showMessage(friendlyError(it, "检查更新失败，稍后再试。"))
-                                }
-                            checking = false
-                        }
-                    },
-                    enabled = !checking,
-                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text(if (checking) "正在检查…" else "检查更新") }
-            }
-        }
-        item {
-            SettingsSectionCard(
-                "更新方式", "有新版本时提醒，不自动下载",
-            ) {
-                SwitchRow(
-                    "自动检查更新",
-                    "打开应用时查一轮，有新版才弹窗；关掉后只能手动检查",
-                    autoCheck,
-                ) { on ->
-                    autoCheck = on
-                    context.getSharedPreferences(
-                        "tazai_ui", android.content.Context.MODE_PRIVATE
-                    ).edit().putBoolean("auto_update_check", on).apply()
-                }
-            }
-            Spacer(Modifier.height(32.dp))
-        }
-    }
-
-    update?.let { info ->
-        UpdateDialog(info = info, onDismiss = { update = null })
-    }
-}
-
 
 /** 天气查询时间人话：ISO 时间戳转「今天 10:32」一类，读不出原样截断。 */
 private fun weatherTimeLabel(iso: String): String {

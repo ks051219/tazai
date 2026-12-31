@@ -31,7 +31,12 @@ import kotlinx.coroutines.launch
  * 模式关掉对应开关时整卡不显示（已有数据不删，打开恢复）。
  */
 @Composable
-fun LifeLineCard(character: CharacterItem, showMessage: (String) -> Unit) {
+fun LifeLineCard(
+    character: CharacterItem,
+    showMessage: (String) -> Unit,
+    showWeekly: Boolean = true,
+    showShared: Boolean = true,
+) {
     val scope = rememberCoroutineScope()
     var info by remember(character.id) { mutableStateOf<LifeLineInfo?>(null) }
     var busy by remember(character.id) { mutableStateOf(false) }
@@ -46,17 +51,26 @@ fun LifeLineCard(character: CharacterItem, showMessage: (String) -> Unit) {
     LaunchedEffect(character.id) { reload() }
 
     val data = info ?: return
-    val weekly = data.weekly
-    val invite = data.sharedMoments.firstOrNull { it.status == "invited" }
+    // 按模式开关分段隐藏（0.1.18）：关掉的段不显示，数据不删。
+    val weekly = if (showWeekly) data.weekly else null
+    val invite = if (showShared) {
+        data.sharedMoments.firstOrNull { it.status == "invited" }
+    } else null
+    val doneMoments = if (showShared) {
+        data.sharedMoments.filter { it.status == "done" }.take(3)
+    } else emptyList()
     if (weekly == null && invite == null && data.keepsakes.isEmpty() &&
-        data.sharedMoments.none { it.status == "done" }
+        doneMoments.isEmpty()
     ) {
         return
     }
 
     Spacer(Modifier.height(14.dp))
     PaperCard {
-        Text("这周的生活", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            if (weekly != null) "这周的生活" else "一起的小事",
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+        )
         if (weekly != null) {
             Spacer(Modifier.height(6.dp))
             Text(weekly.title, style = MaterialTheme.typography.bodyLarge)
@@ -115,7 +129,6 @@ fun LifeLineCard(character: CharacterItem, showMessage: (String) -> Unit) {
                 ) { Text("下次吧") }
             }
         }
-        val doneMoments = data.sharedMoments.filter { it.status == "done" }.take(3)
         if (doneMoments.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             Text("一起做过的小事", fontWeight = FontWeight.SemiBold)

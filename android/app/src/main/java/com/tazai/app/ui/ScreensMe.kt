@@ -125,6 +125,8 @@ fun SettingsHubScreen(
         }
         item(key = "me-data-title") { MeSection("数据", "备份与迁移") }
         item(key = "me-data-card") { MeDataCard(characters = characters, onOpen = open) }
+        item(key = "me-keepalive-title") { MeSection("后台守护", "让 TA 后台也能找你") }
+        item(key = "me-keepalive-card") { KeepAliveCard(showMessage = showMessage) }
         item(key = "me-safety-title") { MeSection("安全", "打开应用时验证") }
         item(key = "me-safety-card") { MeSafetyCard(onOpen = open) }
         item(key = "me-about-title") { MeSection("关于", "低频项沉底") }
@@ -186,10 +188,14 @@ private fun MeIdentityCard(
                 Text(
                     listOf(
                         settings?.userCity?.ifBlank { "所在城市" } ?: "所在城市",
+                        listOf(settings?.userGender.orEmpty(), settings?.userPronoun.orEmpty())
+                            .filter { it.isNotBlank() }.joinToString(" · "),
+                        settings?.userIntro.orEmpty(),
                         if (settings?.weatherStatus?.any { it.ok } == true) "天气已开启"
                         else "天气未查询",
-                    ).joinToString(" · "),
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(if (expanded) "⌄" else "›",
@@ -201,7 +207,7 @@ private fun MeIdentityCard(
         MeExpandPanel {
             IdentityManager(characters = characters, showMessage = showMessage)
             Spacer(Modifier.height(6.dp))
-            MeSubRow("编辑名字与城市", "TA 这样称呼你，天气按城市查", "去编辑") {
+            MeSubRow("编辑名字、性别与城市", "性别、代词、一句话设定也在那里填", "去编辑") {
                 onOpen(SettingsPage.ChatPrefs, "identity")
             }
         }
@@ -215,7 +221,7 @@ private fun MeCommonCards() {
     val primary = profiles.firstOrNull { it.isPrimary } ?: profiles.firstOrNull()
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         MeCommonCard(
-            icon = "▦", title = "模型与密钥", subtitle = "聊天、后台与深度思考",
+            icon = "▦", title = "模型配置", subtitle = "聊天、后台、深度思考与密钥",
             status = primary?.model?.ifBlank { "未设置" } ?: "未设置",
             note = if (primary?.thinkingMode == "off" || primary == null)
                 "深度思考已关 · 入戏更快" else "深度思考已开 · 回复更慢",
@@ -245,9 +251,6 @@ private fun MeModelPanel(onOpen: (SettingsPage, String) -> Unit) {
         MeSubRow("深度思考", "默认关；开着每轮先想很久，入戏明显变慢",
             when (primary?.thinkingMode) { "low" -> "低"; "high" -> "高"; else -> "关" }
         ) { onOpen(SettingsPage.Model, "thinking") }
-        MeSubRow("密钥", "只保存在本机，不随备份导出",
-            if (primary?.apiKeySet == true) "已保存 ····" else "未填写",
-        ) { onOpen(SettingsPage.Model, "key") }
     }
 }
 
@@ -387,21 +390,15 @@ private fun MeSafetyCard(onOpen: (SettingsPage, String) -> Unit) {
 @Composable
 private fun MeAboutCard(onOpen: (SettingsPage, String) -> Unit) {
     val context = LocalContext.current
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    if (showUpdateDialog) {
+        ManualUpdateCheckDialog(onDismiss = { showUpdateDialog = false })
+    }
     PaperCard {
         val version = AppUpdate.currentVersionName(context)
+        // 检查更新直接弹窗（0.1.18 照设计稿），不展开、不跳二级页。
         MeRow("↻", "检查更新", "当前版本 v$version", "查看",
-            MeUiState.expanded == "update") { MeUiState.toggle("update") }
-        AnimatedVisibility(visible = MeUiState.expanded == "update") {
-            Column {
-                MeSubRow("v$version", "覆盖安装不丢数据", "检查更新") {
-                    onOpen(SettingsPage.Update, "")
-                }
-                Text(
-                    "有新版时这里会显示版本号与更新内容，点开即可下载安装包。",
-                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                )
-            }
-        }
+            false) { showUpdateDialog = true }
         HorizontalDivider(color = Palette.Line)
         MeRow("▤", "运行日志", "排查回复失败等问题", "查看",
             MeUiState.expanded == "logs") { MeUiState.toggle("logs") }

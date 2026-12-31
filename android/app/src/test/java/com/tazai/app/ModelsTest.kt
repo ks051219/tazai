@@ -77,7 +77,7 @@ import org.junit.Test
 class ModelsTest {
     @Test
     fun genderAndPronoun() {
-        assertEquals("女", normalizeGender(""))
+        assertEquals("", normalizeGender(""))
         assertEquals("男", normalizeGender("男"))
         assertEquals("其他", normalizeGender("其他"))
         assertEquals("她", pronounForGender("女"))
@@ -90,7 +90,9 @@ class ModelsTest {
         assertEquals("他", item.pronoun)
         assertEquals("💭 记下了一件新事", item.journalUpdate)
         val legacy = parseCharacterItem(JSONObject("{\"id\":2,\"name\":\"旧\"}"))
-        assertEquals("女", legacy.gender)
+        // 0.1.18：判不出保持未知、代词 TA，绝不静默变女/她。
+        assertEquals("", legacy.gender)
+        assertEquals("TA", legacy.pronoun)
         assertEquals("", legacy.journalUpdate)
         val detail = parseCharacterDetail(JSONObject(
             "{\"id\":3,\"name\":\"小满\",\"gender\":\"其他\"}"

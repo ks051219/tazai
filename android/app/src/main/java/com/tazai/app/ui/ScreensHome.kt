@@ -402,7 +402,9 @@ fun CreateCharacterScreen(
     var habits by remember { mutableStateOf("") }
     var background by remember { mutableStateOf("") }
     var relationship by remember { mutableStateOf("陌生人") }
-    var gender by remember { mutableStateOf("女") }
+    // 0.1.18：性别不默认女，未选提交时弹确认强制选。
+    var gender by remember { mutableStateOf("") }
+    var confirmGender by remember { mutableStateOf(false) }
     var metDate by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("long") }
     var modeSwitches by remember { mutableStateOf(defaultModeSwitches("long")) }
@@ -413,6 +415,33 @@ fun CreateCharacterScreen(
         templates = runCatching {
             Api.plugins().flatMap { it.personalityTemplates }
         }.getOrDefault(emptyList())
+    }
+
+    fun submitCreate(confirmedGender: String) {
+        val ageInt = age.toIntOrNull() ?: return
+        saving = true
+        val description = buildString {
+            if (personality.isNotBlank()) append("性格：").append(personality.trim())
+            if (habits.isNotBlank()) append("\n小习惯：").append(habits.trim())
+            if (background.isNotBlank()) append("\n背景：").append(background.trim())
+        }
+        scope.launch {
+            runCatching {
+                Api.createCharacter(
+                    name.trim(), ageInt, summary.trim(), description,
+                    relationship.trim(), confirmedGender, metDate.trim(), mode, modeSwitches,
+                )
+            }.onSuccess { onDone(it) }
+                .onFailure { showMessage(friendlyError(it, "创建失败。")) }
+            saving = false
+        }
+    }
+    if (confirmGender) {
+        GenderConfirmDialog(
+            characterName = name.trim(),
+            onSelect = { gender = it; confirmGender = false; submitCreate(it) },
+            onDismiss = { confirmGender = false },
+        )
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -470,24 +499,14 @@ fun CreateCharacterScreen(
                 onClick = {
                     if (saving) return@Button
                     if (name.isBlank()) { showMessage("先起个名字。"); return@Button }
-                    val ageInt = age.toIntOrNull()
-                    if (ageInt == null) { showMessage("年龄要填，它决定分寸边界。"); return@Button }
+                    if (age.toIntOrNull() == null) {
+                        showMessage("年龄要填，它决定分寸边界。"); return@Button
+                    }
                     if (relationship.isBlank()) {
                         showMessage("选一下你们的关系，或者填一个自定义关系。"); return@Button
                     }
-                    saving = true
-                    val description = buildString {
-                        if (personality.isNotBlank()) append("性格：").append(personality.trim())
-                        if (habits.isNotBlank()) append("\n小习惯：").append(habits.trim())
-                        if (background.isNotBlank()) append("\n背景：").append(background.trim())
-                    }
-                    scope.launch {
-                        runCatching {
-                            Api.createCharacter(name.trim(), ageInt, summary.trim(), description, relationship.trim(), gender, metDate.trim(), mode, modeSwitches)
-                        }.onSuccess { onDone(it) }
-                            .onFailure { showMessage(friendlyError(it, "创建失败。")) }
-                        saving = false
-                    }
+                    if (gender.isBlank()) { confirmGender = true; return@Button }
+                    submitCreate(gender)
                 },
                 enabled = !saving,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -510,7 +529,9 @@ fun ImportCharacterScreen(
     var fileName by remember { mutableStateOf("") }
     var age by remember { mutableStateOf("") }
     var relationship by remember { mutableStateOf("陌生人") }
-    var gender by remember { mutableStateOf("女") }
+    // 0.1.18：性别不默认女；卡/预览判出才预填，判不出导入时弹确认。
+    var gender by remember { mutableStateOf("") }
+    var confirmGender by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var reading by remember { mutableStateOf(false) }
     // 0.1.0 导入确认页：预览（不落库）+ 卡内指令勾选（默认不勾）。
@@ -534,10 +555,15 @@ fun ImportCharacterScreen(
             }.onSuccess { parsed ->
                 card = parsed
                 preview = null
+                gender = CardFile.detectGender(parsed)
                 useSystemPrompt = false
                 phiPlacement = "theater_prompt"
                 runCatching { Api.importPreview(parsed) }
-                    .onSuccess { preview = it }
+                    .onSuccess {
+                        preview = it
+                        // 后端判出的性别优先；两边都判不出保持空，导入时确认。
+                        if (it.gender.isNotBlank()) gender = it.gender
+                    }
                     .onFailure {
                         showMessage(friendlyError(it, "这张卡预览失败，换一张再试。"))
                     }
@@ -554,6 +580,37 @@ fun ImportCharacterScreen(
     fun pickCard() {
         if (reading || saving) return
         picker()
+    }
+
+    fun submitImport(confirmedGender: String) {
+        val c = card ?: return
+        val ageInt = age.toIntOrNull() ?: return
+        saving = true
+        scope.launch {
+            runCatching {
+                Api.importCharacter(
+                    c, ageInt, relationship.trim(), confirmedGender,
+                    useSystemPrompt, phiPlacement, metDate.trim(), mode, modeSwitches,
+                )
+            }.onSuccess { detail ->
+                val n = detail.importedWorldEntries ?: 0
+                showMessage(
+                    if (n > 0) "住进来了，带了 $n 条世界书。开场白在小剧场里。"
+                    else "住进来了。开场白在小剧场里，日常从你第一句开始。"
+                )
+                onDone(detail)
+            }.onFailure {
+                showMessage(friendlyError(it, "导入失败。") + "选好的卡还在，可以再试一次。")
+            }
+            saving = false
+        }
+    }
+    if (confirmGender) {
+        GenderConfirmDialog(
+            characterName = card?.let { CardFile.previewName(it) } ?: "",
+            onSelect = { gender = it; confirmGender = false; submitImport(it) },
+            onDismiss = { confirmGender = false },
+        )
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -620,6 +677,12 @@ fun ImportCharacterScreen(
                 gender = gender,
                 onGenderChange = { gender = it },
             )
+            if (card != null && preview != null && gender.isBlank()) {
+                Text(
+                    "这张卡没写明性别，点「确认导入」时会请你选，不会默认按「女」。",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             RelationshipPicker(relationship) { relationship = it }
             LabeledField(
@@ -632,35 +695,15 @@ fun ImportCharacterScreen(
             Button(
                 onClick = {
                     if (saving || reading) return@Button
-                    val c = card
-                    if (c == null) { showMessage("先选一张角色卡。"); return@Button }
-                    val ageInt = age.toIntOrNull()
-                    if (ageInt == null) { showMessage("年龄要填，它决定分寸边界。"); return@Button }
+                    if (card == null) { showMessage("先选一张角色卡。"); return@Button }
+                    if (age.toIntOrNull() == null) {
+                        showMessage("年龄要填，它决定分寸边界。"); return@Button
+                    }
                     if (relationship.isBlank()) {
                         showMessage("选一下你们的关系，或者填一个自定义关系。"); return@Button
                     }
-                    saving = true
-                    scope.launch {
-                        runCatching { Api.importCharacter(c, ageInt, relationship.trim(), gender, useSystemPrompt, phiPlacement, metDate.trim(), mode, modeSwitches) }
-                            .onSuccess { detail ->
-                                val n = detail.importedWorldEntries ?: 0
-                                showMessage(
-                                    if (n > 0) {
-                                        "住进来了，带了 $n 条世界书。开场白在小剧场里。"
-                                    } else {
-                                        "住进来了。开场白在小剧场里，日常从你第一句开始。"
-                                    }
-                                )
-                                onDone(detail)
-                            }
-                            .onFailure {
-                                showMessage(
-                                    friendlyError(it, "导入失败。") +
-                                        "选好的卡还在，可以再试一次。"
-                                )
-                            }
-                        saving = false
-                    }
+                    if (gender.isBlank()) { confirmGender = true; return@Button }
+                    submitImport(gender)
                 },
                 enabled = !saving,
                 modifier = Modifier.fillMaxWidth().height(52.dp),

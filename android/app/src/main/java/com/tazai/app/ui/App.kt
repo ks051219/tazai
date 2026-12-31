@@ -405,6 +405,9 @@ fun TazaiApp() {
                 "tazai_ui", android.content.Context.MODE_PRIVATE
             ).getBoolean("auto_update_check", true)
         )
+        // 后台守护 + 通知权限正规申请（0.1.18）：解锁进主界面后才触发，
+        // 不在锁屏/引导时打扰；应用锁宽限逻辑不受影响。
+        KeepAliveHost(enabled = serverReady, showMessage = ::showMessage)
         Scaffold(
             containerColor = Palette.Paper,
             snackbarHost = {
@@ -643,6 +646,9 @@ fun TazaiApp() {
                                             relationship = detail.relationship,
                                             addressTerm = detail.addressTerm,
                                             statusLine = detail.statusLine,
+                                            // 0.1.18：直达聊天必须带性别，漏传会误显示「她」。
+                                            gender = detail.gender,
+                                            mode = detail.mode,
                                         )
                                     )
                                 },
@@ -660,6 +666,9 @@ fun TazaiApp() {
                                             relationship = detail.relationship,
                                             addressTerm = detail.addressTerm,
                                             statusLine = detail.statusLine,
+                                            // 0.1.18：直达聊天必须带性别，漏传会误显示「她」。
+                                            gender = detail.gender,
+                                            mode = detail.mode,
                                         )
                                     )
                                 },
@@ -688,10 +697,6 @@ fun TazaiApp() {
                                     showMessage = ::showMessage,
                                 )
                                 SettingsPage.AppLock -> AppLockSettingsScreen(
-                                    onBack = { goBack() },
-                                    showMessage = ::showMessage,
-                                )
-                                SettingsPage.Update -> UpdateScreen(
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
                                 )

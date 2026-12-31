@@ -356,7 +356,8 @@ object Api {
 
     suspend fun createCharacter(
         name: String, age: Int?, summary: String, description: String, relationship: String,
-        gender: String = "女",
+        // 0.1.18：性别必须由用户确认（女/男/其他），不再默认女。
+        gender: String,
         metDate: String = "",
         // 0.1.15 模式预设：mode + mode_switches 随创建发送。
         mode: String = "long",
@@ -382,7 +383,7 @@ object Api {
         ) }
 
     suspend fun importCharacter(
-        card: JSONObject, age: Int?, relationship: String, gender: String = "女",
+        card: JSONObject, age: Int?, relationship: String, gender: String,
         useCardSystemPrompt: Boolean = false, phiPlacement: String = "theater_prompt",
         metDate: String = "",
         mode: String = "long",
@@ -621,10 +622,7 @@ object Api {
                 personas = if (personasArr == null) emptyList() else
                     (0 until personasArr.length()).mapNotNull { i ->
                         val p = personasArr.optJSONObject(i) ?: return@mapNotNull null
-                        TheaterPersona(
-                            p.optLong("id"), p.optSafeText("name"), p.optSafeText("description"),
-                            p.optLong("bound_character_id"), p.optSafeText("bound_character_name"),
-                        )
+                        parseTheaterPersona(p)
                     }.filter { it.name.isNotBlank() },
                 greetings = if (greetingsArr == null) emptyList() else
                     (0 until greetingsArr.length()).mapNotNull { i ->
@@ -663,23 +661,28 @@ object Api {
             ?: JSONArray()
         return@withContext (0 until arr.length()).mapNotNull { i ->
             val p = arr.optJSONObject(i) ?: return@mapNotNull null
-            TheaterPersona(
-                p.optLong("id"), p.optSafeText("name"), p.optSafeText("description"),
-                p.optLong("bound_character_id"), p.optSafeText("bound_character_name"),
-            )
+            parseTheaterPersona(p)
         }.filter { it.name.isNotBlank() }
     }
 
-    suspend fun createPersona(name: String, desc: String, boundCharacterId: Long): Unit = withContext(Dispatchers.IO) {
+    suspend fun createPersona(
+        name: String, desc: String, boundCharacterId: Long,
+        gender: String = "", pronoun: String = "",
+    ): Unit = withContext(Dispatchers.IO) {
         request("POST", "/theater/personas", JSONObject()
             .put("name", name.trim()).put("description", desc.trim())
+            .put("gender", normalizeGender(gender)).put("pronoun", pronoun.trim())
             .put("bound_character_id", boundCharacterId))
         invalidateTheaterCache()
     }
 
-    suspend fun updatePersona(id: Long, name: String, desc: String, boundCharacterId: Long): Unit = withContext(Dispatchers.IO) {
+    suspend fun updatePersona(
+        id: Long, name: String, desc: String, boundCharacterId: Long,
+        gender: String = "", pronoun: String = "",
+    ): Unit = withContext(Dispatchers.IO) {
         request("PUT", "/theater/personas/$id", JSONObject()
             .put("name", name.trim()).put("description", desc.trim())
+            .put("gender", normalizeGender(gender)).put("pronoun", pronoun.trim())
             .put("bound_character_id", boundCharacterId))
         invalidateTheaterCache()
     }

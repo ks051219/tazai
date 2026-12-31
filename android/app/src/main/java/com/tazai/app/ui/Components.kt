@@ -265,9 +265,16 @@ fun SwitchRow(
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (hint.isNotBlank()) {
-                Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                    lineHeight = MaterialTheme.typography.bodySmall.lineHeight * 1.25f,
+                )
             }
         }
+        Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }
@@ -486,7 +493,7 @@ fun ThemedMenu(
     }
 }
 
-/** 性别下拉（女/男/其他），主题菜单样式。 */
+/** 性别下拉（女/男/其他），主题菜单样式。未知（空）显示「请选择」，不默认女。 */
 @Composable
 fun GenderDropdown(gender: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
@@ -510,9 +517,9 @@ fun GenderDropdown(gender: String, onSelect: (String) -> Unit, modifier: Modifie
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    gender,
+                    gender.ifBlank { "请选择" },
                     style = MaterialTheme.typography.bodyLarge,
-                    color = Palette.Ink,
+                    color = if (gender.isBlank()) Palette.Danger else Palette.Ink,
                     modifier = Modifier.weight(1f),
                 )
                 Text("▾", color = Palette.Accent)

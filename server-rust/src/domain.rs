@@ -39,22 +39,75 @@ pub fn daily_level_allowed(level: Level) -> bool {
     }
 }
 
-/// 角色性别归一（0.0.20）：女/男/其他，存量与旧备份无字段默认「女」保持现状。
+/// 性别归一（0.1.18 扩表）：女/男/其他；判不出（含空、未知、不愿透露）
+/// 返回空串表示「未填/未知」，绝不静默默认「女」——导入判不出由前端
+/// 请用户确认，后端只保留未知口径。存量已落库的「女」原样保留。
 pub fn normalize_gender(raw: &str) -> &'static str {
-    match raw.trim() {
-        "男" | "male" | "Male" | "M" => "男",
-        "其他" | "other" | "Other" => "其他",
-        _ => "女",
+    let t = raw
+        .trim()
+        .trim_matches(|c: char| c.is_whitespace() || "：:。．.，,、；;（）()【】[]「」『』\"'".contains(c))
+        .to_ascii_lowercase();
+    match t.as_str() {
+        "女" | "女性" | "女生" | "女人" | "女孩" | "姑娘" | "她" | "female" | "woman"
+        | "women" | "girl" | "f" => "女",
+        "男" | "男性" | "男生" | "男人" | "男孩" | "他" | "male" | "man" | "men" | "boy"
+        | "m" => "男",
+        "其他" | "其它" | "非二元" | "非二元性别" | "双性" | "other" | "nonbinary"
+        | "non-binary" | "non binary" | "intersex" | "ta" => "其他",
+        _ => "",
     }
 }
 
-/// 按性别取第三人称代词：女→她，男→他，其他→TA。
+/// 按性别取第三人称代词：女→她，男→他，其他/未知→TA。
+/// 未知时这只是文案模板的兜底替换，提示词另有「不要推断」明说
+/// （见 user_identity_context），不把 TA 当成已确认的性别结论。
 pub fn pronoun_for_gender(gender: &str) -> &'static str {
     match normalize_gender(gender) {
+        "女" => "她",
         "男" => "他",
-        "其他" => "TA",
-        _ => "她",
+        _ => "TA",
     }
+}
+
+/// 生效代词：显式填了 pronoun 就用填的（截 20 字防塞长文）；
+/// 没填但性别已知时按性别派生；性别也未填时返回空串（未填口径，
+/// 前端据此显示「未填」，提示词走不要推断分支）。
+pub fn effective_pronoun(pronoun: &str, gender: &str) -> String {
+    let p = pronoun.trim();
+    if !p.is_empty() {
+        return truncate_chars(p, 20);
+    }
+    if normalize_gender(gender).is_empty() {
+        String::new()
+    } else {
+        pronoun_for_gender(gender).to_string()
+    }
+}
+
+/// 对方（主身份/剧场所选身份）性别代词注入一句话（0.1.18）：
+/// 日常/主动/日记/记忆提取用主身份，剧场用所选身份（没选=主身份）。
+/// intro 是对方的一句话设定（主身份 user_intro / 身份 description，
+/// 调用方已单独注入时传空串避免重复）。没填性别时明说不要推断
+/// 对方性别与身体、跟随对方自述。
+pub fn user_identity_context(gender: &str, pronoun: &str, intro: &str) -> String {
+    let g = normalize_gender(gender);
+    let p = effective_pronoun(pronoun, gender);
+    let mut out = if !g.is_empty() {
+        format!("对方的性别是{g}，称呼对方时用代词「{p}」。")
+    } else if !p.is_empty() {
+        format!(
+            "对方没有填写性别，但希望被称呼时用代词「{p}」：不要推断对方的性别与身体特征，跟随对方自己的说法；对方自述后按自述来。"
+        )
+    } else {
+        "对方没有填写性别：不要推断对方的性别与身体特征，称呼时用「对方」或对方的名字，跟随对方自己的说法；对方自述后按自述来。"
+            .to_string()
+    };
+    let intro = intro.trim();
+    if !intro.is_empty() {
+        out.push_str(&format!("对方的一句话设定：{}。", truncate_chars(intro, 300)));
+    }
+    out.push('\n');
+    out
 }
 
 /// 把模板文案里的「她」换成该角色代词（预设幕/提示词模板共用）。
@@ -982,6 +1035,9 @@ pub struct ParsedWorldEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedCard {
     pub name: String,
+    /// 卡内性别归一结果（女/男/其他）；判不出为空串，由前端确认，
+    /// 后端不默认「女」（0.1.18）。
+    pub gender: String,
     /// 合并后的长设定（描述 + 性格 + 场景，分段标注）。
     pub description: String,
     pub summary: String,
@@ -1081,6 +1137,36 @@ fn card_data(card: &Value) -> Value {
     card.clone()
 }
 
+/// 从设定文本里找「性别：X / gender: X」式明写行并归一；
+/// 只认标签行，不从正文语气/代词猜性别（判不出返回空串待前端确认）。
+fn card_gender_hint(texts: &[&str]) -> &'static str {
+    for text in texts {
+        for line in text.lines() {
+            let line = line.trim().trim_matches(|c| "*#>-【】[] ".contains(c));
+            for label in ["性别", "gender", "sex"] {
+                let Some(rest) = line
+                    .to_ascii_lowercase()
+                    .strip_prefix(label)
+                    .map(|_| &line[label.len()..])
+                else {
+                    continue;
+                };
+                let value = rest.trim_start_matches(['：', ':', ' ', '　', '=', '为', '是']);
+                // 值取到第一个分隔符为止（如「女性，24岁」取「女性」）。
+                let value = value
+                    .split(['，', ',', '。', '；', ';', '、', '/', ' ', '　'])
+                    .next()
+                    .unwrap_or("");
+                let g = normalize_gender(value);
+                if !g.is_empty() {
+                    return g;
+                }
+            }
+        }
+    }
+    ""
+}
+
 /// 解析酒馆角色卡 JSON：V1 为扁平字段，V2 为 {spec, data:{...}}。
 /// 世界书取 character_book.entries（keys 数组或 key/keywords 字符串）。
 /// 入口防护：除名字缺失（中文报错）外，字段缺失/类型怪异一律容错为
@@ -1106,6 +1192,17 @@ pub fn parse_tavern_card(card: &Value) -> Result<ParsedCard, String> {
     );
     let personality = truncate_chars(&pick(&["personality", "personality_traits"]), 4_000);
     let scenario = truncate_chars(&pick(&["scenario", "scene"]), 4_000);
+    // 性别：卡字段（gender/sex）优先，其次设定里明写的「性别：X」行；
+    // 都判不出留空待前端确认，不默认「女」。
+    let gender_field = pick(&["gender", "sex"]);
+    let gender = {
+        let g = normalize_gender(&gender_field);
+        if g.is_empty() {
+            card_gender_hint(&[&description_raw, &personality]).to_string()
+        } else {
+            g.to_string()
+        }
+    };
     let mut first_mes = first_text_field(
         &data,
         &[
@@ -1164,6 +1261,7 @@ pub fn parse_tavern_card(card: &Value) -> Result<ParsedCard, String> {
         &pick(&["post_history_instructions", "postHistoryInstructions"]), 12_000);
     Ok(ParsedCard {
         name: name.trim().to_string(),
+        gender,
         description,
         summary,
         first_mes,
@@ -1519,7 +1617,7 @@ pub fn period_hint(period: &str) -> &'static str {
         "下午" => "下午容易犯困，可以聊聊下午茶或手头的事。",
         "傍晚" => "傍晚下班放学的时间，可以聊聊晚饭和今天过得怎么样。",
         "夜晚" => "夜晚放松的时间，适合聊聊心事、看看剧、说说今天。",
-        _ => "已经是深夜了，对方还没睡，可以关心一句、陪他说说话，但别聊得太兴奋。",
+        _ => "已经是深夜了，对方还没睡，可以关心一句、陪对方说说话，但别聊得太兴奋。",
     }
 }
 
@@ -1633,6 +1731,17 @@ pub fn resolve_local_hour(local_time: Option<&str>) -> u32 {
     }
     use chrono::Timelike;
     (chrono::Utc::now() + chrono::Duration::hours(8)).hour()
+}
+
+/// 本地时刻的当日分钟数（0..1440）：安静时段时分判定用（0.1.18）。
+/// local_time 缺省/解析失败按 UTC+8 当前时间，与 resolve_local_hour 同口径。
+pub fn resolve_local_minutes(local_time: Option<&str>) -> u32 {
+    if let Some((_, _, _, hh, mm)) = local_time.and_then(parse_local_time) {
+        return hh * 60 + mm;
+    }
+    use chrono::Timelike;
+    let now = chrono::Utc::now() + chrono::Duration::hours(8);
+    now.hour() * 60 + now.minute()
 }
 
 /// 主动分享话题倾向（0.0.17）：主动找人时优先分享一件贴合时段的
@@ -3623,7 +3732,7 @@ pub fn proactive_tone(relationship: &str, closeness: f64, l1_allowed: bool) -> S
         || (0.50..0.75).contains(&closeness);
     if intimate {
         if l1_allowed {
-            "你们很亲密：可以亲昵、撒娇、带一点暧昧地想他，但这是日常消息，剧场级内容不展开。".to_string()
+            "你们很亲密：可以亲昵、撒娇、带一点暧昧地想对方，但这是日常消息，剧场级内容不展开。".to_string()
         } else {
             "你们很亲密：可以亲昵、撒娇、表达想念，保持日常分寸。".to_string()
         }
@@ -3631,7 +3740,7 @@ pub fn proactive_tone(relationship: &str, closeness: f64, l1_allowed: bool) -> S
         if l1_allowed {
             "你们有点暧昧：可以轻轻撩一下、留一点心跳感，但别太直白。".to_string()
         } else {
-            "你们有点暧昧：可以带一点心动感地找他，但保持克制、点到为止。".to_string()
+            "你们有点暧昧：可以带一点心动感地找对方，但保持克制、点到为止。".to_string()
         }
     } else {
         "你们还不算亲密：像朋友或刚认识的人自然地打个招呼、分享一件小事，克制不越界，不要过分亲昵。".to_string()
@@ -4027,13 +4136,64 @@ mod tests {
 
     #[test]
     fn gender_normalize_and_pronoun() {
-        assert_eq!(normalize_gender(""), "女");
-        assert_eq!(normalize_gender("男"), "男");
-        assert_eq!(normalize_gender("其他"), "其他");
+        // 0.1.18 扩表 + 未知不静默变女（空串=未填/未知）。
+        for raw in ["女", "女性", "女生", "女人", "female", "Woman", "F", " 她 "] {
+            assert_eq!(normalize_gender(raw), "女", "{raw}");
+        }
+        for raw in ["男", "男性", "男生", "男人", "male", "Man", "M", "他"] {
+            assert_eq!(normalize_gender(raw), "男", "{raw}");
+        }
+        for raw in ["其他", "非二元", "nonbinary", "non-binary", "other"] {
+            assert_eq!(normalize_gender(raw), "其他", "{raw}");
+        }
+        for raw in ["", "未知", "不愿透露", "保密", "随便", "xyz"] {
+            assert_eq!(normalize_gender(raw), "", "{raw}");
+        }
         assert_eq!(pronoun_for_gender("女"), "她");
         assert_eq!(pronoun_for_gender("男"), "他");
         assert_eq!(pronoun_for_gender("其他"), "TA");
+        assert_eq!(pronoun_for_gender(""), "TA");
         assert_eq!(with_pronoun("让她记住", "男"), "让他记住");
+        assert_eq!(with_pronoun("让她记住", ""), "让TA记住");
+        // 生效代词：显式优先、性别派生、都未填为空。
+        assert_eq!(effective_pronoun("她", "男"), "她");
+        assert_eq!(effective_pronoun("", "男性"), "他");
+        assert_eq!(effective_pronoun("", "非二元"), "TA");
+        assert_eq!(effective_pronoun("", ""), "");
+        assert_eq!(effective_pronoun("they", ""), "they");
+    }
+
+    #[test]
+    fn user_identity_context_known_and_unknown() {
+        let known = user_identity_context("男性", "", "夜班护士");
+        assert!(known.contains("对方的性别是男"), "{known}");
+        assert!(known.contains("代词「他」"), "{known}");
+        assert!(known.contains("对方的一句话设定：夜班护士"), "{known}");
+        let unknown = user_identity_context("", "", "");
+        assert!(unknown.contains("不要推断对方的性别与身体特征"), "{unknown}");
+        assert!(unknown.contains("跟随对方自己的说法"), "{unknown}");
+        assert!(!unknown.contains("性别是女"), "{unknown}");
+        // 只填代词不填性别：用代词但仍不推断性别与身体。
+        let pronoun_only = user_identity_context("", "她", "");
+        assert!(pronoun_only.contains("代词「她」"), "{pronoun_only}");
+        assert!(pronoun_only.contains("不要推断"), "{pronoun_only}");
+        // 写死代词已改对方口径（深夜/暧昧档）。
+        assert!(period_hint("深夜").contains("陪对方说说话"));
+        assert!(!period_hint("深夜").contains("陪他"));
+        assert!(proactive_tone("恋人", 0.9, true).contains("想对方"));
+        assert!(proactive_tone("暧昧", 0.6, false).contains("找对方"));
+    }
+
+    #[test]
+    fn tavern_card_gender_hint_no_default_female() {
+        let card = json!({"name": "甲", "description": "性别：男性\n性格沉稳"});
+        assert_eq!(parse_tavern_card(&card).unwrap().gender, "男");
+        let card = json!({"name": "乙", "data": {"name": "乙", "gender": "woman",
+            "description": "性格开朗"}});
+        assert_eq!(parse_tavern_card(&card).unwrap().gender, "女");
+        // 判不出留空待前端确认，绝不默认女；正文代词不算判据。
+        let card = json!({"name": "丙", "description": "她性格开朗，喜欢喝茶。"});
+        assert_eq!(parse_tavern_card(&card).unwrap().gender, "");
     }
 
     #[test]

@@ -401,12 +401,14 @@ fun PluginsScreen(
             preview = cp,
             busy = busy,
             onDismiss = { charPreview = null; charBody = null },
-            onConfirm = { relationship, enableRules, enableStatus, enableRegex,
+            onConfirm = { relationship, gender, enableRules, enableStatus, enableRegex,
                           mode, modeSwitches ->
                 busy = true
                 scope.launch {
                     val body = JSONObject(cb.toString())
                         .put("relationship", relationship)
+                        // 0.1.18：入住确认的性别（包里判不出时用户选的）随入住上送。
+                        .put("gender", gender)
                         .put("enable_theater_rules", enableRules)
                         .put("enable_status_fields", enableStatus)
                         .put("enable_regex_rules", enableRegex)
@@ -714,7 +716,7 @@ private fun CharacterExtensionConfirmDialog(
     preview: CharacterExtensionPreview,
     busy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (String, Boolean, Boolean, Boolean, String,
+    onConfirm: (String, String, Boolean, Boolean, Boolean, String,
         com.tazai.app.data.ModeSwitches) -> Unit,
 ) {
     var relationship by remember(preview.name) {
@@ -724,6 +726,8 @@ private fun CharacterExtensionConfirmDialog(
     var modeSwitches by remember {
         mutableStateOf(com.tazai.app.data.defaultModeSwitches("long"))
     }
+    // 0.1.18：包里判不出性别时为空，选了才能确认入住，不默认女。
+    var gender by remember(preview.name) { mutableStateOf(preview.gender) }
     var enableRules by remember { mutableStateOf(false) }
     var enableStatus by remember { mutableStateOf(false) }
     var enableRegex by remember { mutableStateOf(false) }
@@ -738,6 +742,14 @@ private fun CharacterExtensionConfirmDialog(
                     "你们的关系起点", relationship, { relationship = it },
                     "比如 陌生人、朋友、恋人、青梅竹马",
                 )
+                Spacer(Modifier.height(6.dp))
+                GenderDropdown(gender, { gender = it })
+                if (gender.isBlank()) {
+                    Text(
+                        "这个包没写明性别，选一个才能入住，不会默认按「女」。",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 ModePicker(mode, modeSwitches, { m, sw -> mode = m; modeSwitches = sw })
                 Spacer(Modifier.height(10.dp))
@@ -771,11 +783,11 @@ private fun CharacterExtensionConfirmDialog(
                 onDismiss = onDismiss,
                 onConfirm = {
                     onConfirm(
-                        relationship.trim(), enableRules, enableStatus, enableRegex,
+                        relationship.trim(), gender, enableRules, enableStatus, enableRegex,
                         mode, modeSwitches,
                     )
                 },
-                confirmEnabled = !busy && relationship.isNotBlank(),
+                confirmEnabled = !busy && relationship.isNotBlank() && gender.isNotBlank(),
                 dismissEnabled = !busy,
             )
         },

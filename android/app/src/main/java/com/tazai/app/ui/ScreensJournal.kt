@@ -90,11 +90,14 @@ fun JournalScreen(
         runCatching { Api.character(character.id) }
             .onSuccess { detail = it }
             .onFailure { showMessage(friendlyError(it, "手账加载失败。")) }
-        launch {
-            runCatching { Api.hearts(character.id) }
-                .onSuccess { list -> heartOpenCount = list.count { it.status == "open" } }
-        }
         loading = false
+    }
+    val heartsVisible = (detail?.modeSwitches
+        ?: com.tazai.app.data.defaultModeSwitches(character.mode)).hearts
+    LaunchedEffect(character.id, heartsVisible) {
+        if (!heartsVisible) return@LaunchedEffect
+        runCatching { Api.hearts(character.id) }
+            .onSuccess { list -> heartOpenCount = list.count { it.status == "open" } }
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -104,36 +107,63 @@ fun JournalScreen(
                 LoadingRow()
             } else {
                 val d = detail
+                // 模式开关决定手账露什么（0.1.18）：一次性剧情默认全关，
+                // 日记卡/这周的生活/共同小事与日记·记忆·心事·纪念日格子
+                // 按开关隐藏；只是不显示，数据不删，开关打开就恢复。
+                // 详情没回先按角色模式预设，避免隐藏项先闪一下。
+                val switches = d?.modeSwitches
+                    ?: com.tazai.app.data.defaultModeSwitches(character.mode)
+                val oneshot = com.tazai.app.data.normalizeCharacterMode(
+                    d?.mode ?: character.mode
+                ) == "oneshot"
                 // 0.0.24 手账详情页重设计：大头像 → 三维卡 → 日记摘录 → 九宫格。
                 JournalHead(character, d)
                 if (d != null) JournalGrowthCard(d)
-                JournalDiaryExcerpt(character, onOpenDiary)
-                LifeLineCard(character, showMessage)
+                if (switches.diary) JournalDiaryExcerpt(character, onOpenDiary)
+                if (switches.weeklyLine || switches.sharedMoments) {
+                    LifeLineCard(
+                        character, showMessage,
+                        showWeekly = switches.weeklyLine,
+                        showShared = switches.sharedMoments,
+                    )
+                }
                 JournalGrid(
-                    listOf(
-                        JournalGridEntry(
-                            "日记", "${character.pronoun}写下的日子",
-                            showDot = character.journalUpdate.contains("日记"),
-                            onClick = onOpenDiary,
-                        ),
-                        JournalGridEntry("记忆", "记得与淡忘", onClick = onOpenMemory),
-                        JournalGridEntry("解锁", "关系的新事", onClick = onOpenUnlock),
-                        JournalGridEntry("世界书", "${character.pronoun}的设定集", onClick = onOpenWorld),
-                        JournalGridEntry(
-                            "心事", "心愿与抱怨",
-                            badgeCount = heartOpenCount,
-                            onClick = onOpenHeart,
-                        ),
-                        JournalGridEntry("纪念日", "你们的日子", onClick = onOpenAnniversaries),
-                        JournalGridEntry(
+                    buildList {
+                        if (switches.diary) add(
+                            JournalGridEntry(
+                                "日记", "${character.pronoun}写下的日子",
+                                showDot = character.journalUpdate.contains("日记"),
+                                onClick = onOpenDiary,
+                            )
+                        )
+                        if (switches.memory) add(
+                            JournalGridEntry("记忆", "记得与淡忘", onClick = onOpenMemory)
+                        )
+                        add(JournalGridEntry("解锁", "关系的新事", onClick = onOpenUnlock))
+                        add(JournalGridEntry(
+                            "世界书", "${character.pronoun}的设定集", onClick = onOpenWorld,
+                        ))
+                        if (switches.hearts) add(
+                            JournalGridEntry(
+                                "心事", "心愿与抱怨",
+                                badgeCount = heartOpenCount,
+                                onClick = onOpenHeart,
+                            )
+                        )
+                        if (!oneshot) add(
+                            JournalGridEntry(
+                                "纪念日", "你们的日子", onClick = onOpenAnniversaries,
+                            )
+                        )
+                        add(JournalGridEntry(
                             "小剧场",
                             if ((d?.stage ?: character.stage) >= 2) "一起演一幕" else "再亲近一点解锁",
                             onClick = onOpenTheater,
-                        ),
-                        JournalGridEntry("状态字段", "剧场状态栏", onClick = onOpenStatusFields),
-                        JournalGridEntry("正则", "只在剧场生效", onClick = onOpenRegex),
-                        JournalGridEntry("角色资料", "名字年龄关系", onClick = onOpenProfile),
-                    ),
+                        ))
+                        add(JournalGridEntry("状态字段", "剧场状态栏", onClick = onOpenStatusFields))
+                        add(JournalGridEntry("正则", "只在剧场生效", onClick = onOpenRegex))
+                        add(JournalGridEntry("角色资料", "名字年龄关系", onClick = onOpenProfile))
+                    },
                 )
                 Spacer(Modifier.height(22.dp))
                 Button(
