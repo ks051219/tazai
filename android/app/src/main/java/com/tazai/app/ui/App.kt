@@ -199,9 +199,13 @@ fun TazaiApp() {
             val crashFile = java.io.File(context.filesDir, "crash.log")
             if (crashFile.exists()) {
                 val trace = crashFile.readText().take(4000)
-                crashFile.delete()
-                if (trace.isNotBlank()) {
-                    Api.logEventAsync("app_crash", "上次闪退堆栈：$trace")
+                // 等日志真写进后端再删文件：旧写法先删再异步记，
+                // 若紧接着又闪退（如启动自动检查更新弹窗崩溃环），
+                // 堆栈可能还没落库就丢了。记失败保留文件下次启动再报。
+                if (trace.isBlank() ||
+                    Api.logEvent("app_crash", "上次闪退堆栈：$trace", maxLength = 4_200)
+                ) {
+                    crashFile.delete()
                 }
             }
         }

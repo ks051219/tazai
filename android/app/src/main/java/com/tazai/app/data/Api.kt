@@ -111,7 +111,7 @@ fun sanitizeLogText(text: String): String {
     out = out.replace(
         Regex(
             """(?i)("?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|""" +
-                """password|passwd|secret|authorization|cookie|pin)"?\s*[:=]\s*)""" +
+                """password|passwd|secret|authorization|cookie|pin)"?\s*(?::|=)\s*)""" +
                 """("[^"]*"|'[^']*'|[^\s,;&}\]]+)"""
         ),
     ) { m -> m.groupValues[1] + "***" }
@@ -954,18 +954,21 @@ object Api {
      * 协程取消不是失败，照常抛出。message 写入前统一脱敏：
      * 调用方传进来的报错详情里可能夹带密钥形状的内容。
      */
-    suspend fun logEvent(event: String, message: String): Unit = withContext(Dispatchers.IO) {
+    suspend fun logEvent(event: String, message: String, maxLength: Int = 1_000): Boolean =
+        withContext(Dispatchers.IO) {
         try {
             request(
                 "POST", "/logs",
                 JSONObject().put("event", event)
-                    .put("message", sanitizeLogText(message).take(1_000)),
+                    .put("message", sanitizeLogText(message).take(maxLength)),
                 timeoutMs = 5_000,
             )
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // 静默：记不上日志不打扰用户。
+            // 静默：记不上日志不打扰用户；返回 false 让闪退留痕等下次再报。
+            false
         }
     }
 

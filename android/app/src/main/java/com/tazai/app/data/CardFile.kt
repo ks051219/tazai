@@ -81,7 +81,8 @@ object CardFile {
         val text = data.optSafeText("description")
             .ifBlank { data.optSafeText("personality") }
         val match = Regex(
-            "(?:性别|gender|sex)\\s*[:：]\\s*([A-Za-z\\u4e00-\\u9fa5]{1,12})",
+            // (?::|：) 不能写 [:：]：安卓 ICU 把 [: 当 POSIX 类会抛错。
+            "(?:性别|gender|sex)\\s*(?::|：)\\s*([A-Za-z\\u4e00-\\u9fa5]{1,12})",
             RegexOption.IGNORE_CASE,
         ).find(text)
         normalizeGender(match?.groupValues?.getOrNull(1).orEmpty())

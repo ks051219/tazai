@@ -133,6 +133,19 @@ class AppUpdateNotesTest {
     }
 
     @Test
+    fun shaAndPackageLinesWithFullWidthColonAreStripped() {
+        // 0.2.3/0.2.6 检查更新闪退回归：安卓 ICU 正则把 [:：] 当 POSIX
+        // 字符类抛 PatternSyntaxException，JVM 单测不复现；此处锁行为，
+        // 写法约束见 AppUpdate.cleanReleaseNotes 内注释。
+        val notes = """
+            - 修复：检查更新不再闪退。
+            SHA-256：01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11
+            安装包：tazai-0.2.9.apk
+        """.trimIndent()
+        assertEquals("- 修复：检查更新不再闪退。", AppUpdate.cleanReleaseNotes(notes))
+    }
+
+    @Test
     fun onlyTechOrEmptyNotesYieldEmpty() {
         assertEquals("", AppUpdate.cleanReleaseNotes(""))
         assertEquals(

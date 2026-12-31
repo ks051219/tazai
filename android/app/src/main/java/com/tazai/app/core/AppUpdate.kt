@@ -119,10 +119,13 @@ object AppUpdate {
         val titleRegex = Regex("""^(《[^》]+》\s*)?$versionRegex\s*([（(·].*)?$""")
         val fingerprintRegex = Regex(
             """([0-9A-Fa-f]{2}:){15,}[0-9A-Fa-f]{2}|\b[0-9A-Fa-f]{40,64}\b""" +
-                """|(?i)SHA-?256\s*[:：]?\s*[0-9A-Fa-f:]{16,}""",
+                // 注意：不能写 [:：]——安卓 ICU 正则把 [: 当 POSIX 字符类
+                // 解析会抛 PatternSyntaxException（0.2.3/0.2.6 检查更新闪退根因，
+                // JVM 单测不复现）。半角/全角冒号一律写 (?::|：)。
+                """|(?i)SHA-?256\s*(?::|：)?\s*[0-9A-Fa-f:]{16,}""",
         )
         val boilerplateRegex = Regex(
-            """^(下载\s*APK|下载后|覆盖安装即可|若提示签名不一致|安装包\s*[:：])""",
+            """^(下载\s*APK|下载后|覆盖安装即可|若提示签名不一致|安装包\s*(?::|：))""",
         )
 
         fun stripMarkdown(text: String): String = text
