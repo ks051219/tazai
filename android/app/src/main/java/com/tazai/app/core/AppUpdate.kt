@@ -252,13 +252,13 @@ object AppUpdate {
         decodeEntities(text)
             .replace(Regex("""(?is)<br\s*/?>"""), "\n")
             .replace(Regex("""(?is)</(p|li|h[1-6])>"""), "\n")
-            .replace(Regex("""(?s)<[^>]+>"""), "")
+            .replace(Regex("""(?s)<[^<>]+>"""), "")
             .lines().map { it.trim() }.filter { it.isNotEmpty() }
             .joinToString("\n")
             .take(2000)
 
     private fun tagValue(block: String, tag: String): String? =
-        Regex("""(?is)<$tag(?:\s[^>]*)?>(.*?)</$tag>""")
+        Regex("""(?is)<$tag(?:\s[^<>]*)?>(.*?)</$tag>""")
             .find(block)?.groupValues?.get(1)
             ?.removePrefix("<![CDATA[")?.removeSuffix("]]>")
             ?.trim()
@@ -412,7 +412,10 @@ object AppUpdate {
         try {
             val status = conn.responseCode
             val text = if (status in 200..299) {
-                conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                // 响应上限 512KB：畸形/超大响应不进正则解析，防卡死与 OOM。
+                val bytes = conn.inputStream.readBytes()
+                if (bytes.size > 512 * 1024) throw IllegalStateException("检查更新失败，稍后再试。")
+                bytes.toString(Charsets.UTF_8)
             } else ""
             return FetchResult(status, text, conn.getHeaderField("ETag") ?: etag)
         } finally {

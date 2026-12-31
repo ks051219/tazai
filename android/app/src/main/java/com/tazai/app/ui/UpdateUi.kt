@@ -1,12 +1,6 @@
 package com.tazai.app.ui
 
 import android.content.Context
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -98,7 +91,7 @@ fun ManualUpdateCheckDialog(onDismiss: () -> Unit) {
         state = UpdateCheckState.Checking
         runCatching { AppUpdate.checkForUpdate(context, forceRefresh = true) }
             .onSuccess { info ->
-                recordLastUpdateCheck(context)
+                runCatching { recordLastUpdateCheck(context) }
                 state = if (info != null) {
                     UpdateCheckState.New(info)
                 } else {
@@ -207,25 +200,9 @@ private fun UpdateIconTile(glyph: String, ok: Boolean = false, warn: Boolean = f
             Modifier.size(62.dp).clip(RoundedCornerShape(20.dp)).background(bg),
             contentAlignment = Alignment.Center,
         ) {
-            if (glyph == "↻") {
-                val transition = rememberInfiniteTransition(label = "updateSpin")
-                val angle by transition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec = infiniteRepeatable(
-                        tween(1000, easing = LinearEasing),
-                        RepeatMode.Restart,
-                    ),
-                    label = "updateSpinAngle",
-                )
-                Text(
-                    glyph, color = fg,
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.rotate(angle),
-                )
-            } else {
-                Text(glyph, color = fg, style = MaterialTheme.typography.headlineMedium)
-            }
+            // 检查中图标静态显示：无限旋转动画是更新弹窗唯一独有元素，
+            // 0.2.3 真机检查更新闪退后先移除，排除动画层嫌疑。
+            Text(glyph, color = fg, style = MaterialTheme.typography.headlineMedium)
         }
     }
 }
@@ -387,7 +364,7 @@ private fun UpdateNewBody(
     }
 
     val notes = remember(info.notes) {
-        AppUpdate.cleanReleaseNotes(info.notes).lines()
+        runCatching { AppUpdate.cleanReleaseNotes(info.notes) }.getOrDefault("").lines()
             .map { it.trim().removePrefix("- ").removePrefix("• ").trim() }
             .filter { it.isNotEmpty() }
     }
