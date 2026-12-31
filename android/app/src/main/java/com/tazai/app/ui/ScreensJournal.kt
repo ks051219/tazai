@@ -72,7 +72,6 @@ fun JournalScreen(
     @Suppress("UNUSED_PARAMETER") onOpenChat: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenWorld: () -> Unit,
-    onOpenProfile: () -> Unit,
     onOpenRegex: () -> Unit,
     onOpenDiary: () -> Unit,
     onOpenStatusFields: () -> Unit,
@@ -80,7 +79,7 @@ fun JournalScreen(
     onOpenTheater: () -> Unit,
     onOpenUnlock: () -> Unit,
     showMessage: (String) -> Unit,
-    @Suppress("UNUSED_PARAMETER") onOpenHeart: () -> Unit = {},
+    onOpenHeart: () -> Unit = {},
 ) {
     var detail by remember { mutableStateOf<CharacterDetail?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -159,9 +158,11 @@ fun JournalScreen(
                             )
                         )
                         add(JournalGridEntry(t("正则"), t("只在剧场生效"), onClick = onOpenRegex))
+                        // 角色资料移出九宫格（改走聊天页右上角更多菜单），
+                        // 这一格给心愿：心事/心愿与纪念物都在心事页。
                         add(
                             JournalGridEntry(
-                                t("角色资料"), t("名字年龄关系"), onClick = onOpenProfile,
+                                t("心愿"), t("心事与纪念"), onClick = onOpenHeart,
                             )
                         )
                     },

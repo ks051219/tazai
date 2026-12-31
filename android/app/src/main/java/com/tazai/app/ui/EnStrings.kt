@@ -617,6 +617,7 @@ val EN_STRINGS: Map<String, String> = mapOf(
     "心情" to "Mood",
     "心事加载失败。" to "Failed to load inner thoughts.",
     "心愿" to "Wishes",
+    "心事与纪念" to "Thoughts & keepsakes",
     "心愿与抱怨" to "Wishes & complaints",
     "心愿纪念物" to "Wish keepsake",
     "忘了口令，这份文件就再也打不开了，没有找回办法，请记牢。" to "If you forget the passphrase, this file can never be opened again. There's no way to recover it, so keep it safe.",

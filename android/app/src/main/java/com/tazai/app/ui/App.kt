@@ -600,6 +600,7 @@ fun TazaiApp() {
                                 },
                                 showMessage = ::showMessage,
                                 onOpenHeart = { navigate(Route.Heart(r.character)) },
+                                onOpenProfile = { navigate(Route.Profile(r.character)) },
                             )
 
                             is Route.Theater -> TheaterScreen(
@@ -614,7 +615,6 @@ fun TazaiApp() {
                                 onOpenChat = { navigate(Route.Chat(r.character)) },
                                 onOpenMemory = { navigate(Route.Memory(r.character)) },
                                 onOpenWorld = { navigate(Route.World(r.character)) },
-                                onOpenProfile = { navigate(Route.Profile(r.character)) },
                                 onOpenRegex = { navigate(Route.Regex(r.character)) },
                                 onOpenDiary = { navigate(Route.Diary(r.character)) },
                                 onOpenStatusFields = {

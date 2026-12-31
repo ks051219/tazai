@@ -124,6 +124,7 @@ fun ChatScreen(
     onNeedModelSettings: () -> Unit,
     showMessage: (String) -> Unit,
     onOpenHeart: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
 ) {
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var loading by remember { mutableStateOf(true) }
@@ -340,6 +341,7 @@ fun ChatScreen(
             onOpenTheater = { onOpenTheater() },
             onClearMessages = { clearDialog = true },
             onOpenHeart = onOpenHeart,
+            onOpenProfile = onOpenProfile,
         )
 
         Box(Modifier.weight(1f)) {
@@ -648,6 +650,7 @@ private fun ChatHeader(
     onOpenTheater: () -> Unit,
     onClearMessages: () -> Unit = {},
     onOpenHeart: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
 ) {
     var heartOpen by remember(character.id) { mutableStateOf(0) }
     LaunchedEffect(character.id) {
@@ -715,6 +718,10 @@ private fun ChatHeader(
                     ThemedMenuItem("📖", "${character.name}的手账") {
                         onMenuOpenChange(false)
                         onOpenJournal()
+                    },
+                    ThemedMenuItem("👤", t("角色资料")) {
+                        onMenuOpenChange(false)
+                        onOpenProfile()
                     },
                     ThemedMenuItem("🎭", t("进入小剧场")) {
                         onMenuOpenChange(false)
