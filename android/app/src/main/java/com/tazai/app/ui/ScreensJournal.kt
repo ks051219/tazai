@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.tazai.app.data.Api
 import com.tazai.app.data.CharacterDetail
@@ -43,6 +45,8 @@ import com.tazai.app.data.MemoryGroups
 import com.tazai.app.data.MemoryItem
 import com.tazai.app.data.WorldEntry
 import com.tazai.app.data.addressTermInputValue
+import com.tazai.app.data.characterModeLabel
+import com.tazai.app.data.normalizeCharacterMode
 import com.tazai.app.data.cleanCharacterSummary
 import com.tazai.app.data.mergeOpenings
 import com.tazai.app.data.openingUpdateFields
@@ -865,6 +869,12 @@ private fun WorldEntryEditor(
     )
 }
 
+/**
+ * 角色资料页（照设计稿五区折叠重排）：基本 / 相处方式 / TA 怎么叫你 /
+ * 设定与开场 / 危险区，默认只展开「基本」，多区可同时展开，
+ * 收起时摘要行报当前值；保存常驻底部。只重排界面，字段与保存逻辑不变。
+ * 一次性剧情时称呼区隐藏填写、明示默认 {{user}}，原称呼值保留不丢。
+ */
 @Composable
 fun ProfileScreen(
     character: CharacterItem,
@@ -901,6 +911,24 @@ fun ProfileScreen(
     var showDescription by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    // 五区折叠：默认只展开「基本」。
+    var expandedSections by remember { mutableStateOf(setOf("basic")) }
+    // 加载完成时的字段快照，与当前值比对得出「有修改，还没保存」。
+    var savedSnapshot by remember { mutableStateOf<String?>(null) }
+
+    fun snapshot(): String = listOf(
+        name, age, summary, description, relationship, gender, avatarPath, city,
+        useSystemPrompt.toString(), usePostHistory.toString(), theaterPrompt, metDate,
+        addressTerms.joinToString(""), mode, modeSwitches.toString(),
+    ).joinToString("")
+
+    fun toggleSection(key: String) {
+        expandedSections = if (key in expandedSections) {
+            expandedSections - key
+        } else {
+            expandedSections + key
+        }
+    }
 
     LaunchedEffect(character.id) {
         runCatching { Api.character(character.id) }
@@ -924,6 +952,7 @@ fun ProfileScreen(
                 mode = d.mode
                 modeSwitches = d.modeSwitches
                 openings = mergeOpenings(d.theaterOpening, d.alternateGreetings)
+                savedSnapshot = snapshot()
             }
             .onFailure { showMessage(friendlyError(it, "资料加载失败。")) }
     }
@@ -959,199 +988,346 @@ fun ProfileScreen(
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        item {
-            ScreenHeader("角色资料", "", onBack)
-            if (detail == null) {
-                LoadingRow()
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(name.ifBlank { character.name }, avatarPath, size = 72)
-                    Spacer(Modifier.width(16.dp))
-                    OutlinedButton(
-                        onClick = {
-                            if (!pickingAvatar) {
-avatarPicker()
-                            }
-                        },
-                        enabled = !pickingAvatar,
-                    ) {
-                        Text(if (pickingAvatar) "读取中…" else "换头像")
-                    }
+    fun saveProfile() {
+        if (name.isBlank()) { showMessage("名字不能为空。"); return }
+        if (relationship.isBlank()) {
+            showMessage("选一下你们的关系，或者填一个自定义关系。")
+            return
+        }
+        saving = true
+        val fields = JSONObject()
+            .put("name", name.trim())
+            .put("summary", summary.trim())
+            .put("description", description.trim())
+            .put("relationship", relationship.trim())
+            .put("gender", gender)
+            .put("avatar_path", avatarPath)
+            .put("city", city.trim())
+            .put("use_card_system_prompt", useSystemPrompt)
+            .put("use_card_post_history", usePostHistory)
+            .put("met_date", metDate.trim())
+            .put("theater_prompt", theaterPrompt)
+            // 一次性剧情只是隐藏填写，称呼原值照常提交，切回不丢。
+            .put(
+                "address_terms_by_stage",
+                org.json.JSONArray(addressTerms.map { it.trim() }),
+            )
+            .put("mode", com.tazai.app.data.normalizeCharacterMode(mode))
+            .put("mode_switches", modeSwitches.toJson())
+        age.toIntOrNull()?.let { fields.put("age", it) }
+        scope.launch {
+            runCatching { Api.updateCharacter(character.id, fields) }
+                .onSuccess {
+                    savedSnapshot = snapshot()
+                    showMessage("保存好了。")
+                    onSaved()
                 }
-                Spacer(Modifier.height(10.dp))
-                LabeledField("名字", name, { name = it })
-                AgeGenderRow(
-                    ageLabel = "年龄",
-                    age = age,
-                    onAgeChange = { age = it },
-                    gender = gender,
-                    onGenderChange = { gender = it },
-                )
-                LabeledField("一句话简介", summary, { summary = it })
-                LabeledField("${character.pronoun}所在的城市（可选）", city, { city = it },
-                    "比如：杭州。填了${character.pronoun}会知道那边的天气")
-                LabeledField(
-                    "相识日期（可选）", metDate, { metDate = it },
-                    if (detail?.daysTogether != null) {
-                        "现在显示相识第 ${detail?.daysTogether} 天。恋人等关系可填你们相识那天（如 2025-06-01），清空按建档日算"
-                    } else {
-                        "比如：2025-06-01。恋人等关系可填你们相识那天；不填按建档日算"
-                    },
-                )
-                Spacer(Modifier.height(10.dp))
-                RelationshipPicker(relationship) { relationship = it }
-                Spacer(Modifier.height(10.dp))
-                ModePicker(
-                    mode, modeSwitches,
-                    { m, sw -> mode = m; modeSwitches = sw },
-                    showSwitches = true,
-                )
-                AddressTermsByStageField(
-                    pronoun = pronounForGender(gender),
-                    values = addressTerms,
-                    autoValues = detail?.addressTermsAuto ?: List(5) { "你" },
-                    currentStage = detail?.stage ?: character.stage,
-                    onChange = { addressTerms = it },
-                )
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    Modifier.fillMaxWidth().clickable { showDescription = !showDescription }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("长设定", style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f))
-                    Text(if (showDescription) "收起" else "展开", color = Palette.Accent)
-                }
-                if (showDescription) {
-                    LabeledField(
-                        "完整设定", description, { description = it },
-                        singleLine = false, minLines = 6,
-                    )
+                .onFailure { showMessage(friendlyError(it, "保存失败。")) }
+            saving = false
+        }
+    }
+
+    val modeLabel = characterModeLabel(mode)
+    val oneshot = normalizeCharacterMode(mode) == "oneshot"
+    val meetDays = profileMeetDays(metDate, detail?.daysTogether)
+    val dirty = detail != null && savedSnapshot != null && snapshot() != savedSnapshot
+
+    Column(Modifier.fillMaxSize().imePadding()) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)
+        ) {
+            item {
+                ProfileHeader(modeLabel, onBack)
+                if (detail == null) {
+                    LoadingRow()
                 } else {
-                    Text(
-                        cleanCharacterSummary("", description).take(60)
-                            .ifBlank { "还没有长设定。" },
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                    ProfileIdentityCard(
+                        name = name.ifBlank { character.name },
+                        avatarPath = avatarPath,
+                        relationship = relationship,
+                        modeLabel = modeLabel,
+                        daysTogether = meetDays,
                     )
+                    Spacer(Modifier.height(12.dp))
                 }
-                val d = detail
-                if (d != null && (d.cardSystemPromptLen > 0 || d.cardPostHistoryLen > 0 ||
-                        d.cardSystemPromptOriginal.isNotBlank() || d.cardPostHistoryOriginal.isNotBlank())) {
-                    Spacer(Modifier.height(14.dp))
-                    Text("角色卡指令", style = MaterialTheme.typography.titleMedium)
-                    if (d.cardSystemPromptLen > 0 || d.cardSystemPromptOriginal.isNotBlank()) {
-                        SwitchRow(
-                            title = "启用卡内系统提示词",
-                            hint = "导入时带进来的指令（${d.cardSystemPrompt.length} 字），关掉就不带。点下面可看全文、改、恢复原版。",
-                            checked = useSystemPrompt,
-                        ) { useSystemPrompt = it }
-                        TextButton(onClick = { editingPrompt = "system" }) {
-                            Text("查看/编辑系统提示词原文")
-                        }
-                    }
-                    if (d.cardPostHistoryLen > 0 || d.cardPostHistoryOriginal.isNotBlank()) {
-                        SwitchRow(
-                            title = "启用卡内历史后指令",
-                            hint = "每轮对话最后追加（${d.cardPostHistory.length} 字），影响力很强。点下面可看全文、改、恢复原版。",
-                            checked = usePostHistory,
-                        ) { usePostHistory = it }
-                        TextButton(onClick = { editingPrompt = "post" }) {
-                            Text("查看/编辑历史后指令原文")
-                        }
-                    }
-                }
-                TheaterPromptField(
-                    value = theaterPrompt,
-                    sourceLabel = theaterPromptSourceLabel(
-                        theaterPrompt, detail?.cardPostHistoryOriginal ?: "",
-                    ),
-                    onChange = { theaterPrompt = it },
-                )
-                OpeningsSection(
-                    openings = openings,
-                    saving = openingsSaving,
-                    onSave = { newOpenings, done ->
-                        if (openingsSaving) {
-                            done(false)
-                        } else {
-                            openingsSaving = true
-                            scope.launch {
-                                runCatching {
-                                    Api.updateCharacter(
-                                        character.id, openingUpdateFields(newOpenings),
-                                    )
-                                }.onSuccess { updated ->
-                                    // 以后端返回为准（删主开场后备选顶上的结果也在里面）；
-                                    // 不动称呼输入框，用户未保存的手动称呼不被冲掉。
-                                    detail = updated
-                                    openings = mergeOpenings(
-                                        updated.theaterOpening, updated.alternateGreetings,
-                                    )
-                                    showMessage("开场白保存好了。")
-                                    done(true)
-                                }.onFailure {
-                                    showMessage(friendlyError(it, "开场白保存失败。"))
-                                    done(false)
-                                }
-                                openingsSaving = false
+            }
+            if (detail != null) {
+                item {
+                    ProfileSection(
+                        icon = "资",
+                        title = "基本",
+                        summary = profileBasicSummary(name, age, gender, city),
+                        expanded = "basic" in expandedSections,
+                        onToggle = { toggleSection("basic") },
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(name.ifBlank { character.name }, avatarPath, size = 52)
+                            Spacer(Modifier.width(14.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    if (!pickingAvatar) {
+                                        avatarPicker()
+                                    }
+                                },
+                                enabled = !pickingAvatar,
+                            ) {
+                                Text(if (pickingAvatar) "读取中…" else "换头像")
                             }
                         }
-                    },
-                )
-                LayersSection(character.id, showMessage)
-                Spacer(Modifier.height(22.dp))
-                Button(
-                    onClick = {
-                        if (name.isBlank()) { showMessage("名字不能为空。"); return@Button }
-                        if (relationship.isBlank()) {
-                            showMessage("选一下你们的关系，或者填一个自定义关系。")
-                            return@Button
-                        }
-                        saving = true
-                        val fields = JSONObject()
-                            .put("name", name.trim())
-                            .put("summary", summary.trim())
-                            .put("description", description.trim())
-                            .put("relationship", relationship.trim())
-                            .put("gender", gender)
-                            .put("avatar_path", avatarPath)
-                            .put("city", city.trim())
-                            .put("use_card_system_prompt", useSystemPrompt)
-                            .put("use_card_post_history", usePostHistory)
-                            .put("met_date", metDate.trim())
-                            .put("theater_prompt", theaterPrompt)
-                            .put(
-                                "address_terms_by_stage",
-                                org.json.JSONArray(addressTerms.map { it.trim() }),
-                            )
-                            .put("mode", com.tazai.app.data.normalizeCharacterMode(mode))
-                            .put("mode_switches", modeSwitches.toJson())
-                        age.toIntOrNull()?.let { fields.put("age", it) }
-                        scope.launch {
-                            runCatching { Api.updateCharacter(character.id, fields) }
-                                .onSuccess { showMessage("保存好了。"); onSaved() }
-                                .onFailure { showMessage(friendlyError(it, "保存失败。")) }
-                            saving = false
-                        }
-                    },
-                    enabled = !saving,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text("保存") }
-                ResetCharacterSection(
-                    character = character,
-                    onReset = { onSaved() },
-                    showMessage = showMessage,
-                )
-                Spacer(Modifier.height(18.dp))
-                TextButton(onClick = { confirmDelete = true }) {
-                    Text("删除角色", color = Palette.Danger)
+                        Spacer(Modifier.height(6.dp))
+                        LabeledField("名字", name, { name = it })
+                        AgeGenderRow(
+                            ageLabel = "年龄",
+                            age = age,
+                            onAgeChange = { age = it },
+                            gender = gender,
+                            onGenderChange = { gender = it },
+                        )
+                        LabeledField(
+                            "一句话简介", summary, { summary = it },
+                            singleLine = false, minLines = 2,
+                        )
+                        LabeledField(
+                            "${character.pronoun}所在的城市（可选）", city, { city = it },
+                            "比如：杭州。填了${character.pronoun}会知道那边的天气",
+                        )
+                        LabeledField(
+                            "相识日期（可选）", metDate, { metDate = it },
+                            "比如：2025-06-01",
+                        )
+                        Text(
+                            if (meetDays != null) {
+                                "现在显示相识第 $meetDays 天。清空则按建档日算。"
+                            } else {
+                                "恋人等关系可填你们相识那天，清空按建档日算。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Palette.Muted,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
-                Spacer(Modifier.height(32.dp))
+                item {
+                    ProfileSection(
+                        icon = "伴",
+                        title = "相处方式",
+                        summary = profileModeSummary(relationship, mode, modeSwitches),
+                        expanded = "mode" in expandedSections,
+                        onToggle = { toggleSection("mode") },
+                    ) {
+                        RelationshipPicker(relationship) { relationship = it }
+                        Spacer(Modifier.height(14.dp))
+                        ModePicker(
+                            mode, modeSwitches,
+                            { m, sw -> mode = m; modeSwitches = sw },
+                            showSwitches = true,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                item {
+                    ProfileSection(
+                        icon = "唤",
+                        title = "TA 怎么叫你",
+                        summary = profileCallSummary(
+                            mode, addressTerms,
+                            detail?.addressTermsAuto ?: List(5) { "你" },
+                            detail?.stage ?: character.stage,
+                        ),
+                        expanded = "call" in expandedSections,
+                        onToggle = { toggleSection("call") },
+                    ) {
+                        if (oneshot) {
+                            ProfileOneshotCallNotice()
+                        } else {
+                            AddressTermsByStageField(
+                                pronoun = pronounForGender(gender),
+                                values = addressTerms,
+                                autoValues = detail?.addressTermsAuto ?: List(5) { "你" },
+                                currentStage = detail?.stage ?: character.stage,
+                                onChange = { addressTerms = it },
+                                showTitle = false,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                item {
+                    ProfileSection(
+                        icon = "设",
+                        title = "设定与开场",
+                        summary = profileSettingSummary(
+                            description, theaterPrompt, openings.size,
+                        ),
+                        expanded = "setting" in expandedSections,
+                        onToggle = { toggleSection("setting") },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { showDescription = !showDescription }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "长设定",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (description.isBlank()) {
+                                    "还没有长设定"
+                                } else {
+                                    "共 ${description.trim().length} 字"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Palette.Muted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                if (showDescription) "收起" else "展开",
+                                color = Palette.Accent,
+                            )
+                        }
+                        if (showDescription) {
+                            LabeledField(
+                                "完整设定", description, { description = it },
+                                "性格、经历、说话习惯……写在这里，日常和剧场都会带上。",
+                                singleLine = false, minLines = 6,
+                            )
+                        } else {
+                            Text(
+                                cleanCharacterSummary("", description).take(60)
+                                    .ifBlank { "还没有长设定。" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Palette.Muted,
+                            )
+                        }
+                        val d = detail
+                        if (d != null && (d.cardSystemPromptLen > 0 ||
+                                d.cardPostHistoryLen > 0 ||
+                                d.cardSystemPromptOriginal.isNotBlank() ||
+                                d.cardPostHistoryOriginal.isNotBlank())
+                        ) {
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                "角色卡指令",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            if (d.cardSystemPromptLen > 0 ||
+                                d.cardSystemPromptOriginal.isNotBlank()
+                            ) {
+                                SwitchRow(
+                                    title = "启用卡内系统提示词",
+                                    hint = "导入时带进来的指令（${d.cardSystemPrompt.length} 字），关掉就不带。点下面可看全文、改、恢复原版。",
+                                    checked = useSystemPrompt,
+                                ) { useSystemPrompt = it }
+                                TextButton(onClick = { editingPrompt = "system" }) {
+                                    Text("查看/编辑系统提示词原文")
+                                }
+                            }
+                            if (d.cardPostHistoryLen > 0 ||
+                                d.cardPostHistoryOriginal.isNotBlank()
+                            ) {
+                                SwitchRow(
+                                    title = "启用卡内历史后指令",
+                                    hint = "每轮对话最后追加（${d.cardPostHistory.length} 字），影响力很强。点下面可看全文、改、恢复原版。",
+                                    checked = usePostHistory,
+                                ) { usePostHistory = it }
+                                TextButton(onClick = { editingPrompt = "post" }) {
+                                    Text("查看/编辑历史后指令原文")
+                                }
+                            }
+                        }
+                        TheaterPromptField(
+                            value = theaterPrompt,
+                            sourceLabel = theaterPromptSourceLabel(
+                                theaterPrompt, detail?.cardPostHistoryOriginal ?: "",
+                            ),
+                            onChange = { theaterPrompt = it },
+                        )
+                        OpeningsSection(
+                            openings = openings,
+                            saving = openingsSaving,
+                            onSave = { newOpenings, done ->
+                                if (openingsSaving) {
+                                    done(false)
+                                } else {
+                                    openingsSaving = true
+                                    scope.launch {
+                                        runCatching {
+                                            Api.updateCharacter(
+                                                character.id,
+                                                openingUpdateFields(newOpenings),
+                                            )
+                                        }.onSuccess { updated ->
+                                            // 以后端返回为准（删主开场后备选顶上的结果也在里面）；
+                                            // 不动称呼输入框，用户未保存的手动称呼不被冲掉。
+                                            detail = updated
+                                            openings = mergeOpenings(
+                                                updated.theaterOpening,
+                                                updated.alternateGreetings,
+                                            )
+                                            showMessage("开场白保存好了。")
+                                            done(true)
+                                        }.onFailure {
+                                            showMessage(
+                                                friendlyError(it, "开场白保存失败。")
+                                            )
+                                            done(false)
+                                        }
+                                        openingsSaving = false
+                                    }
+                                }
+                            },
+                        )
+                        LayersSection(character.id, showMessage)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                item {
+                    ProfileSection(
+                        icon = "危",
+                        title = "危险区",
+                        summary = "重置经历 / 删除角色 · 默认收起",
+                        expanded = "danger" in expandedSections,
+                        onToggle = { toggleSection("danger") },
+                        danger = true,
+                    ) {
+                        Text(
+                            "重置后${name.ifBlank { character.name }}像刚住进来一样：" +
+                                "设定还在，经历清零。删除则连设定一起没了。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Palette.Muted,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        ResetCharacterSection(
+                            character = character,
+                            onReset = { onSaved() },
+                            showMessage = showMessage,
+                            embedded = true,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "删除角色",
+                                color = Palette.Danger,
+                                textDecoration = TextDecoration.Underline,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                }
             }
         }
+        ProfileSaveBar(
+            dirty = dirty,
+            saving = saving,
+            enabled = detail != null,
+            onSave = { saveProfile() },
+        )
     }
 
     val editing = editingPrompt

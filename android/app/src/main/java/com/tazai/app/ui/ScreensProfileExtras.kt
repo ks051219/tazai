@@ -1,12 +1,28 @@
 package com.tazai.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -17,12 +33,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tazai.app.data.ModeSwitches
+import com.tazai.app.data.characterModeLabel
 import com.tazai.app.data.friendlyError
-import com.tazai.app.data.openingPreview
+import com.tazai.app.data.normalizeCharacterMode
 import kotlinx.coroutines.launch
 import com.tazai.app.data.removeOpening
 import com.tazai.app.data.replaceOpening
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 /**
  * 资料页「她怎么叫你」（0.1.4，C批）：手动称呼输入。
@@ -58,10 +83,14 @@ fun AddressTermsByStageField(
     autoValues: List<String>,
     currentStage: Int,
     onChange: (List<String>) -> Unit,
+    // 资料页五区版：区标题已写「TA 怎么叫你」，区内不再重复标题。
+    showTitle: Boolean = true,
 ) {
-    Spacer(Modifier.height(10.dp))
-    Text("${pronoun}怎么叫你", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(4.dp))
+    if (showTitle) {
+        Spacer(Modifier.height(10.dp))
+        Text("${pronoun}怎么叫你", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+    }
     Text(
         "每个关系阶段可以填一个称呼，到了那个阶段自动换；留空就用自动的（灰字是自动值）。",
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
@@ -78,11 +107,10 @@ fun AddressTermsByStageField(
 }
 
 /**
- * 资料页「开场白」管理区（0.1.4，C批）：主开场 + 备选逐条列出，
- * 每条可编辑全文、可删除；编辑/删除确认后经 onSave 全量提交
- * （theater_opening + alternate_greetings），成功才关弹窗。
- * 这是用户自己的数据，剧场级开场也直接显示全文、不做遮蔽
- * （遮蔽只在选幕预览）。独立子 Composable，避免资料页方法寄存器膨胀。
+ * 资料页「开场白」管理区（0.1.4，C批；五区重排改紧凑行）：主开场 + 备选
+ * 逐条列标题与字数，默认露 3 条；每条可编辑全文、可删除，也可新增，
+ * 确认后经 onSave 全量提交（theater_opening + alternate_greetings），
+ * 成功才关弹窗。独立子 Composable，避免资料页方法寄存器膨胀。
  */
 @Composable
 fun OpeningsSection(
@@ -92,9 +120,18 @@ fun OpeningsSection(
 ) {
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var deletingIndex by remember { mutableStateOf<Int?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var showAll by remember { mutableStateOf(false) }
 
     Spacer(Modifier.height(14.dp))
-    Text("开场白", style = MaterialTheme.typography.titleMedium)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("开场白", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "共 ${openings.size} 条",
+            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+        )
+    }
     Spacer(Modifier.height(4.dp))
     Text(
         "进小剧场选幕时可以选的开场。点「编辑」看全文、改全文；删掉的选幕时就不会再出现。",
@@ -110,13 +147,22 @@ fun OpeningsSection(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
     } else {
-        openings.forEachIndexed { index, text ->
-            PaperCard(onClick = if (saving) null else ({ editingIndex = index })) {
+        // 设计稿紧凑行：只露标题与字数，不铺内容预览；默认 3 条。
+        val visibleCount = if (showAll) openings.size else minOf(3, openings.size)
+        openings.take(visibleCount).forEachIndexed { index, text ->
+            PaperCard(
+                onClick = if (saving) null else ({ editingIndex = index }),
+                contentPadding = 14.dp,
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (index == 0) "开场白 1（主开场）" else "开场白 ${index + 1}",
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${text.length} 字",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                     TextButton(
                         onClick = { editingIndex = index },
@@ -127,14 +173,43 @@ fun OpeningsSection(
                         enabled = !saving,
                     ) { Text("删除", color = Palette.Danger) }
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        if (openings.size > 3) {
+            OutlinedButton(
+                onClick = { showAll = !showAll },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(
-                    openingPreview(text),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Palette.Ink.copy(alpha = 0.78f),
+                    if (showAll) "收起，只看前 3 条" else "展开全部 ${openings.size} 条",
+                    color = Palette.Muted,
                 )
             }
             Spacer(Modifier.height(10.dp))
         }
+    }
+    OutlinedButton(
+        onClick = { adding = true },
+        enabled = !saving,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("＋ 新增开场白", color = Palette.Accent, fontWeight = FontWeight.Bold) }
+
+    if (adding) {
+        OpeningEditorDialog(
+            title = "新增开场白",
+            initial = "",
+            saving = saving,
+            onDismiss = { if (!saving) adding = false },
+            onSave = { text ->
+                onSave(openings + text) { ok ->
+                    if (ok) {
+                        adding = false
+                        showAll = true
+                    }
+                }
+            },
+        )
     }
 
     val editing = editingIndex
@@ -380,5 +455,306 @@ fun LayersSection(characterId: Long, showMessage: (String) -> Unit) {
                 TextButton(onClick = { editing = null }) { Text("取消") }
             },
         )
+    }
+}
+
+/**
+ * 角色资料页五区折叠（照设计稿重排）：基本 / 相处方式 / TA 怎么叫你 /
+ * 设定与开场 / 危险区。默认只展开「基本」，多区可同时展开；
+ * 收起时标题下摘要行报当前值，展开时摘要隐藏。只重排界面，不改字段与数据。
+ */
+
+/** 「基本」摘要：名字 · 年龄 · 性别 · 城市（未填城市明示）。 */
+fun profileBasicSummary(name: String, age: String, gender: String, city: String): String =
+    listOf(
+        name.trim().ifBlank { "未命名" },
+        age.trim().takeIf { it.isNotBlank() }?.let { "$it 岁" } ?: "",
+        gender.trim(),
+        city.trim().ifBlank { "未填城市" },
+    ).filter { it.isNotBlank() }.joinToString(" · ")
+
+/** 「相处方式」摘要：关系 · 模式 · 单项开关开几项（界面露出的 7 项）。 */
+fun profileModeSummary(relationship: String, mode: String, switches: ModeSwitches): String {
+    val onCount = listOf(
+        switches.proactive, switches.memory, switches.diary, switches.growth,
+        switches.randomEvents, switches.weeklyLine, switches.sharedMoments,
+    ).count { it }
+    return listOf(
+        relationship.trim().ifBlank { "未选关系" },
+        characterModeLabel(mode),
+        "单项开关开 $onCount/7",
+    ).joinToString(" · ")
+}
+
+/**
+ * 「TA 怎么叫你」摘要：一次性剧情明示默认 {{user}}、不用填；
+ * 其余报已填阶段数与当前阶段实际称呼（手填优先，留空用自动值）。
+ */
+fun profileCallSummary(
+    mode: String,
+    values: List<String>,
+    autoValues: List<String>,
+    currentStage: Int,
+): String {
+    if (normalizeCharacterMode(mode) == "oneshot") {
+        return "一次性剧情 · 默认 {{user}}，不用填"
+    }
+    val filled = values.count { it.isNotBlank() }
+    val current = values.getOrElse(currentStage) { "" }.trim()
+        .ifBlank { autoValues.getOrElse(currentStage) { "你" } }
+    return if (filled > 0) {
+        "已填 $filled/5 个阶段 · 当前叫你「$current」"
+    } else {
+        "全部自动 · 当前叫你「$current」"
+    }
+}
+
+/** 「设定与开场」摘要：长设定字数 · 剧场提示词 · 开场白条数。 */
+fun profileSettingSummary(
+    description: String,
+    theaterPrompt: String,
+    openingsCount: Int,
+): String {
+    val longLen = description.trim().length
+    return "长设定" + (if (longLen > 0) " $longLen 字" else "未填") +
+        " · 剧场提示词" + (if (theaterPrompt.isNotBlank()) "已填" else "未填") +
+        " · 开场白 $openingsCount 条"
+}
+
+/** 相识天数：填了相识日期按日期算（当天为第 1 天），没填用后端建档日天数。 */
+fun profileMeetDays(metDate: String, fallbackDays: Int?): Int? {
+    val raw = metDate.trim()
+    if (raw.isBlank()) return fallbackDays
+    val parsed = runCatching { LocalDate.parse(raw) }.getOrNull() ?: return fallbackDays
+    val diff = ChronoUnit.DAYS.between(parsed, LocalDate.now())
+    return if (diff >= 0) (diff + 1).toInt() else fallbackDays
+}
+
+/** 资料页顶栏：返回 + 标题 + 右侧当前模式徽标（照设计稿）。 */
+@Composable
+fun ProfileHeader(modeLabel: String, onBack: () -> Unit) {
+    Spacer(Modifier.height(24.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "‹",
+            style = MaterialTheme.typography.headlineMedium,
+            color = Palette.Accent,
+            modifier = Modifier.clickable { onBack() }.padding(end = 12.dp),
+        )
+        Text(
+            "角色资料",
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            Modifier.clip(RoundedCornerShape(999.dp))
+                .background(Palette.AccentSoft)
+                .border(1.dp, Palette.Accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Text(
+                modeLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.Accent,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+}
+
+/** 顶部身份卡：头像 + 名字 + 关系 / 模式 / 相识天数，随编辑实时变。 */
+@Composable
+fun ProfileIdentityCard(
+    name: String,
+    avatarPath: String,
+    relationship: String,
+    modeLabel: String,
+    daysTogether: Int?,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Palette.Card)
+            .border(1.dp, Palette.Line, RoundedCornerShape(20.dp))
+            .padding(horizontal = 15.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(name, avatarPath, size = 48)
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                name.ifBlank { "未命名" },
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                color = Palette.Ink,
+            )
+            val sub = listOf(
+                relationship.trim(),
+                modeLabel,
+                daysTogether?.let { "相识第 $it 天" } ?: "",
+            ).filter { it.isNotBlank() }.joinToString(" · ")
+            if (sub.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(sub, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            }
+        }
+    }
+}
+
+/** 五区折叠壳：图标字 + 标题 + 摘要行（收起时）+ 箭头；点标题展开/收起。 */
+@Composable
+fun ProfileSection(
+    icon: String,
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    danger: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(20.dp)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "profileSectionChevron",
+    )
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(if (danger) Palette.Danger.copy(alpha = 0.05f) else Palette.Card)
+            .border(
+                1.dp,
+                if (danger) Palette.Danger.copy(alpha = 0.45f) else Palette.Line,
+                shape,
+            )
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { onToggle() }
+                .heightIn(min = 58.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (danger) Palette.Danger.copy(alpha = 0.14f)
+                        else Palette.AccentSoft
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    icon,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (danger) Palette.Danger else Palette.Accent,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (danger) Palette.Danger else Palette.Ink,
+                )
+                if (!expanded && summary.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Palette.Muted,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "⌄",
+                fontSize = 20.sp,
+                color = Palette.Muted,
+                modifier = Modifier.rotate(chevronRotation),
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column {
+                HorizontalDivider(color = Palette.Line.copy(alpha = 0.7f))
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+/** 一次性剧情称呼说明：填写框隐藏，明示默认 {{user}}，切回后原值还在。 */
+@Composable
+fun ProfileOneshotCallNotice() {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Palette.AccentSoft)
+            .border(1.dp, Palette.Accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 15.dp, vertical = 14.dp)
+    ) {
+        Text(
+            "一次性剧情，不用填称呼",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            color = Palette.Ink,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "TA 会默认用 {{user}} 称呼你。切回「长期养成」或「轻陪伴」后，" +
+                "这里恢复填写，之前填过的称呼也还在。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.Ink,
+        )
+    }
+}
+
+/** 常驻底部保存栏：左侧报有没有未保存修改，右侧保存按钮。 */
+@Composable
+fun ProfileSaveBar(
+    dirty: Boolean,
+    saving: Boolean,
+    enabled: Boolean,
+    onSave: () -> Unit,
+) {
+    Column {
+        HorizontalDivider(color = Palette.Line)
+        Row(
+            Modifier.fillMaxWidth()
+                .background(Palette.Card.copy(alpha = 0.96f))
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                when {
+                    saving -> "保存中…"
+                    dirty -> "有修改，还没保存"
+                    else -> "没有未保存的修改"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (dirty && !saving) Palette.Accent else Palette.Muted,
+                fontWeight = if (dirty && !saving) FontWeight.Bold else FontWeight.Normal,
+                modifier = Modifier.width(86.dp),
+            )
+            Button(
+                onClick = onSave,
+                enabled = enabled && !saving,
+                modifier = Modifier.weight(1f).height(52.dp),
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
+            ) {
+                Text(
+                    if (saving) "保存中…" else "保存",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+        }
     }
 }

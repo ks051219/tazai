@@ -98,25 +98,33 @@ fun ResetCharacterSection(
     character: CharacterItem,
     onReset: () -> Unit,
     showMessage: (String) -> Unit,
+    // 资料页五区版：已在「危险区」折叠区内，只出按钮，不再套一层框与标题。
+    embedded: Boolean = false,
 ) {
     var confirm by remember { mutableStateOf(false) }
-    Spacer(Modifier.height(26.dp))
-    Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .border(1.dp, Palette.Danger.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
-            .background(Palette.Danger.copy(alpha = 0.05f))
-            .padding(18.dp)
-    ) {
-        Column {
-            Text("危险区", style = MaterialTheme.typography.titleMedium, color = Palette.Danger)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "重置后${character.name}像刚住进来一样，设定还在，经历清零。",
-                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
-            )
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) {
-                Text("重置这个角色", color = Palette.Danger)
+    if (embedded) {
+        OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("重置这个角色", color = Palette.Danger)
+        }
+    } else {
+        Spacer(Modifier.height(26.dp))
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                .border(1.dp, Palette.Danger.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                .background(Palette.Danger.copy(alpha = 0.05f))
+                .padding(18.dp)
+        ) {
+            Column {
+                Text("危险区", style = MaterialTheme.typography.titleMedium, color = Palette.Danger)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "重置后${character.name}像刚住进来一样，设定还在，经历清零。",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("重置这个角色", color = Palette.Danger)
+                }
             }
         }
     }

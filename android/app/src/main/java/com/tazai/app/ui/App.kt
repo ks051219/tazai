@@ -92,6 +92,7 @@ fun TazaiApp() {
     var route by remember { mutableStateOf<Route>(Route.Tabs) }
     // 返回栈（0.0.19）：记住从哪来，返回就回哪去。
     // 聊天→手账返回回聊天；底部导航→手账返回回列表；手账→剧场返回回手账。
+    // 例外：聊天页本身返回只回对话列表（见 goBack），不按来源栈退。
     var backStack by remember { mutableStateOf<List<Route>>(emptyList()) }
     // 应用锁：设过 PIN 且超过自动锁定宽限才锁屏（0.1.17：切后台时刻
     // 落盘，进程被杀冷启动也按真实后台时长判断，未满宽限不重锁）。
@@ -319,7 +320,20 @@ fun TazaiApp() {
     }
 
     // 返回：弹栈回来源页；栈空回底部导航并刷新角色列表。
+    // 聊天页例外：系统返回键与顶栏返回都走这里，统一只回对话列表
+    // （底部导航的「对话」tab），不管是从手账页点进聊天、还是新建/
+    // 导入后直达聊天、还是聊天→手账→再进聊天，都不退回手账等来源页，
+    // 也不因栈空退桌面；清栈防之后返回又跳回旧链路。
+    // 剧场/手账/设置等子页不在此列，仍弹栈回来源页（如剧场回聊天、
+    // 手账回聊天），原返回链路不变。
     fun goBack() {
+        if (route is Route.Chat) {
+            backStack = emptyList()
+            tab = Tab.Chat
+            route = Route.Tabs
+            scope.launch { reloadCharacters() }
+            return
+        }
         val prev = backStack.lastOrNull()
         backStack = backStack.dropLast(1)
         route = prev ?: Route.Tabs

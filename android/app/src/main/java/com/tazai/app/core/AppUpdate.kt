@@ -88,20 +88,132 @@ object AppUpdate {
         entries.firstOrNull { versionInChannel(it.versionName, testChannel) }
 
     /**
-     * Release 正文里给人看的更新说明：去掉构建元信息行（分支/提交/签名等），
-     * 只留修复/新增/改动条目。解析不到返回空，弹窗不显示、更新不受影响。
+     * Release 正文里给人看的更新说明：只留 CHANGELOG 段的人话条目
+     * （修复/新增/改动等），剥离分支/提交/构建号/签名指纹/校验等技术行，
+     * 以及标题行、下载安装套话。解析不到返回空，弹窗不显示、更新不受影响。
+     *
+     * 注意正文经 releases.atom 的 HTML 转纯文本后，列表的「- 」会消失
+     * （<li>分支：main</li> →「分支：main」），所以技术行判定不能依赖
+     * 行首横杠，要按去掉列表符号后的标签判定；同理人话条目里提到
+     * 「作者签名」「覆盖安装」不能误杀，只认行首标签。
      */
-    fun cleanReleaseNotes(notes: String): String = notes.lines()
-        .map { it.trim() }
-        .filter { line ->
-            line.isNotEmpty() &&
-                !line.startsWith("- 分支") && !line.startsWith("- 提交") &&
-                !line.startsWith("- 构建号") && !line.startsWith("- 签名") &&
-                !line.startsWith("- 校验") && !line.startsWith("下载 APK") &&
-                !((line.startsWith("《朝守暮候》") || line.startsWith("《TA在》")) && line.contains("versionCode"))
+    fun cleanReleaseNotes(notes: String): String {
+        // 行首标签是这些词的整行都是构建元信息，不是给人看的更新内容。
+        val techLabels = setOf(
+            "分支", "提交", "提交号", "构建号", "构建", "签名指纹", "签名",
+            "校验", "校验和", "版本", "版本号", "versioncode", "包名",
+            "branch", "commit", "build", "build number", "sha", "sha-256",
+            "sha256", "fingerprint", "checksum", "apk", "package",
+            "applicationid", "full changelog", "下载地址", "下载链接", "完整更新日志",
+        )
+        // 人话条目标签：带这些标签的行即使提到 versionCode 也只摘掉技术词、保留整行。
+        val humanLabels = setOf(
+            "新增", "修复", "改动", "优化", "调整", "移除", "删除", "注意", "说明",
+        )
+        val bulletRegex = Regex("""^[-*•·]\s*""")
+        val headingRegex = Regex("""^#{1,6}\s*(.+)$""")
+        val versionRegex = """v?\d+\.\d+\.\d+(?:-plugin\.\d+)?"""
+        val versionHeadingRegex = Regex("""^$versionRegex\b.*""")
+        val titleRegex = Regex("""^(《[^》]+》\s*)?$versionRegex\s*([（(·].*)?$""")
+        val fingerprintRegex = Regex(
+            """([0-9A-Fa-f]{2}:){15,}[0-9A-Fa-f]{2}|\b[0-9A-Fa-f]{40,64}\b""" +
+                """|(?i)SHA-?256\s*[:：]?\s*[0-9A-Fa-f:]{16,}""",
+        )
+        val boilerplateRegex = Regex(
+            """^(下载\s*APK|下载后|覆盖安装即可|若提示签名不一致|安装包\s*[:：])""",
+        )
+
+        fun stripMarkdown(text: String): String = text
+            .replace(Regex("""\[([^\]]+)]\([^)]*\)"""), "$1")
+            .replace("**", "")
+            .replace("`", "")
+            .trim()
+
+        val kept = mutableListOf<String>()
+        var inChangelog = false // 已进入显式 CHANGELOG / 版本号段
+        var inTechSection = false // 正在「构建信息」之类技术段里，整段跳过
+        for (rawLine in notes.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line == "---" || line == "***") continue
+
+            val heading = headingRegex.matchEntire(line)?.groupValues?.get(1)
+                ?.let { stripMarkdown(it) }
+            if (heading != null) {
+                when {
+                    // 第二个版本段是旧版更新日志，整段不要，直接结束。
+                    versionHeadingRegex.matches(heading) && (inChangelog || kept.isNotEmpty()) ->
+                        return joinReleaseNotes(kept)
+                    versionHeadingRegex.matches(heading) ||
+                        heading in setOf("更新内容", "更新日志", "本次更新", "CHANGELOG") -> {
+                        inChangelog = true
+                        inTechSection = false
+                    }
+                    heading.startsWith("构建") || heading.startsWith("技术") ||
+                        heading.startsWith("校验") || heading == "下载" -> {
+                        inTechSection = true
+                    }
+                    // 新增/修复等小标题保留作分类，其余未知标题只丢标题行本身。
+                    heading in humanLabels -> if (!inTechSection) kept += heading
+                    else -> inTechSection = false
+                }
+                continue
+            }
+            if (inTechSection) continue
+
+            val hasBullet = bulletRegex.containsMatchIn(line)
+            var body = stripMarkdown(line.replaceFirst(bulletRegex, ""))
+            if (body.isEmpty()) continue
+            // 没写 # 的段标题同理：更新段只作标记，技术段整段跳过。
+            if (body in setOf("更新内容", "更新日志", "本次更新", "CHANGELOG")) {
+                inChangelog = true
+                continue
+            }
+            if (body.startsWith("构建信息") || body.startsWith("技术信息")) {
+                inTechSection = true
+                continue
+            }
+            val label = body.substringBefore('：').substringBefore(':')
+                .trim().lowercase()
+            // 技术行：行首标签命中（含「签名指纹 SHA-256」这类带后缀的标签）。
+            if (label in techLabels || label.startsWith("签名指纹") ||
+                label.startsWith("构建号") ||
+                Regex(
+                    """^(分支|提交|构建号|签名指纹|校验|branch|commit|build|sha-?256)\s""",
+                    RegexOption.IGNORE_CASE,
+                ).containsMatchIn(body)
+            ) continue
+            if (titleRegex.matches(body)) continue
+            if (boilerplateRegex.containsMatchIn(body)) continue
+            // 指纹/提交哈希无论出现在哪一行都不给人看。
+            if (fingerprintRegex.containsMatchIn(body)) continue
+            if (body.contains("versionCode", ignoreCase = true)) {
+                if (label !in humanLabels) continue
+                body = body
+                    .replace(Regex("""[（(]\s*versionCode\s*\d+\s*[）)]""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""versionCode\s*\d+""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s+"""), " ").trim()
+                if (body.isEmpty()) continue
+            }
+            // 弹窗里链接点不了，裸链接只会占地方；整行只剩链接时上面已变空。
+            body = body.replace(Regex("""https?://\S+"""), "")
+                .replace(Regex("""\s+"""), " ").trim().trimEnd('：', ':')
+            if (body.isEmpty()) continue
+            kept += if (hasBullet) "- $body" else body
         }
-        .joinToString("\n")
-        .take(1500)
+        return joinReleaseNotes(kept)
+    }
+
+    /** 拼回多行并按整行截断到 1500 字，不把最后一行截一半。 */
+    private fun joinReleaseNotes(lines: List<String>): String {
+        val out = StringBuilder()
+        for (line in lines) {
+            val extra = if (out.isEmpty()) line.length else line.length + 1
+            if (out.length + extra > 1500) break
+            if (out.isNotEmpty()) out.append('\n')
+            out.append(line)
+        }
+        return out.toString()
+    }
 
     fun isNewer(candidate: String, current: String): Boolean =
         compareVersions(candidate, current) > 0
