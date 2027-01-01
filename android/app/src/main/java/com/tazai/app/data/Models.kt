@@ -37,6 +37,8 @@ data class CharacterItem(
     val mode: String = "long",
     // 记性性格档位 key，旧后端缺字段按均衡。
     val memoryTier: String = "balanced",
+    /** TA 的音色 ID（0.4.0），空=用全局默认音色。 */
+    val voiceId: String = "",
 ) {
     /** 第三人称代词：女→她，男→他，其他/未知→TA（未知不冒充「她」）。 */
     val pronoun: String get() = pronounForGender(gender)
@@ -153,6 +155,8 @@ data class CharacterDetail(
     val memoryTier: String = "balanced",
     // 喜好锚点（0.3.2）：逗号分隔，空=没设置。
     val likes: String = "",
+    /** TA 的音色 ID（0.4.0），空=用全局默认音色。 */
+    val voiceId: String = "",
 ) {
     val pronoun: String get() = pronounForGender(gender)
 }
@@ -372,6 +376,7 @@ fun parseImportPreview(o: JSONObject): ImportPreview {
         theaterLevelEvidence = o.optInt("theater_level_evidence").coerceAtLeast(0),
         gender = normalizeGender(o.optSafeText("gender")),
         memoryTier = parseMemoryTier(o),
+        voiceId = o.optSafeText("voice_id").trim(),
     )
 }
 
@@ -434,6 +439,15 @@ data class AppSettings(
     val quietHoursEnd: Int = 8,
     val quietHoursStartMinute: Int? = null,
     val quietHoursEndMinute: Int? = null,
+    /** TTS（0.4.0）：服务商 volcano/fish/minimax/openai，频率 text/occasional/many。 */
+    val ttsProvider: String = "volcano",
+    val ttsBaseUrl: String = "",
+    val ttsAppId: String = "",
+    val ttsModel: String = "",
+    val ttsVoice: String = "",
+    val ttsFrequency: String = "occasional",
+    val ttsApiKeyMasked: String = "",
+    val ttsApiKeySet: Boolean = false,
 )
 
 /** 最近一次天气查询结果（0.1.1 设置页可验证）。 */
@@ -1146,6 +1160,7 @@ fun parseCharacterDetail(o: JSONObject): CharacterDetail {
         modeSwitches = parseModeSwitches(o.opt("mode_switches"), parseCharacterMode(o)),
         memoryTier = parseMemoryTier(o),
         likes = o.optSafeText("likes").trim(),
+        voiceId = o.optSafeText("voice_id").trim(),
     )
 }
 
@@ -1254,7 +1269,39 @@ fun parseSettings(o: JSONObject): AppSettings = AppSettings(
     quietHoursEndMinute = if (o.has("quiet_hours_end_minute") &&
         !o.isNull("quiet_hours_end_minute")
     ) o.optInt("quiet_hours_end_minute", 0).coerceIn(0, 59) else null,
+    ttsProvider = normalizeTtsProvider(o.optSafeText("tts_provider")),
+    ttsBaseUrl = o.optSafeText("tts_base_url").trim(),
+    ttsAppId = o.optSafeText("tts_app_id").trim(),
+    ttsModel = o.optSafeText("tts_model").trim(),
+    ttsVoice = o.optSafeText("tts_voice").trim(),
+    ttsFrequency = normalizeTtsFrequency(o.optSafeText("tts_frequency")),
+    ttsApiKeyMasked = o.optSafeText("tts_api_key").trim(),
+    ttsApiKeySet = o.optFlexibleBoolean("tts_api_key_set", false),
 )
+
+/** TTS 服务商归一：认不出的按推荐的火山豆包。 */
+fun normalizeTtsProvider(raw: String): String = when (raw.trim().lowercase()) {
+    "fish", "minimax", "openai" -> raw.trim().lowercase()
+    else -> "volcano"
+}
+
+/** TTS 频率归一：只文字 / 偶尔语音（默认）/ 多语音。 */
+fun normalizeTtsFrequency(raw: String): String = when (raw.trim().lowercase()) {
+    "text", "many" -> raw.trim().lowercase()
+    else -> "occasional"
+}
+
+/**
+ * 是否自动给这条 TA 消息带语音（0.4.0）：
+ * 只文字永不自动；偶尔语音只给主动消息/早安这类偶发消息；
+ * 多语音给每条 TA 回复。手动点播放不受频率限制。
+ */
+fun shouldAutoVoice(frequency: String, proactive: Boolean): Boolean =
+    when (normalizeTtsFrequency(frequency)) {
+        "text" -> false
+        "many" -> true
+        else -> proactive
+    }
 
 /** 模型配置对象，字段形状容错；掩码也兼容旧字段名 api_key。 */
 fun parseModelProfile(o: JSONObject): ModelProfile {

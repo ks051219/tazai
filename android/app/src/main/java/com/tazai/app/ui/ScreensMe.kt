@@ -337,6 +337,12 @@ private fun MePreferenceCard(
                 MeSubRow(t("主动频率"), t("TA 主动找你的节奏"), t("按角色单独设置")) {
                     onOpen(SettingsPage.ChatPrefs, "proactive")
                 }
+                MeSubRow(
+                    t("TA 的声音"), t("语音服务商、音色与频率"),
+                    if (settings?.ttsApiKeySet == true) t("已配好") else t("未配置"),
+                ) {
+                    onOpen(SettingsPage.Tts, "")
+                }
             }
         }
         HorizontalDivider(color = Palette.Line)

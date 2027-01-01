@@ -889,6 +889,7 @@ fun ProfileScreen(
     var avatarPath by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("") }
     var likes by remember { mutableStateOf("") }
+    var voiceId by remember { mutableStateOf("") }
     var useSystemPrompt by remember { mutableStateOf(false) }
     var usePostHistory by remember { mutableStateOf(false) }
     var theaterPrompt by remember { mutableStateOf("") }
@@ -912,7 +913,7 @@ fun ProfileScreen(
     var savedSnapshot by remember { mutableStateOf<String?>(null) }
 
     fun snapshot(): String = listOf(
-        name, age, summary, description, relationship, gender, avatarPath, city, likes,
+        name, age, summary, description, relationship, gender, avatarPath, city, likes, voiceId,
         useSystemPrompt.toString(), usePostHistory.toString(), theaterPrompt, metDate,
         addressTerms.joinToString(""), mode, modeSwitches.toString(),
     ).joinToString("")
@@ -938,6 +939,7 @@ fun ProfileScreen(
                 avatarPath = d.avatarPath
                 city = d.city
                 likes = d.likes
+                voiceId = d.voiceId
                 useSystemPrompt = d.useCardSystemPrompt
                 usePostHistory = d.useCardPostHistory
                 theaterPrompt = d.theaterPrompt
@@ -1000,6 +1002,7 @@ fun ProfileScreen(
             .put("avatar_path", avatarPath)
             .put("city", city.trim())
             .put("likes", likes.trim())
+            .put("voice_id", voiceId.trim())
             .put("use_card_system_prompt", useSystemPrompt)
             .put("use_card_post_history", usePostHistory)
             .put("met_date", metDate.trim())
@@ -1091,6 +1094,10 @@ fun ProfileScreen(
                         LabeledField(
                             t("TA 喜欢什么（可选）"), likes, { likes = it },
                             t("比如：猫、茶、旧电影。用顿号分开，TA 会从喜好里自然带话题、轮换着聊，不会一直重复同一件"),
+                        )
+                        LabeledField(
+                            t("TA 的音色 ID（可选）"), voiceId, { voiceId = it },
+                            t("在语音服务商那里挑的音色 ID；空着用「TA 的声音」里的默认音色"),
                         )
                         LabeledField(
                             t("相识日期（可选）"), metDate, { metDate = it },

@@ -284,6 +284,7 @@ pub fn router(state: AppState) -> Router {
         .route("/logs", get(get_logs).post(post_log).delete(delete_logs))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/weather/refresh", post(weather_refresh))
+        .route("/tts/synthesize", post(tts_synthesize))
         .route(
             "/model-profiles",
             get(list_model_profiles).post(create_model_profile),
@@ -798,12 +799,14 @@ struct CharacterRow {
     memory_tier: String,
     /// 喜好锚点（0.3.2）：逗号分隔，空=没设置。
     likes: String,
+    /// TA 的音色 ID（0.4.0）：空=用 TTS 全局默认音色。
+    voice_id: String,
 }
 
 fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Response> {
     conn.query_row(
         "SELECT c.id,COALESCE(CAST(c.name AS TEXT),''),CAST(c.age AS INTEGER),COALESCE(CAST(c.summary AS TEXT),''),COALESCE(CAST(c.description AS TEXT),''),COALESCE(CAST(c.avatar_path AS TEXT),''),COALESCE(CAST(c.relationship AS TEXT),'陌生人'),COALESCE(CAST(c.gender AS TEXT),''),COALESCE(CAST(c.source AS TEXT),'manual'),COALESCE(CAST(c.theater_opening AS TEXT),''),COALESCE(CAST(c.alternate_greetings AS TEXT),'[]'),COALESCE(CAST(c.created_at AS TEXT),''),\
-                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]'),COALESCE(CAST(c.mode AS TEXT),'long'),COALESCE(CAST(c.mode_switches AS TEXT),''),COALESCE(CAST(c.memory_tier AS TEXT),'balanced'),COALESCE(CAST(c.likes AS TEXT),'') \
+                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]'),COALESCE(CAST(c.mode AS TEXT),'long'),COALESCE(CAST(c.mode_switches AS TEXT),''),COALESCE(CAST(c.memory_tier AS TEXT),'balanced'),COALESCE(CAST(c.likes AS TEXT),''),COALESCE(CAST(c.voice_id AS TEXT),'') \
          FROM characters c LEFT JOIN relationships r ON r.character_id=c.id WHERE c.id=?1",
         [id],
         |row| {
@@ -871,6 +874,7 @@ fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Re
                     &row.get::<_, String>(31)?, &row.get::<_, String>(32)?),
                 memory_tier: normalize_memory_tier(&row.get::<_, String>(33)?).to_string(),
                 likes: row.get(34)?,
+                voice_id: row.get(35)?,
             })
         },
     )
@@ -1192,6 +1196,7 @@ fn character_list_item_tz(conn: &Connection, c: &CharacterRow, offset_minutes: i
         "mode_switches": c.switches.to_json(),
         "memory_tier": c.memory_tier,
         "likes": c.likes,
+        "voice_id": c.voice_id,
     })
 }
 
@@ -1308,6 +1313,7 @@ fn character_detail_tz(c: &CharacterRow, offset_minutes: i32) -> Value {
         obj.insert("mode_switches".into(), c.switches.to_json());
         obj.insert("memory_tier".into(), json!(c.memory_tier));
         obj.insert("likes".into(), json!(c.likes));
+        obj.insert("voice_id".into(), json!(c.voice_id));
     }
     detail
 }
@@ -1918,6 +1924,7 @@ async fn update_character(
         ("theater_opening", "theater_opening"),
         ("city", "city"),
         ("likes", "likes"),
+        ("voice_id", "voice_id"),
     ] {
         if let Some(v) = opt_str(&body, field) {
             if field == "name" && v.trim().is_empty() {
@@ -1927,6 +1934,8 @@ async fn update_character(
                 // 空/判不出存空串=未知保留，不默认「女」（0.1.18）。
                 normalize_gender(&v).to_string()
             } else if field == "likes" {
+                truncate_chars(v.trim(), 200)
+            } else if field == "voice_id" {
                 truncate_chars(v.trim(), 200)
             } else if field == "theater_opening" {
                 truncate_chars(v.trim(), 12_000)
@@ -5755,6 +5764,15 @@ fn settings_json(conn: &Connection) -> Value {
         "user_intro": get_setting(conn, "user_intro"),
         "user_city": get_setting(conn, "user_city"),
         "weather_status": weather_status_json(conn),
+        // TTS（0.4.0）：密钥只回掩码+是否已填，绝不回明文（同模型密钥）。
+        "tts_provider": normalize_tts_provider(&get_setting(conn, "tts_provider")),
+        "tts_base_url": get_setting(conn, "tts_base_url"),
+        "tts_app_id": get_setting(conn, "tts_app_id"),
+        "tts_model": get_setting(conn, "tts_model"),
+        "tts_voice": get_setting(conn, "tts_voice"),
+        "tts_frequency": normalize_tts_frequency(&get_setting(conn, "tts_frequency")),
+        "tts_api_key": mask_api_key(&get_setting(conn, "tts_api_key")),
+        "tts_api_key_set": !get_setting(conn, "tts_api_key").trim().is_empty(),
     })
 }
 
@@ -5949,7 +5967,442 @@ async fn put_settings(
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
         }
     }
+    // TTS（0.4.0）：服务商/地址/AppID或GroupId/模型/默认音色/频率存
+    // settings；密钥掩码回传不改、空串清除（同模型密钥口径），只存本机。
+    if let Some(v) = opt_str(&body, "tts_provider") {
+        set_setting(&conn, "tts_provider", normalize_tts_provider(&v))
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    for (field, max) in [("tts_base_url", 500usize), ("tts_app_id", 200),
+        ("tts_model", 200), ("tts_voice", 200)] {
+        if let Some(v) = opt_str(&body, field) {
+            set_setting(&conn, field, &truncate_chars(v.trim(), max))
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+    }
+    if let Some(v) = opt_str(&body, "tts_frequency") {
+        set_setting(&conn, "tts_frequency", normalize_tts_frequency(&v))
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+    }
+    if let Some(v) = opt_str(&body, "tts_api_key") {
+        if !v.contains("****") {
+            set_setting(&conn, "tts_api_key", v.trim())
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", &e))?;
+        }
+    }
     Ok(ok_json(settings_json(&conn)))
+}
+
+// ---------- TTS 语音合成（0.4.0） ----------
+// 服务商：火山豆包（推荐）/ Fish Audio / MiniMax / 自定义 OpenAI 兼容。
+// 密钥只存本机 settings.tts_api_key，不进备份、不回明文给前端；
+// 合成在后端发请求，前端只拿到音频 base64 落本地缓存播放。
+// 各家格式按官方文档（2027-01 核实）：
+// - 火山 V3 HTTP 单向流式 POST openspeech.bytedance.com/api/v3/tts/unidirectional
+//   新版控制台 X-Api-Key + X-Api-Resource-Id（模型栏，默认 seed-tts-2.0）；
+//   填了 AppID 则走旧版 X-Api-App-Id + X-Api-Access-Key。响应为逐行 JSON，
+//   data 是 base64 音频分片，code=0/20000000 为成功，拼起来即 mp3。
+// - Fish POST api.fish.audio/v1/tts，Authorization Bearer，model 走请求头
+//   （默认 s3-pro），body {text, reference_id, format:"mp3"}，响应为音频字节。
+// - MiniMax POST api.minimaxi.com/v1/t2a_v2（国内域），Bearer，
+//   body {model, text, stream:false, voice_setting:{voice_id}, audio_setting:{format:"mp3"}}，
+//   响应 data.audio 为 hex 字符串；填了 GroupId 附 ?GroupId=（旧账号需要）。
+// - OpenAI 兼容 POST {地址}/audio/speech，Bearer，
+//   body {model, input, voice, response_format:"mp3"}，响应为音频字节。
+// 地址栏可填完整接口地址，也可填基址（自动补路径）；不确定处以可配置兜底。
+
+fn normalize_tts_provider(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fish" => "fish",
+        "minimax" => "minimax",
+        "openai" => "openai",
+        _ => "volcano",
+    }
+}
+
+fn normalize_tts_frequency(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "text" => "text",
+        "many" => "many",
+        _ => "occasional",
+    }
+}
+
+fn tts_default_base(provider: &str) -> &'static str {
+    match provider {
+        "fish" => "https://api.fish.audio",
+        "minimax" => "https://api.minimaxi.com",
+        "openai" => "https://api.openai.com/v1",
+        _ => "https://openspeech.bytedance.com/api/v3/tts/unidirectional",
+    }
+}
+
+fn tts_default_model(provider: &str) -> &'static str {
+    match provider {
+        "fish" => "s3-pro",
+        "minimax" => "speech-02-turbo",
+        "openai" => "tts-1",
+        _ => "seed-tts-2.0",
+    }
+}
+
+fn tts_default_voice(provider: &str) -> &'static str {
+    match provider {
+        "minimax" => "female-shaonv",
+        "openai" => "alloy",
+        "fish" => "",
+        _ => "zh_female_vv_uranus_bigtts",
+    }
+}
+
+/// 地址归一：填完整接口原样用，填基址自动补各家路径。
+fn tts_endpoint(provider: &str, base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return tts_default_base(provider).to_string();
+    }
+    match provider {
+        "fish" => {
+            if base.ends_with("/v1/tts") || base.ends_with("/tts") {
+                base.to_string()
+            } else {
+                format!("{base}/v1/tts")
+            }
+        }
+        "minimax" => {
+            if base.contains("/t2a_v2") {
+                base.to_string()
+            } else if base.ends_with("/v1") {
+                format!("{base}/t2a_v2")
+            } else {
+                format!("{base}/v1/t2a_v2")
+            }
+        }
+        "openai" => {
+            if base.contains("/audio/speech") {
+                base.to_string()
+            } else {
+                format!("{base}/audio/speech")
+            }
+        }
+        _ => base.to_string(),
+    }
+}
+
+/// 合成前清洗：去掉 markdown/星号动作标记与多余空白，截到 1000 字
+/// （语音是短消息口径，超长截断防一次烧太多费用；文字原文不受影响）。
+fn clean_tts_text(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        match ch {
+            '*' | '#' | '`' | '>' | '_' => {}
+            '\n' | '\r' | '\t' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(collapsed.trim(), 1000)
+}
+
+/// 服务商失败翻成人话：分清密钥/余额/限流/地址模型音色，详情截断且抹密钥。
+fn tts_error_message(status: u16, detail: &str, api_key: &str) -> String {
+    let clean = if api_key.trim().is_empty() {
+        detail.trim().to_string()
+    } else {
+        detail.replace(api_key.trim(), "****")
+    };
+    let clean = truncate_chars(clean.trim(), 160);
+    let suffix = if clean.is_empty() {
+        String::new()
+    } else {
+        format!("（服务商说：{clean}）")
+    };
+    match status {
+        401 | 403 => format!("语音密钥不对或没开通这个服务，检查「我 → TA 的声音」里的密钥{suffix}"),
+        402 => format!("语音服务商余额不足，充值后再试{suffix}"),
+        404 => format!("语音接口地址、模型或音色 ID 不对，检查设置{suffix}"),
+        429 => format!("语音合成太频繁或额度用完了，稍后再试{suffix}"),
+        400 | 422 => format!("语音服务商没接受这次请求，多半是模型或音色 ID 不对{suffix}"),
+        _ => format!("语音合成失败（{status}），文字还在，稍后再点一次{suffix}"),
+    }
+}
+
+fn hex_decode(input: &str) -> Option<Vec<u8>> {
+    let s = input.trim();
+    if s.is_empty() || s.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let bytes = s.as_bytes();
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut i = 0;
+    while i < bytes.len() {
+        out.push((val(bytes[i])? << 4) | val(bytes[i + 1])?);
+        i += 2;
+    }
+    Some(out)
+}
+
+/// 火山 V3 逐行 JSON 响应解析：拼接各行 data 的 base64 分片；
+/// 某行 code 非 0/20000000 时把 message 带出来报错。
+fn parse_volcano_tts(body: &str) -> Result<Vec<u8>, String> {
+    let mut audio: Vec<u8> = Vec::new();
+    let mut saw_json = false;
+    for line in body.lines() {
+        let line = line.trim().trim_start_matches("data:").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        saw_json = true;
+        let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
+        if code != 0 && code != 20000000 {
+            let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
+            return Err(format!("火山语音返回错误 {code}：{msg}"));
+        }
+        if let Some(data) = v.get("data").and_then(|d| d.as_str()) {
+            if !data.trim().is_empty() {
+                let chunk = base64_decode(data)
+                    .ok_or_else(|| "火山语音返回的音频读不出来".to_string())?;
+                audio.extend_from_slice(&chunk);
+            }
+        }
+    }
+    if !saw_json {
+        // 兜底：整段就是一个 JSON 对象（非流式返回时）。
+        if let Ok(v) = serde_json::from_str::<Value>(body) {
+            if let Some(data) = v.get("data").and_then(|d| d.as_str()) {
+                if let Some(chunk) = base64_decode(data) {
+                    audio.extend_from_slice(&chunk);
+                }
+            }
+        }
+    }
+    if audio.is_empty() {
+        return Err("语音服务商没返回音频".to_string());
+    }
+    Ok(audio)
+}
+
+fn parse_minimax_tts(body: &str) -> Result<Vec<u8>, String> {
+    let v: Value = serde_json::from_str(body)
+        .map_err(|_| "MiniMax 返回读不出来".to_string())?;
+    let status = v
+        .get("base_resp")
+        .and_then(|b| b.get("status_code"))
+        .and_then(|c| c.as_i64())
+        .unwrap_or(0);
+    if status != 0 {
+        let msg = v
+            .get("base_resp")
+            .and_then(|b| b.get("status_msg"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("");
+        return Err(format!("MiniMax 返回错误 {status}：{msg}"));
+    }
+    let hex = v
+        .get("data")
+        .and_then(|d| d.get("audio"))
+        .and_then(|a| a.as_str())
+        .unwrap_or("");
+    hex_decode(hex).ok_or_else(|| "MiniMax 没返回音频".to_string())
+}
+
+struct TtsConfig {
+    provider: String,
+    base_url: String,
+    app_id: String,
+    api_key: String,
+    model: String,
+    voice: String,
+}
+
+fn tts_config(conn: &Connection) -> TtsConfig {
+    let provider = normalize_tts_provider(&get_setting(conn, "tts_provider")).to_string();
+    let model = get_setting(conn, "tts_model");
+    let voice = get_setting(conn, "tts_voice");
+    TtsConfig {
+        base_url: get_setting(conn, "tts_base_url"),
+        app_id: get_setting(conn, "tts_app_id"),
+        api_key: get_setting(conn, "tts_api_key"),
+        model: if model.trim().is_empty() {
+            tts_default_model(&provider).to_string()
+        } else {
+            model.trim().to_string()
+        },
+        voice: if voice.trim().is_empty() {
+            tts_default_voice(&provider).to_string()
+        } else {
+            voice.trim().to_string()
+        },
+        provider,
+    }
+}
+
+/// POST /tts/synthesize {text, character_id?} -> {audio_base64, format, provider, voice}
+/// 角色绑了音色用角色的，空用全局默认。失败明示原因，前端降级纯文字。
+async fn tts_synthesize(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let text = clean_tts_text(opt_str(&body, "text").as_deref().unwrap_or(""));
+    if text.is_empty() {
+        return Err(bad_request("这条消息没有可读的文字。"));
+    }
+    let (cfg, voice) = {
+        let conn = state.conn()?;
+        let cfg = tts_config(&conn);
+        let mut voice = cfg.voice.clone();
+        if let Some(cid) = body.get("character_id").and_then(|v| v.as_i64()) {
+            if let Ok(Some(c)) = load_character(&conn, cid) {
+                if !c.voice_id.trim().is_empty() {
+                    voice = c.voice_id.trim().to_string();
+                }
+            }
+        }
+        (cfg, voice)
+    };
+    if cfg.api_key.trim().is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "tts_no_key",
+            "还没填语音密钥。去「我 → 聊天偏好 → TA 的声音」填好服务商和密钥，文字消息不受影响。",
+        ));
+    }
+    if voice.trim().is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "tts_no_voice",
+            "还没填音色 ID。去「我 → 聊天偏好 → TA 的声音」填默认音色，或在角色资料里给 TA 绑一个。",
+        ));
+    }
+    let endpoint = tts_endpoint(&cfg.provider, &cfg.base_url);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .unwrap_or_else(|_| state.http.clone());
+    let mut req = client.post(&endpoint);
+    req = match cfg.provider.as_str() {
+        "volcano" => {
+            req = req.header("X-Api-Resource-Id", cfg.model.trim())
+                .header("X-Api-Request-Id", format!("tazai-{}", now_ms()));
+            if cfg.app_id.trim().is_empty() {
+                req.header("X-Api-Key", cfg.api_key.trim())
+            } else {
+                req.header("X-Api-App-Id", cfg.app_id.trim())
+                    .header("X-Api-Access-Key", cfg.api_key.trim())
+            }
+            .json(&json!({
+                "user": {"uid": "tazai"},
+                "req_params": {
+                    "text": text,
+                    "speaker": voice,
+                    "audio_params": {"format": "mp3", "sample_rate": 24000}
+                }
+            }))
+        }
+        "fish" => req
+            .bearer_auth(cfg.api_key.trim())
+            .header("model", cfg.model.trim())
+            .json(&json!({
+                "text": text,
+                "reference_id": voice,
+                "format": "mp3"
+            })),
+        "minimax" => {
+            if !cfg.app_id.trim().is_empty() && !endpoint.contains("GroupId=") {
+                let sep = if endpoint.contains('?') { "&" } else { "?" };
+                req = client.post(format!(
+                    "{endpoint}{sep}GroupId={}",
+                    cfg.app_id.trim()
+                ));
+            }
+            req.bearer_auth(cfg.api_key.trim()).json(&json!({
+                "model": cfg.model.trim(),
+                "text": text,
+                "stream": false,
+                "voice_setting": {"voice_id": voice, "speed": 1.0, "vol": 1.0, "pitch": 0},
+                "audio_setting": {"sample_rate": 32000, "bitrate": 128000, "format": "mp3", "channel": 1}
+            }))
+        }
+        _ => req.bearer_auth(cfg.api_key.trim()).json(&json!({
+            "model": cfg.model.trim(),
+            "input": text,
+            "voice": voice,
+            "response_format": "mp3"
+        })),
+    };
+    let resp = req.send().await.map_err(|e| {
+        let msg = if e.is_timeout() {
+            "语音合成等太久了，文字还在，稍后再点一次。".to_string()
+        } else {
+            "连不上语音服务商，检查网络和接口地址，文字还在。".to_string()
+        };
+        err(StatusCode::BAD_GATEWAY, "tts_network", &msg)
+    })?;
+    let status = resp.status().as_u16();
+    let bytes = resp.bytes().await.map_err(|_| {
+        err(StatusCode::BAD_GATEWAY, "tts_network", "语音音频没下载完整，文字还在，再点一次。")
+    })?;
+    if !(200..300).contains(&status) {
+        let detail = String::from_utf8_lossy(&bytes).to_string();
+        // 详情里若是 JSON，优先取 message/error 字段，别把整坨 JSON 甩给用户。
+        let detail = serde_json::from_str::<Value>(&detail)
+            .ok()
+            .and_then(|v| {
+                v.get("message")
+                    .or_else(|| v.get("error").and_then(|e| e.get("message")))
+                    .or_else(|| v.get("base_resp").and_then(|b| b.get("status_msg")))
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or(detail);
+        return Err(err(
+            StatusCode::BAD_GATEWAY,
+            "tts_provider_error",
+            &tts_error_message(status, &detail, &cfg.api_key),
+        ));
+    }
+    let audio: Vec<u8> = match cfg.provider.as_str() {
+        "volcano" => parse_volcano_tts(&String::from_utf8_lossy(&bytes))
+            .map_err(|m| err(StatusCode::BAD_GATEWAY, "tts_provider_error", &m))?,
+        "minimax" => parse_minimax_tts(&String::from_utf8_lossy(&bytes))
+            .map_err(|m| err(StatusCode::BAD_GATEWAY, "tts_provider_error", &m))?,
+        _ => {
+            // Fish / OpenAI 兼容直接回音频字节；若回的是 JSON 多半是错误。
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(64)]).to_string();
+            if head.trim_start().starts_with('{') {
+                return Err(err(
+                    StatusCode::BAD_GATEWAY,
+                    "tts_provider_error",
+                    &tts_error_message(400, &String::from_utf8_lossy(&bytes), &cfg.api_key),
+                ));
+            }
+            bytes.to_vec()
+        }
+    };
+    if audio.is_empty() || audio.len() > 20 * 1024 * 1024 {
+        return Err(err(
+            StatusCode::BAD_GATEWAY,
+            "tts_provider_error",
+            "语音服务商返回的音频不正常，文字还在，稍后再试。",
+        ));
+    }
+    Ok(ok_json(json!({
+        "audio_base64": base64_encode(&audio),
+        "format": "mp3",
+        "provider": cfg.provider,
+        "voice": voice,
+    })))
 }
 
 // ---------- 角色偏好 ----------
@@ -12292,6 +12745,7 @@ fn export_character_json(
     exported["mode_switches"] = c.switches.to_json();
     exported["memory_tier"] = json!(c.memory_tier);
     exported["likes"] = json!(c.likes);
+    exported["voice_id"] = json!(c.voice_id);
     if let Some(image) = avatar_image {
         exported["avatar_image"] = image;
     }
@@ -12435,6 +12889,13 @@ async fn backup_export(State(state): State<Arc<AppState>>) -> ApiResult {
             "user_intro": get_setting(&conn, "user_intro"),
             "user_city": get_setting(&conn, "user_city"),
             "hidden_preset_scenes": hidden_preset_ids(&conn),
+            // TTS 非密钥项随备份（服务商/地址/模型/音色/频率）；密钥绝不进备份。
+            "tts_provider": normalize_tts_provider(&get_setting(&conn, "tts_provider")),
+            "tts_base_url": get_setting(&conn, "tts_base_url"),
+            "tts_app_id": get_setting(&conn, "tts_app_id"),
+            "tts_model": get_setting(&conn, "tts_model"),
+            "tts_voice": get_setting(&conn, "tts_voice"),
+            "tts_frequency": normalize_tts_frequency(&get_setting(&conn, "tts_frequency")),
         },
         "model_profiles": model_profiles,
         "theater_personas": theater_personas,
@@ -13388,6 +13849,11 @@ fn import_backup_value_inner(
                 tx.execute("UPDATE characters SET likes=?1 WHERE id=?2",
                     params![imported_likes, new_id]).map_err(db_err)?;
             }
+            let imported_voice = truncate_chars(v_str(ch, "voice_id").trim(), 200);
+            if !imported_voice.is_empty() {
+                tx.execute("UPDATE characters SET voice_id=?1 WHERE id=?2",
+                    params![imported_voice, new_id]).map_err(db_err)?;
+            }
         }
         {
             // 多开场白：空条目与超过上限的计数丢弃，不静默截断。
@@ -14292,6 +14758,20 @@ fn import_backup_value_inner(
         let model = settings.get("model").and_then(|x| x.as_str());
         if base.is_some() || model.is_some() {
             update_primary_fields(&tx, base, model, None)?;
+        }
+        // TTS 非密钥项随备份恢复；tts_api_key 即使备份里混入也忽略，
+        // 绝不覆盖本机语音密钥（同模型密钥口径）。
+        for (field, max) in [("tts_base_url", 500usize), ("tts_app_id", 200),
+            ("tts_model", 200), ("tts_voice", 200)] {
+            if let Some(v) = settings.get(field).and_then(|x| x.as_str()) {
+                let _ = set_setting(&tx, field, &truncate_chars(v.trim(), max));
+            }
+        }
+        if let Some(v) = settings.get("tts_provider").and_then(|x| x.as_str()) {
+            let _ = set_setting(&tx, "tts_provider", normalize_tts_provider(v));
+        }
+        if let Some(v) = settings.get("tts_frequency").and_then(|x| x.as_str()) {
+            let _ = set_setting(&tx, "tts_frequency", normalize_tts_frequency(v));
         }
         if let Some(v) = settings.get("user_city").and_then(|x| x.as_str()) {
             set_setting(&tx, "user_city", &truncate_chars(v.trim(), 40))
@@ -16383,6 +16863,82 @@ mod tests {
         let good = json!({"app":"tazai","backup_version":1,
             "characters":[{"name":"甲","prefs":{"chat_seen_message_id":42}}]});
         assert!(validate_backup_value(&good, "merge").is_ok());
+    }
+
+    #[test]
+    fn v040_tts_providers_backup_and_voice() {
+        // 服务商/频率归一与默认口径。
+        assert_eq!(normalize_tts_provider("VOLCANO"), "volcano");
+        assert_eq!(normalize_tts_provider("unknown"), "volcano");
+        assert_eq!(normalize_tts_frequency("many"), "many");
+        assert_eq!(normalize_tts_frequency("bad"), "occasional");
+        // 地址归一：基址补路径，完整接口原样。
+        assert_eq!(tts_endpoint("volcano", ""),
+            "https://openspeech.bytedance.com/api/v3/tts/unidirectional");
+        assert_eq!(tts_endpoint("fish", "https://api.fish.audio"),
+            "https://api.fish.audio/v1/tts");
+        assert_eq!(tts_endpoint("minimax", "https://api.minimaxi.com/v1/t2a_v2"),
+            "https://api.minimaxi.com/v1/t2a_v2");
+        assert_eq!(tts_endpoint("openai", "https://example.com/v1/"),
+            "https://example.com/v1/audio/speech");
+        // 文本清洗与截断。
+        assert_eq!(clean_tts_text("*你好*  #世界\n> 在吗"), "你好 世界 在吗");
+        assert_eq!(clean_tts_text(&"字".repeat(1500)).chars().count(), 1000);
+        // 火山逐行 base64 拼接与错误 code。
+        let ok = "{\"code\":0,\"data\":\"aGk=\"}\n{\"code\":20000000,\"data\":\"IQ==\"}";
+        assert_eq!(parse_volcano_tts(ok).unwrap(), b"hi!");
+        assert!(parse_volcano_tts("{\"code\":401,\"message\":\"bad key\"}").is_err());
+        // MiniMax hex 与错误状态。
+        let mm = json!({"data": {"audio": "6869"},
+            "base_resp": {"status_code": 0}});
+        assert_eq!(parse_minimax_tts(&mm.to_string()).unwrap(), b"hi");
+        let mm_bad = json!({"base_resp": {"status_code": 1004,
+            "status_msg": "invalid api key"}});
+        assert!(parse_minimax_tts(&mm_bad.to_string()).is_err());
+        // 错误分类不回显密钥。
+        let e = tts_error_message(401, "key sk-secret-123 rejected", "sk-secret-123");
+        assert!(e.contains("密钥"), "{e}");
+        assert!(!e.contains("sk-secret-123"), "{e}");
+        // 设置/备份：密钥只掩码、不进备份；导入不覆盖本机密钥；音色往返。
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-v040-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let mut conn = open_conn(&db).unwrap();
+        set_setting(&conn, "tts_provider", "fish").unwrap();
+        set_setting(&conn, "tts_api_key", "sk-tts-local").unwrap();
+        set_setting(&conn, "tts_frequency", "many").unwrap();
+        let sj = settings_json(&conn);
+        assert_eq!(sj["tts_provider"], "fish");
+        assert_eq!(sj["tts_api_key_set"], true);
+        assert!(!sj.to_string().contains("sk-tts-local"));
+        conn.execute(
+            "INSERT INTO characters(name,voice_id,created_at) \
+             VALUES('甲','voice-a','t')", []).unwrap();
+        let cid = conn.last_insert_rowid();
+        assert_eq!(load_character(&conn, cid).unwrap().unwrap().voice_id,
+            "voice-a");
+        let (exported, _) = export_character_json(&conn, &db, cid)
+            .unwrap().unwrap();
+        assert_eq!(exported["voice_id"], "voice-a");
+        // 备份导出 settings 白名单在 backup_export 内组装（不含 tts_api_key 键，
+        // 由下方导入不覆盖 + settings 掩码共同守住）；此处核对导出角色无密钥。
+        assert!(!exported.to_string().contains("sk-tts-local"));
+        // 导入混入密钥也不覆盖本机。
+        let poisoned = json!({"app": "tazai", "backup_version": 1,
+            "characters": [{"name": "乙", "voice_id": "voice-b"}],
+            "settings": {"tts_provider": "minimax",
+                "tts_api_key": "sk-from-backup"}});
+        import_backup_value(&mut conn, &poisoned, "merge", &db).unwrap();
+        assert_eq!(get_setting(&conn, "tts_api_key"), "sk-tts-local");
+        assert_eq!(get_setting(&conn, "tts_provider"), "minimax");
+        let imported_voice: String = conn.query_row(
+            "SELECT voice_id FROM characters WHERE name='乙'", [],
+            |r| r.get(0)).unwrap();
+        assert_eq!(imported_voice, "voice-b");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

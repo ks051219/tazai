@@ -29,10 +29,11 @@ import com.tazai.app.core.KeepAlive
 import com.tazai.app.core.brandGuide
 
 /**
- * 通知权限正规申请 + 保活服务拉起（0.1.18），挂在 App 根部：
+ * 通知权限正规申请 + 定时唤醒排程（0.4.0），挂在 App 根部：
  * 进主界面后先说明用途再弹系统权限框，绝不静默跳过；
  * 被拒当场明说影响并给直达系统设置的入口，之后不再自动弹
- * （「我」页守护卡里可随时再开）。保活开关开着时拉起前台服务。
+ * （「我」页守护卡里可随时再开）。开关开着时排上定时唤醒，
+ * 日常没有常驻通知，TA 主动联系时才提醒。
  */
 @Composable
 fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
@@ -51,7 +52,7 @@ fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
     }
     LaunchedEffect(enabled) {
         if (!enabled) return@LaunchedEffect
-        if (KeepAlive.isEnabled(context)) KeepAlive.start(context)
+        if (KeepAlive.isEnabled(context)) KeepAlive.schedule(context)
         if (KeepAlive.notificationPermissionNeeded() &&
             !KeepAlive.hasNotificationPermission(context) &&
             !KeepAlive.notificationAsked(context)
@@ -68,9 +69,9 @@ fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
             },
             content = {
                 Text(
-                    t("TA 主动联系你、或后台守护需要你点开时，要靠通知提醒。") +
+                    t("TA 主动联系你时，要靠通知提醒。") +
                         t("不开的话，消息只能等你打开应用才看得到。") +
-                        t("守护通知不响铃、不震动，也可以在「我」页关掉。"),
+                        t("平时没有常驻通知，只有 TA 找你时才提醒，也可以在「我」页关掉。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
             },
@@ -118,8 +119,8 @@ fun KeepAliveHost(enabled: Boolean, showMessage: (String) -> Unit) {
 }
 
 /**
- * 后台守护内容（0.1.18；0.2.0 挪进「我」页安全组折叠展开）：
- * 保活开关、通知权限、电池白名单、品牌自启动入口四件事一处
+ * 后台守护内容（0.4.0 改定时唤醒，不再常驻通知）：
+ * 唤醒开关、通知权限、电池白名单、品牌自启动入口四件事一处
  * 看清，每项都给直达入口并说明用途。从系统设置回来自动刷新。
  * 不再自带卡片外壳与大标题，嵌在安全卡里用。
  */
@@ -157,18 +158,21 @@ fun KeepAliveCard(showMessage: (String) -> Unit) {
     }
     Column {
         Text(
-            t("让 TA 在后台也能主动联系你。下面几项都开好，后台才不容易被系统清掉。"),
+            t("平时不常驻通知，应用约每半小时醒一次看看 TA 要不要找你，有消息才提醒。下面几项开好，唤醒更不容易被系统推迟；荣耀等机型管得严，仍可能延迟，不保证准时。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
         Spacer(Modifier.height(6.dp))
         SwitchRow(
-            t("后台守护服务"),
-            t("常驻一条不响铃的通知保住进程；关掉后 TA 只能在你打开应用时找你"),
+            t("定时唤醒检查"),
+            t("约每半小时醒一次查主动消息，没有常驻通知；关掉后主动消息可能延迟到你打开应用才出现"),
             keepOn,
         ) { on ->
             keepOn = on
             KeepAlive.setEnabled(context, on)
-            showMessage(if (on) t("后台守护开好了。") else t("后台守护关了，TA 后台可能联系不上你。"))
+            showMessage(
+                if (on) t("定时唤醒开好了，TA 找你时会提醒。")
+                else t("定时唤醒关了，主动消息可能延迟到你打开应用才出现。"),
+            )
         }
         KeepAliveRow(
             title = t("通知权限"),
@@ -190,8 +194,8 @@ fun KeepAliveCard(showMessage: (String) -> Unit) {
         }
         KeepAliveRow(
             title = t("电池白名单"),
-            hint = if (batteryOn) t("已加入，省电策略不会清掉后台守护")
-            else t("未加入：系统省电时可能清掉后台，TA 就联系不上你"),
+            hint = if (batteryOn) t("已加入，省电策略不容易推迟唤醒")
+            else t("未加入：系统省电时可能推迟或拦下唤醒，TA 的主动消息会迟到"),
             action = if (batteryOn) t("已加入") else t("去设置"),
         ) {
             if (!batteryOn) KeepAlive.requestBatteryWhitelist(context)

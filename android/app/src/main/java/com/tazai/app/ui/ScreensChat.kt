@@ -63,7 +63,10 @@ import androidx.compose.ui.unit.dp
 import com.tazai.app.data.Api
 import com.tazai.app.data.ApiException
 import com.tazai.app.data.CharacterItem
+import com.tazai.app.data.AppSettings
 import com.tazai.app.data.ChatMessage
+import com.tazai.app.data.Tts
+import com.tazai.app.data.shouldAutoVoice
 import com.tazai.app.data.friendlyError
 import com.tazai.app.data.parseMessageTimeMillis
 import com.tazai.app.data.stripAsteriskMarkers
@@ -107,6 +110,17 @@ private class ChatStreamGate {
 }
 
 /**
+ * 语音消息状态持有者（0.4.0，寄存器拆分同 ChatStreamGate）：
+ * 设置、正在合成/播放的消息 id、已带语音标记的刷新计数。
+ */
+private class ChatTtsGate {
+    var settings by mutableStateOf<AppSettings?>(null)
+    var busyId by mutableStateOf<Long?>(null)
+    var playingId by mutableStateOf<Long?>(null)
+    var voicedTick by mutableStateOf(0)
+}
+
+/**
  * 是否贴着底部（倒序布局 index 0 是最底）：只有贴底时新消息/
  * 流式增长才跟随滚动；用户上滑看历史时绝不把人拽回去。
  */
@@ -136,6 +150,8 @@ fun ChatScreen(
     val streamBuffer = remember { StreamBuffer() }
     // 流式文本/键盘高度/贴底/首屏标记在持有者里（见 ChatStreamGate）。
     val chatGate = remember { ChatStreamGate() }
+    val ttsGate = remember { ChatTtsGate() }
+    val chatContext = androidx.compose.ui.platform.LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
     var emojiOpen by remember { mutableStateOf(false) }
@@ -191,6 +207,7 @@ fun ChatScreen(
     }
 
     LaunchedEffect(character.id) {
+        runCatching { Api.settings() }.onSuccess { ttsGate.settings = it }
         loadMessages()
         // 进对话也检查自动日记（后端保证每天最多一篇、失败不重试），静默后台跑。
         launch { runCatching { Api.diariesAutoCheck() } }
@@ -293,6 +310,25 @@ fun ChatScreen(
                                 content = reply, level = "L0", createdAt = java.time.Instant.now().toString(),
                             )
                         )
+                        // 多语音档：每条回复自动备好语音（偶尔档只给主动消息，
+                        // 在启动/唤醒检查里备）。失败静默，文字始终在。
+                        val replyId = messages.lastOrNull()?.id ?: -1L
+                        val ttsSettings = ttsGate.settings
+                        if (ttsSettings != null && ttsSettings.ttsApiKeySet &&
+                            replyId > 0 &&
+                            shouldAutoVoice(ttsSettings.ttsFrequency, proactive = false)
+                        ) {
+                            launch {
+                                runCatching {
+                                    Tts.ensureAudio(
+                                        chatContext, ttsSettings,
+                                        character.id, character.voiceId, reply,
+                                    )
+                                    Tts.markVoiced(chatContext, replyId)
+                                    ttsGate.voicedTick++
+                                }
+                            }
+                        }
                         // 成功才清空，而且只清刚发出去的那句；
                         // 发送期间新打的字保留不动。
                         if (input.trim() == text) input = ""
@@ -433,6 +469,55 @@ fun ChatScreen(
                             character = character,
                             row = row,
                             onLongClick = { menuTarget = it },
+                            voiced = row.msg?.let {
+                                ttsGate.voicedTick
+                                Tts.isVoiced(chatContext, it.id)
+                            } ?: false,
+                            voiceBusy = ttsGate.busyId == row.msg?.id,
+                            voicePlaying = ttsGate.playingId == row.msg?.id,
+                            onVoiceClick = { msg ->
+                                val s = ttsGate.settings
+                                if (s == null || !s.ttsApiKeySet) {
+                                    showMessage(
+                                        t("还没配语音。去「我 → 聊天偏好 → TA 的声音」填好服务商和密钥，文字不受影响。"),
+                                    )
+                                } else if (ttsGate.busyId == null) {
+                                    ttsGate.busyId = msg.id
+                                    scope.launch {
+                                        runCatching {
+                                            Tts.ensureAudio(
+                                                chatContext, s, character.id,
+                                                character.voiceId, msg.content,
+                                            )
+                                        }.onSuccess { file ->
+                                            Tts.markVoiced(chatContext, msg.id)
+                                            ttsGate.voicedTick++
+                                            ttsGate.playingId = msg.id
+                                            runCatching {
+                                                Tts.togglePlay(file, "msg-${msg.id}") {
+                                                    if (ttsGate.playingId == msg.id) {
+                                                        ttsGate.playingId = null
+                                                    }
+                                                }
+                                            }.onFailure {
+                                                ttsGate.playingId = null
+                                                showMessage(t("语音播放失败，文字还在。"))
+                                            }
+                                            if (Tts.playingKey.isEmpty()) {
+                                                ttsGate.playingId = null
+                                            }
+                                        }.onFailure { e ->
+                                            showMessage(
+                                                friendlyError(
+                                                    e,
+                                                    t("语音合成失败，文字还在，稍后再点一次。"),
+                                                ),
+                                            )
+                                        }
+                                        ttsGate.busyId = null
+                                    }
+                                }
+                            },
                         )
                     }
                     if (loadingOlder || hasMore) {
@@ -755,6 +840,10 @@ private fun ChatRowItem(
     character: CharacterItem,
     row: ChatRow,
     onLongClick: (ChatMessage) -> Unit,
+    voiced: Boolean = false,
+    voiceBusy: Boolean = false,
+    voicePlaying: Boolean = false,
+    onVoiceClick: (ChatMessage) -> Unit = {},
 ) {
     val msg = row.msg
     if (msg == null) {
@@ -816,6 +905,40 @@ private fun ChatRowItem(
                         if (mine) msg.content else stripAsteriskMarkers(msg.content),
                         style = MaterialTheme.typography.bodyLarge,
                     )
+                    // 语音消息（0.4.0）：TA 的消息可点开听，文字始终保留；
+                    // 已带语音的显示语音条，没带的点「听 TA 说」现合成（有缓存不重复计费）。
+                    if (!mine && msg.content.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Palette.AccentSoft.copy(alpha = 0.7f))
+                                .clickable { onVoiceClick(msg) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                when {
+                                    voiceBusy -> "…"
+                                    voicePlaying -> "⏸"
+                                    else -> "▶"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Palette.Accent,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    voiceBusy -> t("正在合成语音…")
+                                    voicePlaying -> t("正在播放，点一下停")
+                                    voiced -> t("语音 · 点开听")
+                                    else -> t("听 TA 说")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Palette.Accent,
+                            )
+                        }
+                    }
                 }
             }
         }

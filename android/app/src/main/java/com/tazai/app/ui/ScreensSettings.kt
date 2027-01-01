@@ -2,6 +2,7 @@ package com.tazai.app.ui
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,7 +68,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-enum class SettingsPage { Hub, ChatPrefs, Plugins, Model, Data, AppLock, Logs }
+enum class SettingsPage { Hub, ChatPrefs, Plugins, Model, Tts, Data, AppLock, Logs }
 
 /**
  * 安静时段（0.1.18）：起止时分自选（不再只有预设整点），
@@ -732,9 +733,12 @@ fun ModelSettingsScreen(
         }
     }
 
-    // 分区落点首帧直达（0.1.17），不动画滚。
+    val primaryProfile = profiles?.firstOrNull { it.isPrimary } ?: profiles?.firstOrNull()
+    val backgroundProfile = profiles?.firstOrNull { it.isBackground }
+    // 重设计稿（0.4.0）：状态条 → 现在谁在干活 → 配置列表 → 折叠说明。
+    // 聊天/后台/深度思考同在「谁在干活」一张卡，深链都落到它。
     val modelTargetIndex = when (section) {
-        "chat" -> 1; "background" -> 2; "thinking" -> 3
+        "chat", "background", "thinking" -> 1
         else -> 0
     }
     val modelListState = key(section) {
@@ -742,94 +746,52 @@ fun ModelSettingsScreen(
             initialFirstVisibleItemIndex = modelTargetIndex,
         )
     }
-    val primaryProfile = profiles?.firstOrNull { it.isPrimary } ?: profiles?.firstOrNull()
-    val backgroundProfile = profiles?.firstOrNull { it.isBackground }
     LazyColumn(
         state = modelListState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            ScreenHeader(t("模型"), t("聊天、后台与深度思考，密钥在各套配置里填"), onBack)
-            Text(
-                t("日常聊天先用主用那套，连不上会自动切到备用。") +
-                    t("记忆、日记、三维变化、长篇摘要和主动消息素材这些后台活，") +
-                    t("可以另设一套便宜快的后台模型；不设就用聊天模型，设了但失败也会自动回退。") +
-                    t("以前填的已停用模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。") +
-                    t("密钥在每套配置的「编辑」里填，只保存在这台手机上、不随备份导出；") +
-                    t("下方每套都标着密钥已填（掩码）还是还没填。"),
-                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+            ScreenHeader(
+                t("模型"),
+                t("聊天 · 后台 · 深度思考，密钥填在每套配置里，只保存在这台手机上。"),
+                onBack,
             )
-            Spacer(Modifier.height(14.dp))
-            // 0.2.2：三件事 + 申请教程 + 没配好时的续填提示。
-            // 引导里跳过/测失败留下的配置就在下方列表，编辑粘贴密钥即可，
-            // 已导入的角色和手账都在，不用重来。
-            ModelThreeThingsCard()
-            Spacer(Modifier.height(12.dp))
-            if (profiles != null &&
-                profiles?.none { (it.isPrimary || it.isFallback) && it.apiKeySet } == true
-            ) {
-                PaperCard {
-                    Text(t("还差一把密钥就能聊天"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        t("先逛逛、导入角色、看手账都没问题，数据都留着。") +
-                            t("回来把密钥粘贴进下方配置（或新增一套推荐路线），") +
-                            t("点测试连接就能聊，不用重来。"),
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            OutlinedButton(
-                onClick = { showKeyGuide = true },
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) { Text(t("没有密钥？看申请教程（DeepSeek 为例）")) }
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = { creating = true },
-                enabled = busyAction == null,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-            ) { Text(t("＋ 新增配置")) }
+            ModelStatusBar(
+                profiles = profiles,
+                primary = primaryProfile,
+                busy = busyAction != null,
+                onFillKey = {
+                    val target = primaryProfile
+                    if (target != null) editing = target else creating = true
+                },
+                onGuide = { showKeyGuide = true },
+            )
         }
-
         item {
-            SettingsSectionCard(
-                t("聊天模型"), t("日常聊天和小剧场正文用这个模型回复"),
-                highlighted = section == "chat",
-            ) {
-                if (primaryProfile == null) {
-                    Text(t("还没设置聊天模型，点下方「新增配置」填一套。"),
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-                } else {
-                    Text(
-                        "${primaryProfile.name.ifBlank { t("未命名配置") }} · ${primaryProfile.model}",
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    var tempOn by remember(primaryProfile.id, primaryProfile.temperature) {
-                        mutableStateOf(primaryProfile.temperature != null)
+            ModelWhoWorking(
+                primary = primaryProfile,
+                background = backgroundProfile,
+                busy = busyAction != null,
+                highlighted = section in listOf("chat", "background", "thinking"),
+                onCreate = { creating = true },
+                onEditPrimary = { primaryProfile?.let { editing = it } },
+                onToggleFollow = { follow ->
+                    if (follow && backgroundProfile != null) {
+                        setBackground(backgroundProfile)
+                    } else if (!follow) {
+                        showMessage(t("在下方配置列表里，点一套的「后台」。"))
                     }
-                    var temp by remember(primaryProfile.id, primaryProfile.temperature) {
-                        mutableStateOf((primaryProfile.temperature ?: 0.8).toFloat())
-                    }
-                    SwitchRow(
-                        t("回复温度"),
-                        if (tempOn) "越高越发散，越低越稳：${"%.1f".format(temp)}"
-                        else t("用服务商默认；打开可自己调，越高越发散、越低越稳"),
-                        tempOn,
-                    ) { on ->
-                        tempOn = on
+                },
+                onTemperature = { value ->
+                    primaryProfile?.let { p ->
                         scope.launch {
                             runCatching {
                                 Api.updateModelProfile(
-                                    primaryProfile.id,
+                                    p.id,
                                     JSONObject().put(
                                         "temperature",
-                                        if (on) temp.toDouble() else JSONObject.NULL,
+                                        value?.let { it as Any } ?: JSONObject.NULL,
                                     ),
                                 )
                             }.onSuccess { refreshProfiles() }
@@ -838,110 +800,41 @@ fun ModelSettingsScreen(
                                 }
                         }
                     }
-                    if (tempOn) {
-                        Slider(
-                            value = temp,
-                            onValueChange = { temp = it },
-                            onValueChangeFinished = {
-                                scope.launch {
-                                    runCatching {
-                                        Api.updateModelProfile(
-                                            primaryProfile.id,
-                                            JSONObject().put("temperature", temp.toDouble()),
-                                        )
-                                    }.onSuccess { refreshProfiles() }
-                                        .onFailure {
-                                            showMessage(modelChineseError(it, t("温度没保存上。")))
-                                        }
+                },
+                onThinking = { mode ->
+                    primaryProfile?.let { p ->
+                        scope.launch {
+                            runCatching {
+                                Api.updateModelProfile(
+                                    p.id,
+                                    JSONObject().put("thinking_mode", mode),
+                                )
+                            }.onSuccess { refreshProfiles() }
+                                .onFailure {
+                                    showMessage(modelChineseError(it, t("没保存上。")))
                                 }
-                            },
-                            valueRange = 0f..2f,
-                            steps = 19,
-                        )
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(t("稳 0.0"), style = MaterialTheme.typography.bodySmall,
-                                color = Palette.Muted, modifier = Modifier.weight(1f))
-                            Text(t("发散 2.0"), style = MaterialTheme.typography.bodySmall,
-                                color = Palette.Muted)
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { editing = primaryProfile },
-                        enabled = busyAction == null,
-                    ) { Text(t("编辑聊天模型")) }
-                }
-            }
+                },
+            )
         }
         item {
-            SettingsSectionCard(
-                t("后台模型"), t("记忆整理、选项生成、摘要等后台任务用它，可以比聊天模型便宜"),
-                highlighted = section == "background",
-            ) {
-                SwitchRow(
-                    t("跟随聊天模型"),
-                    if (backgroundProfile == null) t("打开中：后台任务也用聊天模型")
-                    else t("关掉后在下方配置里选一套设为后台模型"),
-                    backgroundProfile == null,
-                ) { follow ->
-                    if (follow && backgroundProfile != null) {
-                        setBackground(backgroundProfile)
-                    } else if (!follow) {
-                        showMessage(t("在下方配置列表里，点一套的「设为后台模型」。"))
-                    }
-                }
-                if (backgroundProfile != null) {
-                    Text(
-                        t("当前后台：${backgroundProfile.name.ifBlank { t("未命名配置") }} · ${backgroundProfile.model}"),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-        }
-        item {
-            SettingsSectionCard(
-                t("深度思考"), t("仅对支持思考的模型生效；打开后回复会慢一些"),
-                highlighted = section == "thinking",
-            ) {
-                if (primaryProfile == null) {
-                    Text(t("先设置聊天模型，再调深度思考。"),
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-                } else {
-                    Text(
-                        t("当前：${when (primaryProfile.thinkingMode) {
-                            "low" -> t("低"); "high" -> t("高"); else -> t("关")
-                        }}（默认关，入戏更快；仅 DeepSeek 接口生效）"),
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("off" to "关", "low" to "低", "high" to "高")
-                            .forEach { (mode, label) ->
-                                if (primaryProfile.thinkingMode == mode) {
-                                    Button(
-                                        onClick = {},
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Palette.Accent),
-                                    ) { Text(t(label)) }
-                                } else {
-                                    OutlinedButton(onClick = {
-                                        scope.launch {
-                                            runCatching {
-                                                Api.updateModelProfile(
-                                                    primaryProfile.id,
-                                                    JSONObject().put("thinking_mode", mode),
-                                                )
-                                            }.onSuccess { refreshProfiles() }
-                                                .onFailure {
-                                                    showMessage(
-                                                        modelChineseError(it, t("没保存上。")))
-                                                }
-                                        }
-                                    }) { Text(t(label)) }
-                                }
-                            }
-                    }
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    t("我的配置"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    t("${profiles?.size ?: 0} 套"),
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                Spacer(Modifier.width(10.dp))
+                OutlinedButton(
+                    onClick = { creating = true },
+                    enabled = busyAction == null,
+                ) { Text(t("＋ 新增配置")) }
             }
         }
         if (loadError != null) {
@@ -967,114 +860,67 @@ fun ModelSettingsScreen(
             item {
                 EmptyState(
                     t("还没有模型配置"),
-                    t("点上面的「新增配置」，填接口地址、模型名和密钥就能开始聊。") +
+                    t("点上面的「＋ 新增配置」，填接口地址、模型名和密钥就能开始聊。") +
                         t("默认模型是 $DEFAULT_MODEL_NAME。"),
                 )
             }
         }
         items(profiles.orEmpty(), key = { it.id }) { profile ->
-            PaperCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        profile.name.ifBlank { t("未命名配置") },
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (profile.isPrimary) {
-                        ModelRolePill(t("主用"), primary = true)
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    if (profile.isFallback) {
-                        ModelRolePill(t("备用"), primary = false)
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    if (profile.isBackground) {
-                        ModelRolePill(t("后台"), primary = false)
-                    }
-                }
+            ModelConfigCard(
+                profile = profile,
+                busyAction = busyAction,
+                testResult = testResults[profile.id],
+                testOk = testOk[profile.id],
+                onTest = { testConnection(profile) },
+                onEdit = { editing = profile },
+                onDelete = { confirmDelete = profile },
+                onPrimary = { setRole(profile, primary = true) },
+                onFallback = { setRole(profile, primary = false) },
+                onBackground = { setBackground(profile) },
+            )
+        }
+        item {
+            ModelFold(
+                title = t("先说清三件事"),
+                subtitle = t("费用 · 记忆在哪 · 内容发给谁"),
+            ) {
+                ModelThreeThingsContent()
+            }
+        }
+        item {
+            ModelFold(
+                title = t("主备和后台怎么切换"),
+                subtitle = t("连不上时怎么办"),
+            ) {
+                Text(
+                    t("聊天：先用主用那套，连不上会自动切到备用，不用你动手。"),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    t("模型：${profile.model.ifBlank { t("还没填模型名") }}"),
-                    style = MaterialTheme.typography.bodyMedium,
+                    t("后台：可以另设一套便宜的；没设、或设了但失败，也会回退用聊天模型。"),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
-                if (profile.baseUrl.isNotBlank()) {
-                    Text(
-                        profile.baseUrl,
-                        style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
-                    )
-                }
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    if (profile.apiKeySet) {
-                        t("密钥：已填") +
-                            if (profile.apiKeyMasked.isNotBlank()) {
-                                " ${profile.apiKeyMasked}"
-                            } else ""
-                    } else t("密钥：还没填"),
-                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                    t("旧配置：已停用的模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。"),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
-                testResults[profile.id]?.let { result ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        t(result),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (testOk[profile.id] == true) {
-                            Palette.Accent
-                        } else Palette.Danger,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Row {
-                    OutlinedButton(
-                        onClick = { testConnection(profile) },
-                        enabled = busyAction == null,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            if (busyAction == "test-${profile.id}") t("测试中…") else t("测试连接")
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = { editing = profile },
-                        enabled = busyAction == null,
-                        modifier = Modifier.weight(1f),
-                    ) { Text(t("编辑")) }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = { confirmDelete = profile },
-                        enabled = busyAction == null,
-                        modifier = Modifier.weight(1f),
-                    ) { Text(t("删除"), color = Palette.Danger) }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row {
-                    OutlinedButton(
-                        onClick = { setRole(profile, primary = true) },
-                        enabled = busyAction == null && !profile.isPrimary,
-                        modifier = Modifier.weight(1f),
-                    ) { Text(if (profile.isPrimary) t("已是主用") else t("设为主用")) }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = { setRole(profile, primary = false) },
-                        enabled = busyAction == null && !profile.isFallback,
-                        modifier = Modifier.weight(1f),
-                    ) { Text(if (profile.isFallback) t("已是备用") else t("设为备用")) }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { setBackground(profile) },
-                    enabled = busyAction == null,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        if (profile.isBackground) t("已是后台模型（点此取消，改用聊天模型）")
-                        else t("设为后台模型（记忆/日记/摘要用）")
-                    )
-                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    t("密钥：在每套配置的「编辑」里填，只保存在这台手机上，不随备份导出；每套卡片上都标着已填（掩码）还是没填。"),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    t("还没填密钥也能先逛：导入角色、看手账都没问题，数据都留着；回来把密钥粘进配置，点测试连接就能聊，不用重来。"),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+                )
             }
         }
         item { Spacer(Modifier.height(32.dp)) }
     }
+
 
     confirmDelete?.let { profile ->
         ConfirmDialog(
@@ -1100,6 +946,475 @@ fun ModelSettingsScreen(
         )
     }
 }
+
+/**
+ * 顶部密钥状态条（重设计稿）：红=还不能聊天，直达填密钥+教程；
+ * 绿=可以聊天。加载中先不报状态，免得闪一下红。
+ */
+@Composable
+private fun ModelStatusBar(
+    profiles: List<ModelProfile>?,
+    primary: ModelProfile?,
+    busy: Boolean,
+    onFillKey: () -> Unit,
+    onGuide: () -> Unit,
+) {
+    if (profiles == null) return
+    val ready = profiles.any { (it.isPrimary || it.isFallback) && it.apiKeySet }
+    val missing = profiles.count { !it.apiKeySet }
+    val bg = if (ready) Palette.AccentSoft else Palette.Danger.copy(alpha = 0.10f)
+    val fg = if (ready) Palette.Accent else Palette.Danger
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(bg).padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Column {
+            Text(
+                if (ready) t("密钥已填，可以聊天") else t("还差密钥，现在还不能聊天"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold, color = fg,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (ready) {
+                    t("主用连不上会自动切到备用。")
+                } else if (profiles.isEmpty()) {
+                    t("还没有配置。新增一套推荐路线，粘贴密钥就能聊；先逛逛、导入角色、看手账都不受影响。")
+                } else {
+                    t("${missing} 套还没填密钥。点下面把密钥粘进去，再点「测试连接」就能聊；先逛逛、导入角色、看手账都不受影响。")
+                },
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!ready) {
+                    Button(
+                        onClick = onFillKey,
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Palette.Accent,
+                        ),
+                    ) {
+                        Text(
+                            if (primary != null && !primary.apiKeySet) {
+                                t("去填主用密钥")
+                            } else {
+                                t("去填密钥")
+                            },
+                        )
+                    }
+                }
+                OutlinedButton(onClick = onGuide) {
+                    Text(t("没有密钥？看申请教程（DeepSeek 为例）"))
+                }
+            }
+        }
+    }
+}
+
+/** 「现在谁在干活」一行：左干什么，右当前用哪套/哪个模型/密钥填没填。 */
+@Composable
+private fun ModelWorkRowHead(
+    title: String,
+    subtitle: String,
+    profile: ModelProfile?,
+    emptyText: String,
+) {
+    Row(verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                t(title), style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                t(subtitle), style = MaterialTheme.typography.bodySmall,
+                color = Palette.Muted,
+            )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            if (profile == null) {
+                Text(
+                    t(emptyText), style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted,
+                )
+            } else {
+                Text(
+                    profile.name.ifBlank { t("未命名配置") },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    profile.model.ifBlank { t("还没填模型名") },
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+                Text(
+                    if (profile.apiKeySet) t("密钥已填") else t("密钥未填"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (profile.apiKeySet) Palette.Accent else Palette.Danger,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 现在谁在干活（重设计稿）：聊天/后台/深度思考三行同构，
+ * 温度滑杆收进聊天行、跟随开关收进后台行、三档收进深度思考行。
+ */
+@Composable
+private fun ModelWhoWorking(
+    primary: ModelProfile?,
+    background: ModelProfile?,
+    busy: Boolean,
+    highlighted: Boolean,
+    onCreate: () -> Unit,
+    onEditPrimary: () -> Unit,
+    onToggleFollow: (Boolean) -> Unit,
+    onTemperature: (Double?) -> Unit,
+    onThinking: (String) -> Unit,
+) {
+    SettingsSectionCard(
+        t("现在谁在干活"), t("一眼看清分工"),
+        highlighted = highlighted,
+    ) {
+        // 聊天行 + 温度
+        ModelWorkRowHead(
+            "聊天", "日常聊天和小剧场正文", primary, "还没设置",
+        )
+        if (primary == null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                t("还没设置聊天模型，点「＋ 新增配置」填一套。"),
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onCreate, enabled = !busy) {
+                Text(t("＋ 新增配置"))
+            }
+        } else {
+            var tempOn by remember(primary.id, primary.temperature) {
+                mutableStateOf(primary.temperature != null)
+            }
+            var temp by remember(primary.id, primary.temperature) {
+                mutableStateOf((primary.temperature ?: 0.8).toFloat())
+            }
+            SwitchRow(
+                t("回复温度"),
+                if (tempOn) "越高越发散，越低越稳：${"%.1f".format(temp)}"
+                else t("用服务商默认；打开可自己调，越高越发散、越低越稳"),
+                tempOn,
+            ) { on ->
+                tempOn = on
+                onTemperature(if (on) temp.toDouble() else null)
+            }
+            if (tempOn) {
+                Slider(
+                    value = temp,
+                    onValueChange = { temp = it },
+                    onValueChangeFinished = { onTemperature(temp.toDouble()) },
+                    valueRange = 0f..2f,
+                    steps = 19,
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        t("稳 0.0"), style = MaterialTheme.typography.bodySmall,
+                        color = Palette.Muted, modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        t("发散 2.0"), style = MaterialTheme.typography.bodySmall,
+                        color = Palette.Muted,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            OutlinedButton(onClick = onEditPrimary, enabled = !busy) {
+                Text(t("编辑聊天模型"))
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        // 后台行 + 跟随开关
+        ModelWorkRowHead(
+            "后台", "记忆 · 日记 · 摘要 · 选项",
+            background ?: primary,
+            "跟随聊天模型",
+        )
+        SwitchRow(
+            t("跟随聊天模型"),
+            if (background == null) t("打开中：后台任务也用聊天模型")
+            else t("现在单独用上面这套，可以比聊天模型便宜。打开开关就改用聊天那套。"),
+            background == null,
+        ) { follow -> onToggleFollow(follow) }
+        Spacer(Modifier.height(14.dp))
+        // 深度思考行 + 三档
+        Row(verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    t("深度思考"), style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    t("仅支持思考的模型生效"),
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    when (primary?.thinkingMode) {
+                        "low" -> t("低"); "high" -> t("高"); else -> t("关")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (primary?.thinkingMode == "off" || primary == null) {
+                        t("入戏更快")
+                    } else {
+                        t("回复更慢")
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                )
+            }
+        }
+        if (primary == null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                t("先设置聊天模型，再调深度思考。"),
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
+            )
+        } else {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("off" to "关", "low" to "低", "high" to "高")
+                    .forEach { (mode, label) ->
+                        if (primary.thinkingMode == mode) {
+                            Button(
+                                onClick = {},
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Palette.Accent,
+                                ),
+                            ) { Text(t(label)) }
+                        } else {
+                            OutlinedButton(onClick = { onThinking(mode) }) {
+                                Text(t(label))
+                            }
+                        }
+                    }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                t("默认关，入戏更快。仅 DeepSeek 接口生效。"),
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            )
+        }
+    }
+}
+
+/**
+ * 配置卡（重设计稿）：密钥状态整行醒目+去填/更换；
+ * 第一排测试连接/编辑，第二排主用/备用/后台，删除收右上小字。
+ */
+@Composable
+private fun ModelConfigCard(
+    profile: ModelProfile,
+    busyAction: String?,
+    testResult: String?,
+    testOk: Boolean?,
+    onTest: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onPrimary: () -> Unit,
+    onFallback: () -> Unit,
+    onBackground: () -> Unit,
+) {
+    PaperCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                profile.name.ifBlank { t("未命名配置") },
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            if (profile.isPrimary) {
+                ModelRolePill(t("主用"), primary = true)
+                Spacer(Modifier.width(6.dp))
+            }
+            if (profile.isFallback) {
+                ModelRolePill(t("备用"), primary = false)
+                Spacer(Modifier.width(6.dp))
+            }
+            if (profile.isBackground) {
+                ModelRolePill(t("后台"), primary = false)
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                t("删除"),
+                style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Palette.Danger.copy(alpha = 0.08f))
+                    .clickable(enabled = busyAction == null) { onDelete() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            t("模型：${profile.model.ifBlank { t("还没填模型名") }}"),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (profile.baseUrl.isNotBlank()) {
+            Text(
+                profile.baseUrl,
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        // 密钥状态整行：红=还没填，绿=已填掩码，右侧直达编辑。
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (profile.apiKeySet) Palette.AccentSoft
+                    else Palette.Danger.copy(alpha = 0.10f),
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (profile.apiKeySet) {
+                    t("密钥已填") +
+                        if (profile.apiKeyMasked.isNotBlank()) {
+                            " ${profile.apiKeyMasked}"
+                        } else {
+                            ""
+                        }
+                } else {
+                    t("还没填密钥")
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (profile.apiKeySet) Palette.Accent else Palette.Danger,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = onEdit, enabled = busyAction == null) {
+                Text(if (profile.apiKeySet) t("更换") else t("去填"))
+            }
+        }
+        testResult?.let { result ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                t(result),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (testOk == true) Palette.Accent else Palette.Danger,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onTest,
+                enabled = busyAction == null,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    if (busyAction == "test-${profile.id}") t("测试中…")
+                    else t("测试连接"),
+                )
+            }
+            OutlinedButton(
+                onClick = onEdit,
+                enabled = busyAction == null,
+                modifier = Modifier.weight(1f),
+            ) { Text(t("编辑")) }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (profile.isPrimary) {
+                Button(
+                    onClick = {},
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Palette.Accent,
+                    ),
+                ) { Text(t("已是主用")) }
+            } else {
+                OutlinedButton(
+                    onClick = onPrimary,
+                    enabled = busyAction == null,
+                    modifier = Modifier.weight(1f),
+                ) { Text(t("设为主用")) }
+            }
+            if (profile.isFallback) {
+                Button(
+                    onClick = {},
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Palette.Accent,
+                    ),
+                ) { Text(t("已是备用")) }
+            } else {
+                OutlinedButton(
+                    onClick = onFallback,
+                    enabled = busyAction == null,
+                    modifier = Modifier.weight(1f),
+                ) { Text(t("设为备用")) }
+            }
+            if (profile.isBackground) {
+                Button(
+                    onClick = onBackground,
+                    enabled = busyAction == null,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Palette.Accent,
+                    ),
+                ) { Text(t("已是后台")) }
+            } else {
+                OutlinedButton(
+                    onClick = onBackground,
+                    enabled = busyAction == null,
+                    modifier = Modifier.weight(1f),
+                ) { Text(t("设为后台")) }
+            }
+        }
+        if (profile.isBackground) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                t("点「已是后台」取消，改用聊天模型。"),
+                style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            )
+        }
+    }
+}
+
+/** 折叠说明（重设计稿）：默认收起不占屏，标题带内容提示。 */
+@Composable
+private fun ModelFold(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    PaperCard(onClick = { expanded = !expanded }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title, style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                )
+            }
+            Text(
+                if (expanded) "⌄" else "›",
+                color = Palette.Muted, style = MaterialTheme.typography.titleLarge,
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(10.dp))
+            content()
+        }
+    }
+}
+
 
 /**
  * 新增/编辑一套模型配置。失败时停留在表单并中文提示，已填内容原样保留；

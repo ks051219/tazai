@@ -43,6 +43,13 @@ fun ModelThreeThingsCard() {
         Text(t("先说清三件事"), style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))
+        ModelThreeThingsContent()
+    }
+}
+
+/** 三件事正文（模型页折叠区复用，不带卡片外壳）。 */
+@Composable
+fun ModelThreeThingsContent() {
         ThreeThingRow(
             t("费用由模型服务商收"),
             t("《朝守暮候》本身不收费。TA 每回一句话，服务商按用量扣一点。") +
@@ -60,7 +67,6 @@ fun ModelThreeThingsCard() {
                 t("密钥也只保存在这台手机上、直接发往服务商。") +
                 t("介意哪家，就换一家你信得过的。"),
         )
-    }
 }
 
 @Composable

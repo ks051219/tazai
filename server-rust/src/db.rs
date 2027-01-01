@@ -625,6 +625,7 @@ CREATE TABLE IF NOT EXISTS characters (
     mode_switches TEXT NOT NULL DEFAULT '',
     memory_tier TEXT NOT NULL DEFAULT 'balanced',
     likes TEXT NOT NULL DEFAULT '',
+    voice_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS relationships (
@@ -1279,6 +1280,13 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "characters",
         "likes",
         "ALTER TABLE characters ADD COLUMN likes TEXT NOT NULL DEFAULT ''",
+    )?;
+    // TA 的音色 ID（0.4.0 TTS）：只加法补列，存量为空=用全局默认音色。
+    ensure_column(
+        &conn,
+        "characters",
+        "voice_id",
+        "ALTER TABLE characters ADD COLUMN voice_id TEXT NOT NULL DEFAULT ''",
     )?;
     ensure_column(
         &conn,

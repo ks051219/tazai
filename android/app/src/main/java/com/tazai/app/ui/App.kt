@@ -40,7 +40,9 @@ import com.tazai.app.core.LocalServer
 import com.tazai.app.data.Api
 import com.tazai.app.data.CharacterItem
 import com.tazai.app.data.friendlyError
+import com.tazai.app.data.Tts
 import com.tazai.app.data.modelProfilesReady
+import com.tazai.app.data.shouldAutoVoice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -326,6 +328,7 @@ fun TazaiApp() {
         }
         proactiveChecked = true
         runStartupChecks(
+            context = context.applicationContext,
             snapshot = characters,
             showMessage = ::showMessage,
             reloadCharacters = { reloadCharacters(force = true) },
@@ -753,6 +756,10 @@ fun TazaiApp() {
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
                                 )
+                                SettingsPage.Tts -> TtsSettingsScreen(
+                                    onBack = { goBack() },
+                                    showMessage = ::showMessage,
+                                )
                                 SettingsPage.AppLock -> AppLockSettingsScreen(
                                     onBack = { goBack() },
                                     showMessage = ::showMessage,
@@ -791,6 +798,7 @@ fun TazaiApp() {
  * 拆成顶层函数也给 TazaiApp 大方法减寄存器压力。
  */
 private suspend fun runStartupChecks(
+    context: android.content.Context,
     snapshot: List<CharacterItem>,
     showMessage: (String) -> Unit,
     reloadCharacters: suspend () -> Unit,
@@ -802,7 +810,21 @@ private suspend fun runStartupChecks(
                 gate.withPermit {
                     // 失败静默，但协程取消要透传，不能吞掉。
                     val sent = try {
-                        Api.proactive(c.id, force = false).sent
+                        val result = Api.proactive(c.id, force = false)
+                        // 偶尔/多语音：主动消息自动带语音（先合成缓存）。
+                        val msg = result.message
+                        if (result.sent && msg != null) {
+                            runCatching {
+                                val s = Api.settings()
+                                if (s.ttsApiKeySet &&
+                                    shouldAutoVoice(s.ttsFrequency, proactive = true)
+                                ) {
+                                    Tts.ensureAudio(context, s, c.id, c.voiceId, msg.content)
+                                    Tts.markVoiced(context, msg.id)
+                                }
+                            }
+                        }
+                        result.sent
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {

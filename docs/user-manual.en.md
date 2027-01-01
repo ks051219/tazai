@@ -4,7 +4,7 @@ This manual explains how to use the app, not how it works inside. Follow along a
 
 One thing first: Chaoshou Muhou is not a chatbot shell and not a mobile SillyTavern. It is **raising-style companionship**: characters have their own routines and states, reach out to you proactively, remember what matters and let small things fade, and your relationship changes slowly as you spend time together. Character cards and lorebooks are only the doorway to bring a character in.
 
-Current version 0.3.4. This manual only describes features that already work. See also the [Chinese manual](用户手册.md) and the [Japanese manual](user-manual.ja.md).
+Current version 0.4.0. This manual only describes features that already work. See also the [Chinese manual](用户手册.md) and the [Japanese manual](user-manual.ja.md).
 
 ---
 
@@ -180,6 +180,14 @@ No. Each key makes its own requests and the provider rate-limits per key, so bac
 ---
 
 Questions? Check the run log first, then bring it to the developer. Enjoy your time together.
+
+## What's new in 0.4.0: TA's voice, model page, scheduled wake-ups
+
+- **TA's voice**: under Me → Chat preferences → TA's voice, pick a provider (Volcano Doubao recommended / Fish Audio / MiniMax / custom OpenAI-compatible), enter the endpoint (blank = default), key, model, and default voice, then preview one line. In chat, tap "Hear TA" under TA's messages; text always stays, and synthesis failures explain why (bad key, low balance, wrong voice ID) without affecting text chat. The same voice message is cached on the phone, so replaying doesn't charge again.
+- **Voice frequency**: Text only / Occasional voice (default; proactive and morning messages carry voice) / Lots of voice (every reply ready, highest cost). Each TA's own voice ID goes in the character profile under Basics; blank uses the default voice.
+- **Fees and privacy**: voice fees are charged by the provider per character — Volcano Doubao is about ¥0.3 per 1,000 Chinese characters (per provider billing). The message being read is sent to your chosen voice provider; the voice key stays only on this phone, is excluded from backups, and importing a backup never overwrites it. Nothing is sent when voice is unconfigured or set to text only.
+- **Model page redesign**: a key-status bar up top (red = can't chat yet, with shortcuts to fill the key and the tutorial; green = ready), a "Who's working now" card for chat/background/deep thinking with temperature, follow switch, and thinking levels in their rows, profile cards with a full-width key-status row, and the long explanations folded below.
+- **Scheduled wake-ups**: no more persistent "guarding in the background" notification; the app wakes about every half hour to check proactive messages and only notifies when TA reaches out. It can be turned off under Me → Safety → Background guard; proactive messages may then wait until you open the app. Strict phones (e.g. Honor) may still delay or drop wake-ups; battery whitelist and autostart guidance remain recommended.
 
 ## What's new in 0.2.5–0.3.4
 

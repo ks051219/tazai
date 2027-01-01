@@ -1,68 +1,100 @@
 package com.tazai.app.core
 
 import android.Manifest
-import android.app.Notification
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
-import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.tazai.app.MainActivity
 import com.tazai.app.R
+import com.tazai.app.data.Api
+import com.tazai.app.data.Tts
+import com.tazai.app.data.shouldAutoVoice
+import kotlinx.coroutines.runBlocking
 
 /**
- * 后台保活与权限（0.1.18）：
- * - 前台服务常驻一条低打扰通知，说明用途（TA 主动联系/本地服务），
- *   进程不被系统轻易回收；用户可在「我」页关掉。
- * - 通知权限正规申请（先说明再弹系统框），被拒明说原因并给
- *   直达系统设置的入口，绝不静默跳过。
- * - 电池白名单：先走系统「忽略电池优化」直达申请，失败再按品牌
- *   （荣耀/华为/小米/OPPO/vivo 等）给自启动/后台管理入口与路径说明。
- * 应用锁宽限（AppLock.markBackgrounded/shouldLockNow）不受本件影响：
- * 服务只保进程，Activity 切后台的计时照旧。
+ * 后台主动联系（0.4.0 定时唤醒，取代 0.1.18 常驻前台服务）：
+ * - 日常不再常驻「在后台守着」通知；改用 AlarmManager 约每 30 分钟
+ *   唤醒一次，拉起本地服务检查 TA 是否要主动联系，有消息才发通知。
+ * - 不申请精确闹钟权限（setAndAllowWhileIdle 为非精确唤醒，系统可
+ *   适当合并推迟）；荣耀等机型杀后台严时仍可能延迟甚至漏掉，
+ *   界面文案如实说明，不保证必达。电池白名单/自启动引导保留。
+ * - 开关可关：关后取消唤醒，主动消息等打开应用时再检查。
+ * - 通知权限正规申请（先说明再弹系统框），被拒明说并给直达入口。
  */
 object KeepAlive {
     private const val PREFS = "keep_alive"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_NOTIF_ASKED = "notification_asked"
-    const val CHANNEL_ID = "keep_alive"
-    const val NOTIFICATION_ID = 1001
-    const val BOOT_NOTIFICATION_ID = 1002
+    const val CHANNEL_ID = "proactive_messages"
+    const val WAKE_INTERVAL_MS = 30 * 60 * 1000L
+    private const val WAKE_REQUEST_CODE = 4001
 
-    /** 保活默认开（主动联系需要进程在），用户可在「我」页关。 */
+    /** 定时唤醒默认开（主动联系需要），用户可在「我」页关。 */
     fun isEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ENABLED, true)
 
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
-        if (enabled) start(context) else stop(context)
+        if (enabled) schedule(context) else cancel(context)
     }
 
-    fun start(context: Context) {
-        val intent = Intent(context, KeepAliveService::class.java)
+    /** 安排下一次唤醒（链式：每次醒来检查完再排下一次）。 */
+    fun schedule(context: Context) {
+        if (!isEnabled(context)) return
+        stopLegacyService(context)
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return
+        val triggerAt = SystemClock.elapsedRealtime() + WAKE_INTERVAL_MS
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            alarm.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, wakeIntent(context),
+            )
+        }.onFailure {
+            runCatching {
+                alarm.setInexactRepeating(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt,
+                    WAKE_INTERVAL_MS, wakeIntent(context),
+                )
             }
         }
     }
 
-    fun stop(context: Context) {
-        runCatching { context.stopService(Intent(context, KeepAliveService::class.java)) }
+    fun cancel(context: Context) {
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        runCatching { alarm?.cancel(wakeIntent(context)) }
+        stopLegacyService(context)
+    }
+
+    private fun wakeIntent(context: Context): PendingIntent =
+        PendingIntent.getBroadcast(
+            context, WAKE_REQUEST_CODE,
+            Intent(context, KeepAliveWakeReceiver::class.java)
+                .setAction("com.tazai.app.WAKE_PROACTIVE"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    /** 升级善后：停掉旧版常驻前台服务（类已删，按组件名停）。 */
+    private fun stopLegacyService(context: Context) {
+        runCatching {
+            context.stopService(
+                Intent().setComponent(
+                    ComponentName(context, "com.tazai.app.core.KeepAliveService"),
+                ),
+            )
+        }
     }
 
     /** Android 13+ 才需要运行时通知权限；以下版本装上即有。 */
@@ -152,32 +184,40 @@ object KeepAlive {
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         nm.createNotificationChannel(
             NotificationChannel(
-                CHANNEL_ID, "后台守护", NotificationManager.IMPORTANCE_LOW,
+                CHANNEL_ID, "TA 主动联系", NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
-                description = "让 TA 能在后台主动联系你；不响铃、不震动"
-                setShowBadge(false)
+                description = "TA 主动找你时才提醒；平时没有常驻通知"
             },
         )
     }
 
-    internal fun buildNotification(context: Context): Notification {
+    /** TA 主动联系才发的通知（不是常驻通知）。 */
+    internal fun notifyProactive(
+        context: Context,
+        characterId: Long,
+        characterName: String,
+        preview: String,
+    ) {
+        if (!hasNotificationPermission(context)) return
         ensureChannel(context)
         val open = PendingIntent.getActivity(
-            context, 0,
+            context, (characterId % 100000).toInt(),
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_keepalive)
-            .setContentTitle("朝守暮候在后台守着")
-            .setContentText("TA 主动联系你时才提醒；点开回到应用，可在「我」页关闭守护")
+            .setContentTitle(characterName)
+            .setContentText(preview.take(80))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(preview.take(200)))
             .setContentIntent(open)
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .build()
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { nm.notify(2000 + (characterId % 1000).toInt(), notification) }
     }
 }
 
@@ -235,57 +275,58 @@ fun brandGuide(manufacturer: String): String = when (manufacturer.trim().lowerca
 }
 
 /**
- * 前台保活服务：只挂一条低打扰通知保住进程（本地服务与主动
- * 联系都在本进程里）。不持唤醒锁、不轮询，克制耗电。
+ * 定时唤醒接收器：拉起本地服务，逐个角色问后端要不要主动联系；
+ * 发了就发通知（偶尔/多语音档顺手把语音合成缓存好，进聊天点开就能听）。
+ * 检查完排下一次唤醒。失败静默（下次再试），不打扰用户。
  */
-class KeepAliveService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!KeepAlive.isEnabled(this)) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val notification = KeepAlive.buildNotification(this)
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                KeepAlive.NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(KeepAlive.NOTIFICATION_ID, notification)
-        }
-        return START_STICKY
+class KeepAliveWakeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (!KeepAlive.isEnabled(context)) return
+        val pending = goAsync()
+        Thread {
+            try {
+                checkProactive(context.applicationContext)
+            } catch (_: Exception) {
+                // 后台检查失败静默，下次唤醒再试。
+            } finally {
+                KeepAlive.schedule(context.applicationContext)
+                pending.finish()
+            }
+        }.start()
     }
 
-    // 从最近任务划掉不停止守护（这正是保活的意义）；关掉走「我」页开关。
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        super.onTaskRemoved(rootIntent)
+    private fun checkProactive(context: Context) {
+        if (LocalServer.ensureStarted(context) != 0) return
+        runBlocking {
+            val settings = runCatching { Api.settings() }.getOrNull()
+            val characters = runCatching { Api.characters() }.getOrDefault(emptyList())
+            for (c in characters) {
+                val result = runCatching { Api.proactive(c.id, force = false) }
+                    .getOrNull() ?: continue
+                if (!result.sent) continue
+                val msg = result.message
+                KeepAlive.notifyProactive(
+                    context, c.id, c.name,
+                    msg?.content?.ifBlank { "TA 主动找你了" } ?: "TA 主动找你了",
+                )
+                // 偶尔/多语音：主动消息自动带语音（先合成缓存，点开即播）。
+                if (settings != null && settings.ttsApiKeySet && msg != null &&
+                    shouldAutoVoice(settings.ttsFrequency, proactive = true)
+                ) {
+                    runCatching {
+                        Tts.ensureAudio(context, settings, c.id, c.voiceId, msg.content)
+                        Tts.markVoiced(context, msg.id)
+                    }
+                }
+            }
+        }
     }
 }
 
-/**
- * 开机恢复：保活开着时尝试拉起前台服务；系统不允许后台拉起时
- * 发一条通知请用户点开应用恢复守护，不静默失效。
- */
+/** 开机恢复：定时唤醒开着时重新排上（闹钟重启后会丢）。 */
 class KeepAliveBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (!KeepAlive.isEnabled(context)) return
-        runCatching {
-            val service = Intent(context, KeepAliveService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(service)
-            } else {
-                context.startService(service)
-            }
-        }.onFailure {
-            if (!KeepAlive.hasNotificationPermission(context)) return
-            val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            nm.notify(
-                KeepAlive.BOOT_NOTIFICATION_ID,
-                KeepAlive.buildNotification(context),
-            )
-        }
+        if (KeepAlive.isEnabled(context)) KeepAlive.schedule(context)
     }
 }

@@ -999,6 +999,26 @@ object Api {
 
     suspend fun putSettings(fields: JSONObject): AppSettings = withContext(Dispatchers.IO) { parseSettings(JSONObject(request("PUT", "/settings", fields))) }
 
+    /**
+     * TTS 合成（0.4.0）：后端拿本机密钥去服务商合成，前端只收音频。
+     * 返回 mp3 字节；失败抛 ApiException，message 是可直接显示的中文原因。
+     */
+    suspend fun ttsSynthesize(characterId: Long?, text: String): ByteArray =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("text", text)
+            if (characterId != null && characterId > 0) {
+                body.put("character_id", characterId)
+            }
+            val o = JSONObject(request("POST", "/tts/synthesize", body, timeoutMs = 90_000))
+            val b64 = o.optString("audio_base64")
+            if (b64.isBlank()) throw ApiException("tts_empty", "语音服务商没返回音频，文字还在。")
+            try {
+                android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+            } catch (e: IllegalArgumentException) {
+                throw ApiException("tts_empty", "语音音频读不出来，文字还在，再点一次。")
+            }
+        }
+
     /** 手动查天气（0.1.1）：双城市都查，结果在设置页可见。 */
     suspend fun weatherRefresh(): List<WeatherStatus> = withContext(Dispatchers.IO) { parseWeatherStatus(JSONObject(request("POST", "/weather/refresh", JSONObject()))) }
 
