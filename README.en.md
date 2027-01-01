@@ -4,11 +4,11 @@
 
 A single-user, multi-character AI companionship app for Android. It is not another SillyTavern: character cards and lorebooks are just the doorway to bring characters in. The core is **long-term, raising-style companionship** — a character's personality, forms of address, and relationship with you evolve as you spend time together; they reach out to you proactively, remember what matters, and let small things fade.
 
-Current version: 0.2.4 (early development; features and UI are still changing quickly).
+Current version: 0.3.2 (early development; features and UI are still changing quickly).
 
-New here? See the [user manual](docs/user-manual.en.md): how to set up a model, how daily life, the journal, and the small theater work.
+New here? See the [getting-started tutorial](docs/getting-started.en.md) (model setup, your first TA); details and FAQ are in the [user manual](docs/user-manual.en.md).
 
-**Docs**: [User manual](docs/user-manual.en.md) · [用户手册](docs/用户手册.md) · [ユーザーマニュアル](docs/user-manual.ja.md) · [Extension-pack developer guide (Chinese)](docs/extensions/扩展包开发手册.md) · [Changelog (Chinese)](CHANGELOG.md)
+**Docs**: [Getting started](docs/getting-started.en.md) · [User manual](docs/user-manual.en.md) · [用户手册](docs/用户手册.md) · [ユーザーマニュアル](docs/user-manual.ja.md) · [Extension-pack developer guide (Chinese)](docs/extensions/扩展包开发手册.md) · [Changelog (Chinese)](CHANGELOG.md)
 
 ## Screenshots
 
@@ -32,7 +32,7 @@ New here? See the [user manual](docs/user-manual.en.md): how to set up a model, 
 - **Daily life vs. small theater**: everyday chat stays grounded in daily life; the small theater is a separate space where you perform scenes together with the character. Flirtation in daily chat follows the relationship setting, and theater-level content stays inside the theater.
 - **On-device first**: a single APK with an embedded Rust backend. No remote server; your data stays on your phone.
 
-## Features (0.2.4)
+## Features (0.3.2)
 
 - Multi-character raising-style companionship: import SillyTavern character cards or create your own; import and edit lorebooks (world books); confirm gender (female / male / other) on creation or import, and pronouns follow across the app (she / he / TA)
 - Daily chat with real-time awareness; long-press a message to quote it, pin it as an important memory, regenerate, delete, or copy
@@ -40,7 +40,7 @@ New here? See the [user manual](docs/user-manual.en.md): how to set up a model, 
 - Gradual forms of address: reserved when you are strangers, growing more affectionate in stages as you get closer; you can set what a character calls you for each of the five stages in the profile, leaving a stage blank to keep the automatic form
 - Proactive messages: per-character frequency, favoring small everyday shares that fit the time of day
 - Five-stage unlocks: new / familiar / close / confiding / exclusive, tied to closeness, trust, and initiative as evidence (not chat-turn counts); relationship type sets the starting stage and can be adjusted manually; unlocks special forms of address, dates, and new theater scenes, with relationship-change notes in the journal; unlocks are not revoked if things cool down
-- Journal detail page: large avatar and one-line intro, a compact three-dimension card (bars plus plain-language notes) and yesterday's diary excerpt up top, and a nine-tile entry grid below (diary / memory / unlocks, lorebook / anniversaries / small theater, status fields / regex / character profile) that adapts to two columns on small screens or large font sizes
+- Journal detail page: large avatar and one-line intro, a compact three-dimension card (bars plus plain-language notes) and yesterday's diary excerpt up top, and a nine-tile entry grid below (diary / memory / unlocks, lorebook / anniversaries / small theater, status fields / regex / wishes; character profile lives in the chat page's top-right menu) that adapts to two columns on small screens or large font sizes
 - Four-layer memory and automatic diary: at most one entry per character per day, generated in the background only when there is enough material, with a red dot on the journal when done; manual diary writing remains
 - Anniversaries: its own page — days since you met, plus yearly dates you record
 - Small theater: co-perform scenes with the character — one-line choices that never parrot the dialogue; a default status panel (card-provided fields first, otherwise generated from personality / stage / scene; fields can be added, edited, or toggled; numbers render as bars, text as rows); narration in grey-brown italics and dialogue in warm white, split within a paragraph so actions and lines never blur; on ending, optionally carry the afterglow into daily chat or leave it in the theater; long scenes can be paused and resumed from "unfinished"; switch who you are in the scene ({{user}}); deep lorebook triggering (secondary keywords, constant entries, probability, depth); alternate greetings from imported cards are selectable when choosing a scene and stay in the theater; preset scenes can be deleted (deletion is permanent); theater choices can be turned off under Me → Chat preferences → Small theater; openings can be edited or deleted right in the scene picker list; ending a scene asks first, so a stray tap cannot cut it short
@@ -88,6 +88,12 @@ New here? See the [user manual](docs/user-manual.en.md): how to set up a model, 
 - Extension packs in five kinds (character / story / life / rule incl. prompt packs / function): declared applicability scope (all / pick on import / specific character packages), initial memories, Ed25519 author signatures, rule packs with priorities, and Markdown content files alongside the JSON manifest; older JSON packs remain compatible
 - Model setup on one recommended route (DeepSeek: address and model prefilled, just paste a key), plain-language connection errors, an in-app key-application tutorial, and browsing/importing before you have a key
 - Character profile in five collapsible sections; chat Back always returns to the conversation list; theater "acts" are now called scenes
+- UI language: built-in Chinese/English switching (Me → Preferences → Language), other languages via imported language packs; interface only — TA's reply language follows the character
+- Refreshed interface: conversation list with tinted avatar rings, colored status capsules, unread counts, recent-first ordering and a small round add button; centered chat title; journal nine-tile grid with Wishes; diary flips one page at a time
+- Memory personality in five tiers (strong / forgetful / sweet-only / grudging / balanced): chosen when creating, shown on import preview, journal and profile; multipliers stay internal, never shown as numbers
+- Privacy policy: offline, bilingual, under Me → About, matching the website
+- Daily feel: no more question-after-question replies; diary dates match their content (after-midnight counts as that day); topic cooldown stops repeating the same subject; set "what TA likes" in the profile as anchors TA rotates topics from; emoji frequency follows personality
+- Model & backup: connection test sends a real minimal message and only passes on an actual reply, failures split into key / model name / balance; importing a backup no longer wipes your local key (merge keeps local profiles, same-provider keys carry over)
 
 ## Install
 

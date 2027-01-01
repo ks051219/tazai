@@ -624,6 +624,7 @@ CREATE TABLE IF NOT EXISTS characters (
     mode TEXT NOT NULL DEFAULT 'long',
     mode_switches TEXT NOT NULL DEFAULT '',
     memory_tier TEXT NOT NULL DEFAULT 'balanced',
+    likes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS relationships (
@@ -1272,6 +1273,13 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
     }
     // 记性性格档位：只加法补列，存量角色默认 balanced（均衡），
     // 行为与升级前一致；新角色创建/入住时可选五档。
+    // 喜好锚点（0.3.2）：只加法补列，存量为空=没设置，行为不变。
+    ensure_column(
+        &conn,
+        "characters",
+        "likes",
+        "ALTER TABLE characters ADD COLUMN likes TEXT NOT NULL DEFAULT ''",
+    )?;
     ensure_column(
         &conn,
         "characters",

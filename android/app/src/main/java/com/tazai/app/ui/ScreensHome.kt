@@ -269,14 +269,15 @@ fun CharacterListScreen(
                                         style = MaterialTheme.typography.bodyLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        // 名字长时先省略名字，胶囊固定宽不被挤。
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        // 名字占满剩余宽先省略，胶囊与时间
+                                        // 固定贴右，时间右上角对齐不错位。
+                                        modifier = Modifier.weight(1f),
                                     )
                                     if (c.routineStatus.isNotBlank()) {
                                         Spacer(Modifier.width(8.dp))
                                         StatusCapsule(c.routineStatus)
                                     }
-                                    Spacer(Modifier.weight(1f))
+                                    Spacer(Modifier.width(8.dp))
                                     val lastLabel = timeSeparatorLabel(
                                         null,
                                         parseMessageTimeMillis(c.lastMessageAt),
@@ -287,6 +288,8 @@ fun CharacterListScreen(
                                             t(lastLabel),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Palette.Muted,
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                 }

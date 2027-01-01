@@ -1566,7 +1566,8 @@ mod integration_tests {
         ]);
         let (fallback_port, fallback_captured) = mock_model_server(vec![
             (200, models_body.clone()),
-            (200, models_body),
+            // 0.3.2 测连接真发最小消息，收到回复才算可用。
+            (200, json!({"choices":[{"message":{"content":"好"}}]}).to_string()),
             (200, json!({"choices":[{"message":{"content":"备用回复一"}}]}).to_string()),
             (200, json!({"choices":[{"message":{"content":"备用回复二"}}]}).to_string()),
             (500, json!({"error":{"message":"fallback boom"}}).to_string()),
@@ -1624,7 +1625,7 @@ mod integration_tests {
         let (status, v) = http("POST", &format!("/model-profiles/{fb_id}/test"), None);
         assert_eq!(status, 200, "{v}");
         assert_eq!(v["ok"], true);
-        assert!(v["message"].as_str().unwrap().contains("连接成功"));
+        assert!(v["message"].as_str().unwrap().contains("测试通过"));
         assert!(!v.to_string().contains("sk-fallback-7777"));
         // 坏配置：拉列表 502 中文、测试 ok=false 中文，均不泄露 key
         let (status, v) = http("GET", &format!("/model-profiles/{bad_id}/models"), None);
@@ -1739,7 +1740,7 @@ mod integration_tests {
         assert!(!text.contains("api_key"), "导出不应出现 api_key 字段");
         assert!(!text.contains("sk-primary-6666"));
         assert!(!text.contains("sk-fallback-7777"));
-        // 备份导入 profiles：整表替换、密钥为空需重填、混入的密钥被忽略、旧名归一
+        // 备份导入 profiles（0.3.2）：合并保留本机已有密钥配置、混入的密钥被忽略、旧名归一；主用仍是本机带密钥那条。
         let import = json!({
             "app": "tazai", "backup_version": 1, "characters": [],
             "settings": {"base_url":"https://api.deepseek.com","model":"deepseek-chat",
@@ -1760,22 +1761,26 @@ mod integration_tests {
         assert_eq!(v["imported_model_profiles"], 2);
         let (_, profiles) = http("GET", "/model-profiles", None);
         let arr = profiles.as_array().unwrap();
-        assert_eq!(arr.len(), 2);
-        assert_eq!(arr[0]["name"], "导入主");
-        assert_eq!(arr[0]["model"], "deepseek-flash");
-        assert_eq!(arr[0]["api_key_set"], false);
-        assert_eq!(arr[1]["name"], "导入备");
-        assert_eq!(arr[1]["is_fallback"], true);
-        assert_eq!(arr[1]["api_key_set"], false);
-        assert!(!profiles.to_string().contains("sk-should-ignore-1111"));
+        // 本机 2 条（主+备，都有密钥）保留 + 导入 2 条补充。
+        assert_eq!(arr.len(), 4);
+        let by_name = |n: &str| arr.iter().find(|p| p["name"] == n).unwrap();
+        assert_eq!(by_name("导入主")["model"], "deepseek-flash");
+        assert_eq!(by_name("导入主")["api_key_set"], true, "同服务商同模型搬本机密钥");
+        assert_eq!(by_name("导入备")["api_key_set"], false);
+        let primary = arr.iter().find(|p| p["is_primary"] == true).unwrap();
+        assert_eq!(primary["api_key_set"], true, "主用密钥不被备份覆盖");
         let (_, v) = http("GET", "/settings", None);
         assert_eq!(v["model"], "deepseek-flash");
-        assert_eq!(v["api_key_set"], false);
+        assert_eq!(v["api_key_set"], true);
 
         // 还原：只留一条默认主配置、无密钥，删测试角色
-        let imported_primary = arr[0]["id"].as_i64().unwrap();
-        let imported_fallback = arr[1]["id"].as_i64().unwrap();
-        let _ = http("DELETE", &format!("/model-profiles/{imported_fallback}"), None);
+        let imported_primary = primary["id"].as_i64().unwrap();
+        for p in arr.iter() {
+            let pid = p["id"].as_i64().unwrap();
+            if pid != imported_primary {
+                let _ = http("DELETE", &format!("/model-profiles/{pid}"), None);
+            }
+        }
         let _ = http(
             "PUT",
             &format!("/model-profiles/{imported_primary}"),
@@ -4122,11 +4127,12 @@ mod integration_tests {
         assert_eq!(status, 200, "非主用带 is_primary=false 更新不报错: {v}");
         assert_eq!(v["is_primary"], false);
         let _ = http("DELETE", &format!("/model-profiles/{guide_id}"), None);
-        // 上游模型列表里没有所填模型名 -> 测连接明确失败；列表为空 -> 降级成功说明
+        // 0.3.2 测连接真发最小消息：模型名错明确失败、空回复不算
+        // 可用、收到回复才通过。
         let (mock_port, _) = mock_model_server(vec![
-            (200, json!({"data":[{"id":"other-model"}]}).to_string()),
-            (200, json!({"data":[]}).to_string()),
-            (200, json!({"data":[{"id":"my-model"}]}).to_string()),
+            (400, json!({"error":{"message":"model not found"}}).to_string()),
+            (200, json!({"choices":[{"message":{"content":""}}]}).to_string()),
+            (200, json!({"choices":[{"message":{"content":"好"}}]}).to_string()),
         ]);
         let (status, v) = http("POST", "/model-profiles", Some(&json!({
             "name":"新填配置","base_url":format!("http://127.0.0.1:{mock_port}"),
@@ -4139,11 +4145,11 @@ mod integration_tests {
         assert_eq!(v["api_key_set"], true);
         let (status, v) = http("POST", &format!("/model-profiles/{new_id}/test"), None);
         assert_eq!(status, 200, "{v}");
-        assert_eq!(v["ok"], false, "模型名不在列表里应明确失败: {v}");
-        assert!(v["message"].as_str().unwrap().contains("没有「my-model」"), "{v}");
+        assert_eq!(v["ok"], false, "模型名错应明确失败: {v}");
+        assert_eq!(v["kind"], "model_not_found", "{v}");
         let (_, v) = http("POST", &format!("/model-profiles/{new_id}/test"), None);
-        assert_eq!(v["ok"], true, "列表为空降级成功: {v}");
-        assert!(v["message"].as_str().unwrap().contains("没法核对模型名"), "{v}");
+        assert_eq!(v["ok"], false, "空回复不算可用: {v}");
+        assert_eq!(v["kind"], "empty_reply", "{v}");
         let (_, v) = http("POST", &format!("/model-profiles/{new_id}/test"), None);
         assert_eq!(v["ok"], true, "{v}");
         // 清理模型配置：删新配置，主配置自动回落并清密钥

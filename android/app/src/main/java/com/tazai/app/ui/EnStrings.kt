@@ -1431,6 +1431,8 @@ val EN_STRINGS: Map<String, String> = mapOf(
     "记仇" to "Holds grudges",
     "均衡" to "Balanced",
     "记性性格：" to "Memory personality: ",
+    "TA 喜欢什么（可选）" to "What TA likes (optional)",
+    "比如：猫、茶、旧电影。用顿号分开，TA 会从喜好里自然带话题、轮换着聊，不会一直重复同一件" to "e.g. cats, tea, old films. Separate with commas; TA draws topics from these and rotates them instead of repeating one",
     "记性是什么性格？" to "What is their memory like?",
     "（默认）" to " (default)",
     "说过的事都记得，小事也不容易忘。" to "Remembers everything said; even little things stick.",

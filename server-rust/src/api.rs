@@ -796,12 +796,14 @@ struct CharacterRow {
     switches: ModeSwitches,
     /// 记性性格档位 key（已归一，存量默认 balanced）。
     memory_tier: String,
+    /// 喜好锚点（0.3.2）：逗号分隔，空=没设置。
+    likes: String,
 }
 
 fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Response> {
     conn.query_row(
         "SELECT c.id,COALESCE(CAST(c.name AS TEXT),''),CAST(c.age AS INTEGER),COALESCE(CAST(c.summary AS TEXT),''),COALESCE(CAST(c.description AS TEXT),''),COALESCE(CAST(c.avatar_path AS TEXT),''),COALESCE(CAST(c.relationship AS TEXT),'陌生人'),COALESCE(CAST(c.gender AS TEXT),''),COALESCE(CAST(c.source AS TEXT),'manual'),COALESCE(CAST(c.theater_opening AS TEXT),''),COALESCE(CAST(c.alternate_greetings AS TEXT),'[]'),COALESCE(CAST(c.created_at AS TEXT),''),\
-                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]'),COALESCE(CAST(c.mode AS TEXT),'long'),COALESCE(CAST(c.mode_switches AS TEXT),''),COALESCE(CAST(c.memory_tier AS TEXT),'balanced') \
+                COALESCE(CAST(r.closeness AS REAL),0.05),COALESCE(CAST(r.trust AS REAL),0.05),COALESCE(CAST(r.initiative AS REAL),0.10),COALESCE(CAST(r.address_term AS TEXT),'你'),COALESCE(CAST(r.unlocked_stage AS INTEGER),-1),COALESCE(CAST(c.card_system_prompt AS TEXT),''),COALESCE(CAST(c.card_post_history AS TEXT),''),COALESCE(CAST(c.use_card_system_prompt AS INTEGER),0),COALESCE(CAST(c.use_card_post_history AS INTEGER),0),COALESCE(CAST(c.city AS TEXT),''),COALESCE(CAST(r.emotion_value AS REAL),0),COALESCE(CAST(r.emotion_reason AS TEXT),''),COALESCE(CAST(r.emotion_updated_at AS TEXT),''),COALESCE(CAST(c.card_system_prompt_original AS TEXT),''),COALESCE(CAST(c.card_post_history_original AS TEXT),''),COALESCE(CAST(c.met_date AS TEXT),''),COALESCE(CAST(r.address_term_manual AS INTEGER),0),COALESCE(CAST(c.theater_prompt AS TEXT),''),COALESCE(CAST(r.address_terms_by_stage AS TEXT),'[]'),COALESCE(CAST(c.mode AS TEXT),'long'),COALESCE(CAST(c.mode_switches AS TEXT),''),COALESCE(CAST(c.memory_tier AS TEXT),'balanced'),COALESCE(CAST(c.likes AS TEXT),'') \
          FROM characters c LEFT JOIN relationships r ON r.character_id=c.id WHERE c.id=?1",
         [id],
         |row| {
@@ -868,6 +870,7 @@ fn load_character(conn: &Connection, id: i64) -> Result<Option<CharacterRow>, Re
                 switches: switches_from_stored(
                     &row.get::<_, String>(31)?, &row.get::<_, String>(32)?),
                 memory_tier: normalize_memory_tier(&row.get::<_, String>(33)?).to_string(),
+                likes: row.get(34)?,
             })
         },
     )
@@ -1186,6 +1189,7 @@ fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
         "mode": c.mode,
         "mode_switches": c.switches.to_json(),
         "memory_tier": c.memory_tier,
+        "likes": c.likes,
     })
 }
 
@@ -1300,6 +1304,7 @@ fn character_detail(c: &CharacterRow) -> Value {
         obj.insert("mode".into(), json!(c.mode));
         obj.insert("mode_switches".into(), c.switches.to_json());
         obj.insert("memory_tier".into(), json!(c.memory_tier));
+        obj.insert("likes".into(), json!(c.likes));
     }
     detail
 }
@@ -1906,6 +1911,7 @@ async fn update_character(
         ("avatar_path", "avatar_path"),
         ("theater_opening", "theater_opening"),
         ("city", "city"),
+        ("likes", "likes"),
     ] {
         if let Some(v) = opt_str(&body, field) {
             if field == "name" && v.trim().is_empty() {
@@ -1914,6 +1920,8 @@ async fn update_character(
             let value = if field == "gender" {
                 // 空/判不出存空串=未知保留，不默认「女」（0.1.18）。
                 normalize_gender(&v).to_string()
+            } else if field == "likes" {
+                truncate_chars(v.trim(), 200)
             } else if field == "theater_opening" {
                 truncate_chars(v.trim(), 12_000)
             } else {
@@ -4613,21 +4621,26 @@ fn append_context(system: &mut String, ctx: &PromptContext) {
 fn emoji_guidance(c: &CharacterRow) -> String {
     let persona = format!("{} {} {}", c.summary, c.description,
         layer_text(c, "daily_persona").unwrap_or(""));
-    let lively = ["活泼", "开朗", "俏皮", "可爱", "撒娇", "元气", "话痨", "爱笑", "调皮"]
+    let lively = ["活泼", "开朗", "俏皮", "可爱", "撒娇", "元气", "话痨", "爱笑", "调皮",
+        "外向", "热情", "大大咧咧", "爽朗", "爱闹", "嘴甜", "黏人", "娇憨", "明媚",
+        "阳光", "健谈", "爱玩", "鬼马", "灵动", "甜妹", "少女感"]
         .iter().any(|k| persona.contains(k));
-    let reserved = ["沉稳", "冷淡", "克制", "严肃", "内敛", "寡言", "清冷", "高冷"]
+    let reserved = ["沉稳", "冷淡", "克制", "严肃", "内敛", "寡言", "清冷", "高冷",
+        "安静", "淡然", "疏离", "理性", "慢热"]
         .iter().any(|k| persona.contains(k));
     let stage = effective_stage(c);
+    // 0.3.2 频率拉开：开朗的明显多发、沉稳的明显少发，
+    // 给具体占比，免得所有 TA 都一个样（蒋娜开朗却从不发）。
     let freq = if reserved && !lively {
-        "你性子偏沉稳，emoji 很少用：偶尔情绪明显时带一个就够，不要每条都带。"
+        "你性子偏沉稳，emoji 很少用：十条里最多一两条带一个，情绪明显时才带，不要每条都带。"
     } else if lively && stage >= 2 {
-        "你性子活泼、和对方也熟了：发消息可以自然带 emoji，像真人聊天那样，"
+        "你性子活泼开朗、和对方也熟了：发消息要自然带 emoji，像真人聊天那样，大约三四成消息带一个，开心撒娇时更可以带，"
     } else if lively {
-        "你性子活泼：发消息偶尔带一个 emoji 很自然，"
+        "你性子活泼开朗：发消息大约两三成带一个 emoji 很自然，不要条条都不带，"
     } else if stage >= 3 {
-        "你们已经很亲近了：发消息可以自然带 emoji，"
+        "你们已经很亲近了：发消息大约两成可以自然带 emoji，"
     } else if stage >= 2 {
-        "你们熟起来了：发消息偶尔带一个 emoji 很自然，"
+        "你们熟起来了：发消息偶尔带一个 emoji 很自然，大约一两成，"
     } else {
         "你们还不算熟：emoji 偶尔带一个就好，不要显得过分热络，"
     };
@@ -4635,6 +4648,57 @@ fn emoji_guidance(c: &CharacterRow) -> String {
         "开心、撒娇、调侃、委屈时尤其可以带；但不要每条都带、不要一串刷屏，         一条最多一两个，放在句尾最自然。严肃或难过的话题就别带。"
     };
     format!("【emoji】{freq}{tail}\n")
+}
+
+/// 喜好锚点 + 话题冷却（0.3.2）：喜好是锚点不是剧本——
+/// 从喜好里自然带话题、轮换侧面；最近反复聊的话题先放一放，
+/// 免得一直猫和茶。recent 是最近 TA 的日常消息原文。
+fn topic_guidance(c: &CharacterRow, recent_assistant: &[String]) -> String {
+    let likes: Vec<String> = c.likes
+        .split(|ch| matches!(ch, '、' | '，' | ',' | '；' | ';' | '/' | '\n'))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(12)
+        .collect();
+    // 常见日常话题词：最近 TA 消息里出现 >=3 次算聊透，先冷却。
+    const TOPICS: &[&str] = &["猫", "茶", "咖啡", "奶茶", "书", "剧", "歌", "音乐",
+        "电影", "散步", "做饭", "被子", "阳台", "雨", "雪", "花", "狗", "游戏",
+        "旅行", "吃", "睡", "工作", "学习", "照片", "天气"];
+    let recent_text = recent_assistant.join("\n");
+    let count_in_recent = |word: &str| recent_assistant.iter()
+        .filter(|m| m.contains(word)).count();
+    let mut cooled: Vec<String> = TOPICS.iter()
+        .filter(|w| count_in_recent(w) >= 3)
+        .map(|w| w.to_string()).collect();
+    for like in &likes {
+        if count_in_recent(like) >= 2 && !cooled.contains(like) {
+            cooled.push(like.clone());
+        }
+    }
+    let fresh_likes: Vec<&String> = likes.iter()
+        .filter(|l| !cooled.contains(l)).collect();
+    if likes.is_empty() && cooled.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("【喜好与话题】");
+    if !likes.is_empty() {
+        out.push_str(&format!(
+            "你喜欢{}。这是你的喜好锚点，不是剧本：聊到相关时自然带出、每次换个侧面，也可以聊喜好之外的事，不要被喜好框死、不要逐条汇报。",
+            likes.join("、")));
+    }
+    if !fresh_likes.is_empty() {
+        out.push_str(&format!(
+            "想带新话题时可以从还没聊透的喜好里挑一件小事：{}。",
+            fresh_likes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("、")));
+    }
+    if !cooled.is_empty() {
+        out.push_str(&format!(
+            "最近{}已经聊过好几次了，先放一放，这次不要再主动提，除非对方先提起。",
+            cooled.join("、")));
+    }
+    let _ = recent_text;
+    out.push('\n');
+    out
 }
 
 
@@ -4754,6 +4818,12 @@ fn build_daily_messages(
     );
     system.push_str(DAILY_STYLE_GUIDE);
     system.push_str(&emoji_guidance(c));
+    {
+        let recent_assistant: Vec<String> = history.iter()
+            .filter(|(role, _)| role == "assistant")
+            .map(|(_, content)| content.clone()).collect();
+        system.push_str(&topic_guidance(c, &recent_assistant));
+    }
     system.push_str(&plugin_pack_context(conn, id, &allowed, false, &user_name, &c.name));
     system.push_str(&life_pack_context(conn, c, local_time, &user_name));
     system.push_str(&base_system_dynamic_routine(c, local_time, true,
@@ -5483,6 +5553,7 @@ async fn delete_model_profile(
 /// - 列表为空：接口通了但没法核对，降级成功并说明；
 /// - 列表里有：成功。
 /// 返回 (ok, kind, 人话)。
+#[allow(dead_code)]
 fn model_list_verdict(models: &[String], model_name: &str) -> (bool, &'static str, String) {
     let model_name = model_name.trim();
     if models.is_empty() {
@@ -5499,10 +5570,10 @@ fn model_list_verdict(models: &[String], model_name: &str) -> (bool, &'static st
          检查模型名是不是写错了，改好后再测。"))
 }
 
-/// 测试连接：先调 GET {base}/models 并核对模型名，不通再发一条最小对话。
-/// 始终 200 返回 {ok, kind, message}（配置不存在 404）：message 是
-/// 人话、按原因分（密钥不对/接口连不上/余额不足/网络问题…），
-/// 不报错误码；技术细节只写运行日志（0.2.2）。
+/// 测试连接（0.3.2）：真发一句最小消息，收到非空回复才算可用；
+/// 连接成功不代表模型能回复。失败按密钥/模型名/额度/网络分开
+/// 说人话，不报错误码；技术细节只写运行日志。
+/// 始终 200 返回 {ok, kind, message}（配置不存在 404）。
 async fn test_model_profile(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
@@ -5514,40 +5585,35 @@ async fn test_model_profile(
     let (ok, kind, message) = if profile.api_key.trim().is_empty() {
         (false, "no_key", model_test_failure_message("no_key").to_string())
     } else {
-        match fetch_upstream_models(&state, &profile).await {
-            Ok(models) => model_list_verdict(&models, &profile.model),
-            Err(models_err) => {
-                let ping = vec![json!({"role": "user", "content": "ping"})];
-                match call_model(&state, &profile, ping).await {
-                    Ok(_) => (true, "ok",
-                        "连接成功，可以开始聊天了。".to_string()),
-                    Err((code, _)) if code == "model_empty" => (true, "ok",
-                        "连接成功，可以开始聊天了。".to_string()),
-                    Err((code, msg)) => {
-                        // 对话测试的分类更准（余额/密钥/网络都分好了），
-                        // 人话按 kind 给；两边的技术细节都进日志。
-                        let kind = match code {
-                            "model_auth" => "auth",
-                            "model_insufficient_balance" => "balance",
-                            "model_network" | "model_timeout" => "network",
-                            "model_rate_limited" => "rate_limited",
-                            "model_service_error" => "service_error",
-                            "model_bad_request" => {
-                                if models_err.kind == "unreachable" {
-                                    "unreachable"
-                                } else {
-                                    "bad_request"
-                                }
-                            }
-                            _ => models_err.kind,
-                        };
-                        app_log(&state.db_path, "WARN", "model.test",
-                            &format!("配置「{}」测连接失败 kind={kind}；{}；对话测试：{}",
-                                profile.name, models_err.tech,
-                                msg.replace(profile.api_key.trim(), "****")));
-                        (false, kind, model_test_failure_message(kind).to_string())
-                    }
-                }
+        let ping = vec![json!({"role": "user",
+            "content": "你好，请只回复一个字：好"})];
+        match call_model(&state, &profile, ping).await {
+            Ok(reply) if !reply.trim().is_empty() => (true, "ok", format!(
+                "测试通过，模型「{}」真的回了话，可以开始聊天了。", profile.model)),
+            Ok(_) => (false, "empty_reply",
+                "接口通了，但模型没有回话。检查模型名对不对，或换回推荐路线再测。".to_string()),
+            Err((code, msg)) => {
+                let kind = match code {
+                    "model_auth" => "auth",
+                    "model_insufficient_balance" => "balance",
+                    "model_network" | "model_timeout" => "network",
+                    "model_rate_limited" => "rate_limited",
+                    "model_service_error" => "service_error",
+                    "model_empty" => "empty_reply",
+                    // 400/404 多半模型名不对（密钥错走 auth、没额度走 balance）。
+                    "model_bad_request" => "model_not_found",
+                    _ => "unknown",
+                };
+                app_log(&state.db_path, "WARN", "model.test",
+                    &format!("配置「{}」测连接失败 kind={kind}；{}",
+                        profile.name,
+                        msg.replace(profile.api_key.trim(), "****")));
+                let message = if kind == "empty_reply" {
+                    "接口通了，但模型没有回话。检查模型名对不对，或换回推荐路线再测。".to_string()
+                } else {
+                    model_test_failure_message(kind).to_string()
+                };
+                (false, kind, message)
             }
         }
     };
@@ -10963,6 +11029,12 @@ async fn proactive_message(
         system.push_str(&proactive_tone(&c.relationship, c.closeness, l1_allowed));
         system.push('\n');
         system.push_str(&emoji_guidance(&c));
+        {
+            let recent_assistant: Vec<String> = recent.iter()
+                .filter(|(role, _)| role == "assistant")
+                .map(|(_, content)| content.clone()).collect();
+            system.push_str(&topic_guidance(&c, &recent_assistant));
+        }
         if l1_allowed {
             system.push_str("这是日常消息：剧场级内容只属于小剧场，这里自然带过、不要展开。\n");
         } else {
@@ -12200,6 +12272,7 @@ fn export_character_json(
     exported["mode"] = json!(c.mode);
     exported["mode_switches"] = c.switches.to_json();
     exported["memory_tier"] = json!(c.memory_tier);
+    exported["likes"] = json!(c.likes);
     if let Some(image) = avatar_image {
         exported["avatar_image"] = image;
     }
@@ -13133,6 +13206,16 @@ fn import_backup_value(
     }
 }
 
+/// 同服务商判定（0.3.2）：地址归一后相等，或只差尾部 /v1
+/// （引导带 /v1、旧默认不带，同一家 DeepSeek）。
+fn same_provider(a: &str, b: &str) -> bool {
+    fn norm(u: &str) -> String {
+        let u = normalize_base_url(u).to_lowercase();
+        u.strip_suffix("/v1").map(|s| s.to_string()).unwrap_or(u)
+    }
+    norm(a) == norm(b)
+}
+
 fn import_backup_value_inner(
     conn: &mut Connection,
     backup: &Value,
@@ -13281,6 +13364,11 @@ fn import_backup_value_inner(
             // 带了按备份值归一落库。
             let imported_tier = normalize_memory_tier(&v_str(ch, "memory_tier")).to_string();
             write_memory_tier(&tx, new_id, &Some(imported_tier))?;
+            let imported_likes = truncate_chars(v_str(ch, "likes").trim(), 200);
+            if !imported_likes.is_empty() {
+                tx.execute("UPDATE characters SET likes=?1 WHERE id=?2",
+                    params![imported_likes, new_id]).map_err(db_err)?;
+            }
         }
         {
             // 多开场白：空条目与超过上限的计数丢弃，不静默截断。
@@ -14403,15 +14491,26 @@ fn import_backup_value_inner(
             }
         }
     }
-    // model_profiles 导入：整表替换，备份不含密钥、混入的密钥字段绝不读；
-    // 与本机同名同址同模型的配置保留本机原有密钥（同机导回不丢钥匙，
-    // 沿用旧契约「导入不覆盖本机密钥」），其余密钥为空需用户重填。
-    // 主备标记做不变量修复。
+    // model_profiles 导入（0.3.2 修密钥被覆盖）：备份不含密钥、
+    // 混入的密钥字段绝不读。密钥保留匹配放宽：同服务商（地址
+    // 归一等价，/v1 有无都算同一家）+同模型即搬本机密钥，不看
+    // 配置名——引导新建「DeepSeek」+带 /v1、旧备份「默认配置」
+    // +无 /v1 也能对上。合并导入保留本机已有密钥的配置不删；
+    // 覆盖导入整表替换但密钥按上面规则搬。主备标记做不变量修复。
     let mut imported_model_profiles = 0usize;
     if let Some(profiles) = backup.get("model_profiles").and_then(|v| v.as_array()) {
         if !profiles.is_empty() {
             let local_profiles = load_model_profiles(&tx);
-            let old_profile_ids: Vec<i64> = local_profiles.iter().map(|p| p.id).collect();
+            // 合并模式：本机已有密钥的配置整条保留（不删），
+            // 备份配置只补充进来；覆盖模式才删旧配置。
+            let keep_local_ids: Vec<i64> = if mode == "merge" {
+                local_profiles.iter()
+                    .filter(|p| !p.api_key.trim().is_empty())
+                    .map(|p| p.id).collect()
+            } else { Vec::new() };
+            let old_profile_ids: Vec<i64> = local_profiles.iter()
+                .map(|p| p.id)
+                .filter(|id| !keep_local_ids.contains(id)).collect();
             let mut local_keys: Vec<(String, String, String, String)> = local_profiles
                 .into_iter()
                 .filter(|p| !p.api_key.trim().is_empty())
@@ -14444,10 +14543,15 @@ fn import_backup_value_inner(
                     if t.trim().is_empty() { created.clone() } else { t }
                 };
                 let model = normalize_model(&v_str(item, "model"));
+                // 同服务商+同模型搬密钥（不看名字）；对不上时，
+                // 若备份这条是主用且本机主用有密钥且同服务商，
+                // 也搬——同机刚填完密钥紧接着导备份不能丢。
                 let preserved_key = local_keys
                     .iter()
-                    .position(|(n, b, m, _)| *n == name && *b == base_url && *m == model)
-                    .map(|idx| local_keys.remove(idx).3)
+                    .position(|(_, b, m, _)| {
+                        same_provider(b, &base_url) && *m == model
+                    })
+                    .map(|idx| local_keys[idx].3.clone())
                     .unwrap_or_default();
                 tx.execute(
                     "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,is_fallback,is_background,thinking_mode,temperature,created_at,updated_at) \
@@ -15975,6 +16079,63 @@ mod tests {
         let bad = json!({"app": "tazai", "backup_version": 1,
                          "characters": [{"name": "甲", "memory_tier": "turbo"}]});
         assert!(validate_backup_value(&bad, "merge").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v032_topic_likes_emoji_and_backup_key() {
+        // 同服务商：/v1 有无等价，不同家不等。
+        assert!(same_provider("https://api.deepseek.com/v1",
+                              "https://api.deepseek.com"));
+        assert!(!same_provider("https://api.deepseek.com/v1",
+                               "https://api.openai.com/v1"));
+        let dir = std::env::temp_dir()
+            .join(format!("tazai-v032-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tazai.db");
+        crate::db::init_db(&db).unwrap();
+        let mut conn = open_conn(&db).unwrap();
+        conn.execute(
+            "INSERT INTO characters(name,summary,likes,created_at) \
+             VALUES('蒋娜','开朗活泼，爱笑','猫、茶、旧电影、散步','t')",
+            []).unwrap();
+        let cid = conn.last_insert_rowid();
+        let c = load_character(&conn, cid).unwrap().unwrap();
+        assert_eq!(c.likes, "猫、茶、旧电影、散步");
+        assert_eq!(character_detail(&c)["likes"], "猫、茶、旧电影、散步");
+        // emoji：开朗明显多发。
+        assert!(emoji_guidance(&c).contains("三四成") || emoji_guidance(&c).contains("两三成"));
+        // 话题冷却：猫茶聊透先放一放，旧电影/散步可带。
+        let recent: Vec<String> = vec![
+            "楼下那只橘猫又蹭我".into(), "猫在窗台睡觉".into(),
+            "刚泡了杯茶".into(), "这茶挺香".into(), "猫和茶都齐了".into(),
+        ];
+        let guide = topic_guidance(&c, &recent);
+        assert!(guide.contains("先放一放"), "{guide}");
+        assert!(guide.contains("旧电影"), "{guide}");
+        assert!(guide.contains("不是剧本"), "{guide}");
+        // 喜好备份往返。
+        let (exported, _) = export_character_json(&conn, &db, cid).unwrap().unwrap();
+        assert_eq!(exported["likes"], "猫、茶、旧电影、散步");
+        // 密钥：引导 DeepSeek+/v1 已填，导入旧备份默认配置无 /v1，
+        // 合并保留本机配置且备份主用搬到密钥，不再要重填。
+        conn.execute("DELETE FROM model_profiles", []).unwrap();
+        conn.execute(
+            "INSERT INTO model_profiles(name,base_url,api_key,model,is_primary,created_at,updated_at) \
+             VALUES('DeepSeek','https://api.deepseek.com/v1','sk-local','deepseek-flash',1,'t','t')",
+            []).unwrap();
+        let backup = json!({"app":"tazai","backup_version":1,
+            "characters":[{"name":"备份角色"}],
+            "model_profiles":[{"name":"默认配置",
+                "base_url":"https://api.deepseek.com",
+                "model":"deepseek-flash","is_primary":true}]});
+        import_backup_value(&mut conn, &backup, "merge", &db).unwrap();
+        let profiles = load_model_profiles(&conn);
+        assert!(profiles.iter().any(|p| p.name == "DeepSeek"
+            && p.api_key == "sk-local"), "合并保留本机配置");
+        assert!(profiles.iter().filter(|p| p.is_primary)
+            .all(|p| !p.api_key.trim().is_empty()), "主用有密钥");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

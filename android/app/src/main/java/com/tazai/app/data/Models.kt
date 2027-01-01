@@ -151,6 +151,8 @@ data class CharacterDetail(
     val modeSwitches: ModeSwitches = ModeSwitches(),
     // 记性性格档位 key（只读展示），旧后端缺字段按均衡。
     val memoryTier: String = "balanced",
+    // 喜好锚点（0.3.2）：逗号分隔，空=没设置。
+    val likes: String = "",
 ) {
     val pronoun: String get() = pronounForGender(gender)
 }
@@ -370,6 +372,7 @@ fun parseImportPreview(o: JSONObject): ImportPreview {
         theaterLevelEvidence = o.optInt("theater_level_evidence").coerceAtLeast(0),
         gender = normalizeGender(o.optSafeText("gender")),
         memoryTier = parseMemoryTier(o),
+        likes = o.optSafeText("likes").trim(),
     )
 }
 

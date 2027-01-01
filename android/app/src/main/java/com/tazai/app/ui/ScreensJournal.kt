@@ -888,6 +888,7 @@ fun ProfileScreen(
     var gender by remember { mutableStateOf(character.gender) }
     var avatarPath by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("") }
+    var likes by remember { mutableStateOf("") }
     var useSystemPrompt by remember { mutableStateOf(false) }
     var usePostHistory by remember { mutableStateOf(false) }
     var theaterPrompt by remember { mutableStateOf("") }
@@ -911,7 +912,7 @@ fun ProfileScreen(
     var savedSnapshot by remember { mutableStateOf<String?>(null) }
 
     fun snapshot(): String = listOf(
-        name, age, summary, description, relationship, gender, avatarPath, city,
+        name, age, summary, description, relationship, gender, avatarPath, city, likes,
         useSystemPrompt.toString(), usePostHistory.toString(), theaterPrompt, metDate,
         addressTerms.joinToString(""), mode, modeSwitches.toString(),
     ).joinToString("")
@@ -936,6 +937,7 @@ fun ProfileScreen(
                 gender = d.gender
                 avatarPath = d.avatarPath
                 city = d.city
+                likes = d.likes
                 useSystemPrompt = d.useCardSystemPrompt
                 usePostHistory = d.useCardPostHistory
                 theaterPrompt = d.theaterPrompt
@@ -997,6 +999,7 @@ fun ProfileScreen(
             .put("gender", gender)
             .put("avatar_path", avatarPath)
             .put("city", city.trim())
+            .put("likes", likes.trim())
             .put("use_card_system_prompt", useSystemPrompt)
             .put("use_card_post_history", usePostHistory)
             .put("met_date", metDate.trim())
@@ -1084,6 +1087,10 @@ fun ProfileScreen(
                         LabeledField(
                             "${character.pronoun}所在的城市（可选）", city, { city = it },
                             "比如：杭州。填了${character.pronoun}会知道那边的天气",
+                        )
+                        LabeledField(
+                            t("TA 喜欢什么（可选）"), likes, { likes = it },
+                            t("比如：猫、茶、旧电影。用顿号分开，TA 会从喜好里自然带话题、轮换着聊，不会一直重复同一件"),
                         )
                         LabeledField(
                             t("相识日期（可选）"), metDate, { metDate = it },

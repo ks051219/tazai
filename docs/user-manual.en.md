@@ -4,7 +4,7 @@ This manual explains how to use the app, not how it works inside. Follow along a
 
 One thing first: Chaoshou Muhou is not a chatbot shell and not a mobile SillyTavern. It is **raising-style companionship**: characters have their own routines and states, reach out to you proactively, remember what matters and let small things fade, and your relationship changes slowly as you spend time together. Character cards and lorebooks are only the doorway to bring a character in.
 
-Current version 0.2.4. This manual only describes features that already work. See also the [Chinese manual](用户手册.md) and the [Japanese manual](user-manual.ja.md).
+Current version 0.3.2. This manual only describes features that already work. See also the [Chinese manual](用户手册.md) and the [Japanese manual](user-manual.ja.md).
 
 ---
 
@@ -174,6 +174,19 @@ Each model profile has a **deep-thinking** level (off / low / high, default off;
 
 **Locking the app?** Me → Safety → App lock: 4–6 digit PIN plus optional fingerprint (shortcut only; PIN is the fallback). No recovery if forgotten. Auto-lock grace (1/5 minutes) is measured by real background time, even if the process was killed. Background keep-alive also lives in Safety: notification permission is requested properly, and battery/autostart guidance matches your phone brand.
 
+**Chat and background extraction both on DeepSeek with different keys — will they block each other?**
+No. Each key makes its own requests and the provider rate-limits per key, so background memory extraction never stalls your chat. Sharing one key may queue briefly but never breaks. A separate background key is optional polish, not a requirement.
+
 ---
 
 Questions? Check the run log first, then bring it to the developer. Enjoy your time together.
+
+## What's new in 0.2.5–0.3.2
+
+- **UI language (0.2.5)**: built-in Chinese/English under Me → Preferences → Language; other languages via imported language packs. Interface only — TA's reply language follows the character.
+- **Refreshed interface (0.2.6)**: conversation list with tinted avatar rings, colored status capsules, unread counts, recent-first ordering, small round add button; centered chat title; journal nine-tile grid with Wishes (character profile is in the chat page's top-right menu); diary flips one page at a time.
+- **Memory personality (0.2.6)**: five tiers (strong / forgetful / sweet-only / grudging / balanced), chosen at creation, shown on import preview, journal and profile; multipliers stay internal.
+- **Privacy policy (0.3.0)**: offline and bilingual under Me → About, matching the website.
+- **Daily feel (0.3.0–0.3.2)**: no question-after-question replies; diary dates match content (after midnight counts as that day); topic cooldown; set "what TA likes" in the profile as rotating topic anchors; emoji frequency follows personality.
+- **Model & backup (0.3.2)**: the connection test sends a real minimal message and only passes on an actual reply, failures split into key / model name / balance; importing a backup no longer wipes your local key.
+- Getting started is now its own page: [getting-started tutorial](getting-started.en.md); FAQ is section 7 of this manual.
