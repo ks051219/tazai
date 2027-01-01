@@ -372,7 +372,6 @@ fun parseImportPreview(o: JSONObject): ImportPreview {
         theaterLevelEvidence = o.optInt("theater_level_evidence").coerceAtLeast(0),
         gender = normalizeGender(o.optSafeText("gender")),
         memoryTier = parseMemoryTier(o),
-        likes = o.optSafeText("likes").trim(),
     )
 }
 
@@ -1146,6 +1145,7 @@ fun parseCharacterDetail(o: JSONObject): CharacterDetail {
         mode = parseCharacterMode(o),
         modeSwitches = parseModeSwitches(o.opt("mode_switches"), parseCharacterMode(o)),
         memoryTier = parseMemoryTier(o),
+        likes = o.optSafeText("likes").trim(),
     )
 }
 
