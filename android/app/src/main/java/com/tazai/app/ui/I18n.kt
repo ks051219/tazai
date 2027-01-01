@@ -111,6 +111,9 @@ object LangStore {
         return name
     }
 
+    internal fun setCustomPackForTest(packCode: String, strings: Map<String,String>) {
+        custom = strings; customTemplates = compileTemplates(strings); code.value = packCode
+    }
     fun translate(source: String): String {
         val current = code.value
         if (current == "zh") return source

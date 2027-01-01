@@ -1482,11 +1482,19 @@ fun parseRegexRule(o: JSONObject): RegexRule = RegexRule(
     level = o.optString("level", "L0"),
 )
 
+// DST：后端按当前偏移换算，历史日记可能差1小时。前端按该时刻
+// 手机时区实际偏移重算（epoch 不变，格式化用本地时区）。
+fun diaryLocalCreatedAt(createdAt: String): String {
+    val ms = parseMessageTimeMillis(createdAt) ?: return createdAt
+    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US)
+    fmt.timeZone = java.util.TimeZone.getDefault()
+    return fmt.format(java.util.Date(ms))
+}
 fun parseDiary(o: JSONObject): DiaryItem = DiaryItem(
     id = o.optLong("id"),
     content = o.optString("content"),
     level = o.optString("level", "L0"),
-    createdAt = o.optString("created_at"),
+    createdAt = diaryLocalCreatedAt(o.optString("created_at")),
 )
 
 fun parseProactive(o: JSONObject): ProactiveResult {

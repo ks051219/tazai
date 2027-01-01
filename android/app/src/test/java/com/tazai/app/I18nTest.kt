@@ -28,7 +28,8 @@ class I18nTest {
     @Test
     fun languagePackMissingWordFallsBackToChineseNotEnglish() {
         // 语言包缺词回退中文原文（文档承诺），不能回退英文表。
-        LangStore.code.value = "ja"
+        LangStore.setCustomPackForTest("ja", mapOf("主题" to "テーマ"))
+        assertEquals("テーマ", LangStore.translate("主题"))
         assertEquals("对话", LangStore.translate("对话"))
         LangStore.code.value = "zh"
     }

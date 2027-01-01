@@ -68,10 +68,7 @@ private val PRIVACY_ZH = PrivacyText(
         ),
         PrivacySection(
             "3. 出网只有三处。",
-            "为了生成回复，应用会把对话内容发送给你自己填写的模型服务商（例如 DeepSeek）；" +
-                "填了城市时，会把城市名发送给天气服务查询天气；检查更新时，会访问 GitHub 获取版本信息。" +
-                "除此之外，应用不向我们的服务器发送任何数据（我们没有服务器）。相关费用由你与该服务商结算，" +
-                "对话内容在服务商一侧如何处理，适用该服务商的隐私政策，请在使用前自行了解。",
+            "一是模型接口：为了生成回复，应用会把对话内容发送给你自己填写的模型服务商（例如 DeepSeek），相关费用由你与该服务商结算，对话内容在服务商一侧如何处理，适用该服务商的隐私政策，请在使用前自行了解。二是天气：填了城市后，应用会向天气服务查询天气，只发送城市名。三是检查更新：应用会访问 GitHub 获取版本信息。除此之外，应用不向我们的服务器发送任何数据——我们没有服务器。",
         ),
         PrivacySection(
             "4. 不收集、不上传、不出售个人数据。",
@@ -82,7 +79,7 @@ private val PRIVACY_ZH = PrivacyText(
             "备份文件由你自己导出和保存，请妥善保管。卸载应用后，手机本地的应用数据随之删除。",
         ),
     ),
-    closing = "如本政策有更新，会在本页面公布并更新生效日期。",
+    closing = "如本政策有更新，会在官网隐私政策页面公布并更新生效日期。",
     contactPrefix = "疑问可发送邮件至 ",
     contactSuffix = " 与我们联系。",
     copyLabel = "复制邮箱",
@@ -92,7 +89,7 @@ private val PRIVACY_ZH = PrivacyText(
 private val PRIVACY_EN = PrivacyText(
     title = "Privacy Policy",
     effectiveLabel = "Effective date: $PRIVACY_EFFECTIVE_DATE",
-    intro = "Zhaoshou Muhou （朝守暮候） is a single-user, multi-character AI companionship " +
+    intro = "Zhaoshou Muhou is a single-user, multi-character AI companionship " +
         "and raising app for Android. Our principle is simple: your data belongs " +
         "to you, and stays on your phone.",
     sections = listOf(
@@ -109,15 +106,7 @@ private val PRIVACY_EN = PrivacyText(
         ),
         PrivacySection(
             "3. Network traffic goes to three places only.",
-            "To generate replies, the app sends conversation content to the model " +
-                "provider you configure yourself (for example, DeepSeek); if you " +
-                "enter a city, the city name is sent to a weather service to fetch " +
-                "weather; when checking for updates, the app contacts GitHub for " +
-                "version information. Beyond these, the app sends no data to our " +
-                "servers (we operate none). Fees are settled between you and " +
-                "that provider, and how the provider handles conversation content " +
-                "is governed by that provider's own privacy policy, which you " +
-                "should review before use.",
+            "First, the model provider: to generate replies, the app sends conversation content to the model provider you configure yourself (for example, DeepSeek). Fees are settled between you and that provider, and how the provider handles conversation content is governed by that provider's own privacy policy, which you should review before use. Second, weather: if you enter a city, the app queries a weather service, sending only the city name. Third, update checks: the app contacts GitHub to check for new versions. Beyond these, the app sends no data to our servers — we operate none.",
         ),
         PrivacySection(
             "4. We do not collect, upload, or sell personal data.",
@@ -130,8 +119,7 @@ private val PRIVACY_EN = PrivacyText(
                 "Uninstalling the app deletes its local data from your phone.",
         ),
     ),
-    closing = "If this policy changes, the updated version will be published on " +
-        "this page with a new effective date.",
+    closing = "If this policy changes, the updated version will be published on the official privacy policy page with a new effective date.",
     contactPrefix = "Questions can be sent to ",
     contactSuffix = ".",
     copyLabel = "Copy email",

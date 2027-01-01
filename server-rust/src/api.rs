@@ -1056,7 +1056,9 @@ fn mark_chat_seen(conn: &Connection, character_id: i64) -> Result<i64, String> {
         .unwrap_or(0))
 }
 
-fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
+fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value { character_list_item_tz(conn, c, 480) }
+fn character_list_item_tz(conn: &Connection, c: &CharacterRow, offset_minutes: i32) -> Value {
+    let (today_local, hour_local) = local_date_hour_with_offset(offset_minutes);
     // 0.0.19 对话/手账两页区分：都用已有数据换呈现——
     // 对话页要最近一条消息与时间；手账页要最近日记一句与最近纪念日。
     let (last_message, last_message_at, last_message_role) = conn
@@ -1124,7 +1126,7 @@ fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
         String::new()
     };
     let next_anniversary: String = {
-        let today = resolve_local_date(None);
+        let today = today_local;
         let mut best: Option<(i64, String)> = None;
         if let Ok(mut stmt) = conn.prepare(
             "SELECT title,month,day FROM anniversaries WHERE character_id=?1",
@@ -1173,8 +1175,8 @@ fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
         "pronoun": pronoun_for_gender(&c.gender),
         "address_term": c.address_term,
         "status_line": status_line(&c.relationship, c.closeness),
-        "routine_status": routine_status(resolve_local_hour(None), c.id),
-        "days_together": met_date(c).map(|met| days_together(met, resolve_local_date(None))),
+        "routine_status": routine_status(hour_local, c.id),
+        "days_together": met_date_with_offset(c, offset_minutes).map(|met| days_together(met, today_local)),
         "has_theater_opening": !effective_greetings(c).is_empty(),
         "theater_opening_level": theater_opening_level(c).as_str(),
         "stage": effective_stage(c),
@@ -1195,10 +1197,9 @@ fn character_list_item(conn: &Connection, c: &CharacterRow) -> Value {
 
 /// 相识日期（本地）：created_at 是 UTC ISO，换算到 UTC+8 日期；
 /// 读不出返回 None，绝不因为日期坏了拖死角色列表。
-fn met_date(c: &CharacterRow) -> Option<(i64, u32, u32)> {
-    // 0.1.1：用户设定的相识日期优先（恋人等亲密关系不必从建档日算起）；
-    // 没设/不合法按真实创建日。用户填多少算多少，不硬编码假天数。
-    parse_met_date(&c.met_date_text).or_else(|| local_date_of_iso(&c.created_at))
+fn met_date(c: &CharacterRow) -> Option<(i64, u32, u32)> { met_date_with_offset(c, 480) }
+fn met_date_with_offset(c: &CharacterRow, offset_minutes: i32) -> Option<(i64, u32, u32)> {
+    parse_met_date(&c.met_date_text).or_else(|| local_date_of_iso_with_offset(&c.created_at, offset_minutes))
 }
 
 /// 纪念日上下文（日常/主动/日记注入）：今天正好是某个纪念日、
@@ -1244,7 +1245,9 @@ fn anniversary_context(conn: &Connection, c: &CharacterRow, local_time: Option<&
     }
 }
 
-fn character_detail(c: &CharacterRow) -> Value {
+fn character_detail(c: &CharacterRow) -> Value { character_detail_tz(c, 480) }
+fn character_detail_tz(c: &CharacterRow, offset_minutes: i32) -> Value {
+    let (today_local, hour_local) = local_date_hour_with_offset(offset_minutes);
     let mut detail = json!({
         "id": c.id,
         "name": c.name,
@@ -1268,8 +1271,8 @@ fn character_detail(c: &CharacterRow) -> Value {
         "trust_text": trust_text(c.trust),
         "initiative_text": initiative_text(c.initiative),
         "created_at": c.created_at,
-        "routine_status": routine_status(resolve_local_hour(None), c.id),
-        "days_together": met_date(c).map(|met| days_together(met, resolve_local_date(None))),
+        "routine_status": routine_status(hour_local, c.id),
+        "days_together": met_date_with_offset(c, offset_minutes).map(|met| days_together(met, today_local)),
         "stage": effective_stage(c),
         "stage_name": stage_name(effective_stage(c)),
         "stage_unlock_text": stage_unlock_text_for(effective_stage(c), &c.gender),
@@ -1397,7 +1400,9 @@ async fn delete_logs(State(state): State<Arc<AppState>>) -> ApiResult {
     Ok(ok_json(json!({"ok": true})))
 }
 
-async fn list_characters(State(state): State<Arc<AppState>>) -> ApiResult {
+fn tz_offset_of(q: &HashMap<String,String>) -> i32 { q.get("tz_offset_minutes").and_then(|v| v.parse().ok()).filter(|v| (-720..=840).contains(v)).unwrap_or(480) }
+async fn list_characters(State(state): State<Arc<AppState>>, Query(q): Query<HashMap<String,String>>) -> ApiResult {
+    let offset_minutes = tz_offset_of(&q);
     let conn = state.conn()?;
     let mut stmt = conn
         .prepare("SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC")
@@ -1429,7 +1434,7 @@ async fn list_characters(State(state): State<Arc<AppState>>) -> ApiResult {
     for id in ids {
         // 单行坏数据跳过并记日志，绝不拖死整表（0.0.14）。
         match load_character(&conn, id) {
-            Ok(Some(c)) => out.push(character_list_item(&conn, &c)),
+            Ok(Some(c)) => out.push(character_list_item_tz(&conn, &c, offset_minutes)),
             Ok(None) => {}
             Err(_) => app_log(
                 &state.db_path,
@@ -1826,10 +1831,11 @@ async fn import_character(
 async fn get_character(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
+    Query(q): Query<HashMap<String,String>>,
 ) -> ApiResult {
     let conn = state.conn()?;
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
-    let mut detail = character_detail(&c);
+    let mut detail = character_detail_tz(&c, tz_offset_of(&q));
     if let Some(obj) = detail.as_object_mut() {
         let user_name = user_name_of(&conn);
         obj.insert("address_terms_auto".into(), json!((0..5)
@@ -10774,14 +10780,15 @@ fn daily_cap_level(conn: &Connection, c: &CharacterRow) -> Level {
     }
 }
 
-fn anniversary_json(id: i64, character_id: i64, title: &str, month: i64, day: i64) -> Value {
+fn anniversary_json(id: i64, character_id: i64, title: &str, month: i64, day: i64) -> Value { anniversary_json_tz(id, character_id, title, month, day, 480) }
+fn anniversary_json_tz(id: i64, character_id: i64, title: &str, month: i64, day: i64, offset_minutes: i32) -> Value {
     json!({
         "id": id,
         "character_id": character_id,
         "title": title,
         "month": month,
         "day": day,
-        "is_today": anniversary_is_today(month as u32, day as u32, resolve_local_date(None)),
+        "is_today": anniversary_is_today(month as u32, day as u32, local_date_hour_with_offset(offset_minutes).0),
     })
 }
 
@@ -10820,7 +10827,9 @@ async fn list_relationship_events(
 async fn list_anniversaries(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
+    Query(q): Query<HashMap<String,String>>,
 ) -> ApiResult {
+    let offset_minutes = tz_offset_of(&q);
     let conn = state.conn()?;
     let c = load_character(&conn, id)?.ok_or_else(|| not_found("角色不存在。"))?;
     let mut stmt = conn
@@ -10832,12 +10841,13 @@ async fn list_anniversaries(
         .map_err(db_err)?;
     let rows: Vec<Value> = stmt
         .query_map([id], |r| {
-            Ok(anniversary_json(
+            Ok(anniversary_json_tz(
                 r.get(0)?,
                 id,
                 &r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)?,
+                offset_minutes,
             ))
         })
         .map_err(db_err)?
@@ -10845,8 +10855,8 @@ async fn list_anniversaries(
         .collect();
     Ok(ok_json(json!({
         "anniversaries": rows,
-        "met_date": met_date(&c).map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}")),
-        "days_together": met_date(&c).map(|met| days_together(met, resolve_local_date(None))),
+        "met_date": met_date_with_offset(&c, offset_minutes).map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}")),
+        "days_together": met_date_with_offset(&c, offset_minutes).map(|met| days_together(met, local_date_hour_with_offset(offset_minutes).0)),
     })))
 }
 
@@ -11420,6 +11430,7 @@ async fn diaries_auto_check(
     let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
     let local_time = opt_str(&body, "local_time");
     let today = resolve_local_date(local_time.as_deref());
+    let offset_minutes = resolve_tz_offset_minutes(local_time.as_deref());
     let today_key = format!("{:04}-{:02}-{:02}", today.0, today.1, today.2);
     // 0.1.0：打开应用/进对话时先生成今日生活事件池（每角色每天一次，失败兜底不刷屏）。
     ensure_life_events(&state, local_time.as_deref()).await;
@@ -11473,7 +11484,7 @@ async fn diaries_auto_check(
                         .query_map([id], |r| r.get::<_, String>(0))
                         .map(|rows| {
                             rows.filter_map(|r| r.ok())
-                                .any(|at| diary_is_today(&at, today))
+                                .any(|at| diary_is_today_with_offset(&at, today, offset_minutes))
                         })
                         .unwrap_or(false);
                     found
@@ -11499,7 +11510,7 @@ async fn diaries_auto_check(
                             rows.filter_map(|r| r.ok())
                                 .filter(|(level, at)| {
                                     Level::parse(level).map(|l| l <= cap).unwrap_or(false)
-                                        && diary_is_today(at, today)
+                                        && diary_is_today_with_offset(at, today, offset_minutes)
                                 })
                                 .count()
                         })

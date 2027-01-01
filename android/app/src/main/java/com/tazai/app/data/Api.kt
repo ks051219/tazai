@@ -311,7 +311,7 @@ object Api {
     private var lastCharacterFilterSignature: String? = null
 
     suspend fun characters(): List<CharacterItem> = withContext(Dispatchers.IO) {
-        val text = request("GET", "/characters")
+        val text = request("GET", "/characters?tz_offset_minutes=${tzOffsetMinutes()}")
         val arr = runCatching { JSONArray(text) }.getOrElse {
             JSONObject(text).optJSONArray("characters") ?: JSONArray()
         }
@@ -364,7 +364,7 @@ object Api {
         return@withContext result
     }
 
-    suspend fun character(id: Long): CharacterDetail = withContext(Dispatchers.IO) { parseCharacterDetail(JSONObject(request("GET", "/characters/$id"))) }
+    suspend fun character(id: Long): CharacterDetail = withContext(Dispatchers.IO) { parseCharacterDetail(JSONObject(request("GET", "/characters/$id?tz_offset_minutes=${tzOffsetMinutes()}"))) }
 
     suspend fun createCharacter(
         name: String, age: Int?, summary: String, description: String, relationship: String,
@@ -794,7 +794,7 @@ object Api {
 
     // ---- 纪念日（0.0.17）----
 
-    suspend fun anniversaries(characterId: Long): AnniversaryInfo = withContext(Dispatchers.IO) { parseAnniversaryInfo(JSONObject(request("GET", "/characters/$characterId/anniversaries"))) }
+    suspend fun anniversaries(characterId: Long): AnniversaryInfo = withContext(Dispatchers.IO) { parseAnniversaryInfo(JSONObject(request("GET", "/characters/$characterId/anniversaries?tz_offset_minutes=${tzOffsetMinutes()}"))) }
 
     suspend fun createAnniversary(characterId: Long, title: String, month: Int, day: Int): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject().put("title", title).put("month", month).put("day", day)

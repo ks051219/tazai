@@ -3924,6 +3924,13 @@ pub fn format_iso_utc(t: chrono::DateTime<chrono::Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// 按偏移分钟数算当前本地日期/小时（接口只传 tz_offset_minutes 时用）。
+pub fn local_date_hour_with_offset(offset_minutes: i32) -> ((i64, u32, u32), u32) {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Utc::now() + chrono::Duration::minutes(offset_minutes as i64);
+    ((now.year() as i64, now.month(), now.day()), now.hour())
+}
+
 /// 本地日期（年,月,日）：优先 local_time，缺省按 UTC+8。
 pub fn resolve_local_date(local_time: Option<&str>) -> (i64, u32, u32) {
     if let Some((y, m, d, _, _)) = local_time.and_then(parse_local_time) {
