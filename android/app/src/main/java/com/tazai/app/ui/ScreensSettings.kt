@@ -115,8 +115,10 @@ private fun QuietHoursSection(
             if (startHour == endHour && startMinute == endMinute) {
                 t("开始和结束是同一时间，等于没有安静时段，换个时间吧。")
             } else {
-                "每天 ${quietTimeLabel(startHour, startMinute)} 到 " +
-                    "${quietTimeLabel(endHour, endMinute)}，TA 安安静静不主动找你。"
+                t(
+                    "每天 ${quietTimeLabel(startHour, startMinute)} 到 " +
+                        "${quietTimeLabel(endHour, endMinute)}，TA 安安静静不主动找你。"
+                )
             },
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
@@ -158,7 +160,7 @@ private fun QuietTimeButton(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                label,
+                t(label),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
             Text(
@@ -391,7 +393,7 @@ fun ChatPrefsScreen(
                     Column {
                         Text(c.name, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "主动频率：${proactiveLabel(prefsMap[c.id]?.proactiveFreq ?: "normal")}",
+                            t("主动频率：${proactiveLabel(prefsMap[c.id]?.proactiveFreq ?: "normal")}"),
                             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                         )
                     }
@@ -488,8 +490,8 @@ fun ChatPrefsScreen(
                 } else {
                     weatherStatus.forEach { w ->
                         Text(
-                            if (w.ok) "· ${w.city}：${w.text}（${weatherTimeLabel(w.at)}查的）"
-                            else "· ${w.city}：没查到——${w.error}（${weatherTimeLabel(w.at)}）",
+                            if (w.ok) t("· ${w.city}：${w.text}（${weatherTimeLabel(w.at)}查的）")
+                            else t("· ${w.city}：没查到——${w.error}（${weatherTimeLabel(w.at)}）"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (w.ok) Palette.Ink else Palette.Danger,
                         )
@@ -753,7 +755,7 @@ fun ModelSettingsScreen(
                 t("日常聊天先用主用那套，连不上会自动切到备用。") +
                     t("记忆、日记、三维变化、长篇摘要和主动消息素材这些后台活，") +
                     t("可以另设一套便宜快的后台模型；不设就用聊天模型，设了但失败也会自动回退。") +
-                    "以前填的已停用模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。" +
+                    t("以前填的已停用模型会自动切换为 $DEFAULT_MODEL_NAME，不用手动改。") +
                     t("密钥在每套配置的「编辑」里填，只保存在这台手机上、不随备份导出；") +
                     t("下方每套都标着密钥已填（掩码）还是还没填。"),
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
@@ -890,7 +892,7 @@ fun ModelSettingsScreen(
                 }
                 if (backgroundProfile != null) {
                     Text(
-                        "当前后台：${backgroundProfile.name.ifBlank { t("未命名配置") }} · ${backgroundProfile.model}",
+                        t("当前后台：${backgroundProfile.name.ifBlank { t("未命名配置") }} · ${backgroundProfile.model}"),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -906,9 +908,9 @@ fun ModelSettingsScreen(
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
                 } else {
                     Text(
-                        "当前：${when (primaryProfile.thinkingMode) {
+                        t("当前：${when (primaryProfile.thinkingMode) {
                             "low" -> t("低"); "high" -> t("高"); else -> t("关")
-                        }}（默认关，入戏更快；仅 DeepSeek 接口生效）",
+                        }}（默认关，入戏更快；仅 DeepSeek 接口生效）"),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -946,7 +948,7 @@ fun ModelSettingsScreen(
             item {
                 PaperCard {
                     Text(
-                        loadError ?: "",
+                        t(loadError ?: ""),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Palette.Danger,
                     )
@@ -966,7 +968,7 @@ fun ModelSettingsScreen(
                 EmptyState(
                     t("还没有模型配置"),
                     t("点上面的「新增配置」，填接口地址、模型名和密钥就能开始聊。") +
-                        "默认模型是 $DEFAULT_MODEL_NAME。",
+                        t("默认模型是 $DEFAULT_MODEL_NAME。"),
                 )
             }
         }
@@ -992,7 +994,7 @@ fun ModelSettingsScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "模型：${profile.model.ifBlank { t("还没填模型名") }}",
+                    t("模型：${profile.model.ifBlank { t("还没填模型名") }}"),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (profile.baseUrl.isNotBlank()) {
@@ -1013,7 +1015,7 @@ fun ModelSettingsScreen(
                 testResults[profile.id]?.let { result ->
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        result,
+                        t(result),
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (testOk[profile.id] == true) {
                             Palette.Accent
@@ -1028,7 +1030,7 @@ fun ModelSettingsScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            if (busyAction == "test-${profile.id}") "测试中…" else "测试连接"
+                            if (busyAction == "test-${profile.id}") t("测试中…") else t("测试连接")
                         )
                     }
                     Spacer(Modifier.width(8.dp))
@@ -1145,7 +1147,7 @@ private fun ModelProfileForm(
             !baseUrl.trim().startsWith("http://") &&
                 !baseUrl.trim().startsWith("https://") ->
                 t("接口地址要以 http:// 或 https:// 开头。")
-            model.isBlank() -> "模型名还没填，比如 $DEFAULT_MODEL_NAME。"
+            model.isBlank() -> t("模型名还没填，比如 $DEFAULT_MODEL_NAME。")
             else -> null
         }
         if (formError != null) return
@@ -1225,7 +1227,7 @@ private fun ModelProfileForm(
                 )
                 LabeledField(t("模型名"), model, { model = it }, "比如 $DEFAULT_MODEL_NAME")
                 Text(
-                    "默认模型是 $DEFAULT_MODEL_NAME；以前填的已停用模型会自动切换为它，" +
+                    t("默认模型是 $DEFAULT_MODEL_NAME；以前填的已停用模型会自动切换为它，") +
                         t("不用手动改。"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
@@ -1283,7 +1285,7 @@ private fun ModelProfileForm(
             formError?.let {
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    it,
+                    t(it),
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Danger,
                 )
@@ -1318,7 +1320,7 @@ private fun ModelProfileForm(
                     fetchError?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            it,
+                            t(it),
                             style = MaterialTheme.typography.bodyMedium,
                             color = Palette.Danger,
                         )
@@ -1892,7 +1894,7 @@ fun DataScreen(
                 highlighted = section == "full",
             ) {
                 Text(
-                    "上次备份：${lastBackupAt.ifBlank { t("尚未备份") }}",
+                    t("上次备份：${lastBackupAt.ifBlank { t("尚未备份") }}"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(6.dp))
@@ -2016,7 +2018,7 @@ fun DataScreen(
             content = {
                 Column {
                     Text(
-                        "这份备份里有 $pendingImportCount 位角色。想怎么导入？",
+                        t("这份备份里有 $pendingImportCount 位角色。想怎么导入？"),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(16.dp))
@@ -2165,7 +2167,7 @@ fun LogsScreen(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("全部", "错误", "模型请求").forEach { f ->
-                        if (logFilter == f) {
+                        if (logFilter == f || logFilter == t(f)) {
                             Button(
                                 onClick = { logFilter = f },
                                 colors = ButtonDefaults.buttonColors(
@@ -2185,7 +2187,7 @@ fun LogsScreen(
                 when {
                     logText == null && loadError == null -> LoadingRow(t("正在读取日志…"))
                     logText == null -> {
-                        Text(loadError ?: t("日志读取失败，再试一次。"),
+                        Text(t(loadError ?: t("日志读取失败，再试一次。")),
                             style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
                         Spacer(Modifier.height(10.dp))
                         OutlinedButton(
@@ -2278,7 +2280,7 @@ private fun weatherTimeLabel(iso: String): String {
         val day = when (local.toLocalDate()) {
             today -> t("今天")
             today.minusDays(1) -> t("昨天")
-            else -> "${local.monthValue}月${local.dayOfMonth}日"
+            else -> t("${local.monthValue}月${local.dayOfMonth}日")
         }
         day + " " + String.format("%02d:%02d", local.hour, local.minute)
     }.getOrDefault(iso.take(16))

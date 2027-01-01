@@ -115,14 +115,14 @@ fun IdentityManager(
                     Text(persona.name, style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold)
                     Text(
-                        listOf(
+                        t(listOf(
                             listOf(persona.gender, persona.pronoun)
                                 .filter { it.isNotBlank() }.joinToString(" · "),
                             persona.description,
                             if (persona.boundCharacterId > 0)
-                                "已绑定 · ${persona.boundCharacterName.ifBlank { t("某位 TA") }}"
+                                t("已绑定 · ${persona.boundCharacterName.ifBlank { t("某位 TA") }}")
                             else t("未绑定"),
-                        ).filter { it.isNotBlank() }.joinToString(" · "),
+                        ).filter { it.isNotBlank() }.joinToString(" · ")),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                 }
@@ -192,7 +192,7 @@ fun IdentityManager(
                             )
                             characters.forEach { c ->
                                 DropdownMenuItem(
-                                    text = { Text("绑定 · ${c.name}") },
+                                    text = { Text(t("绑定 · ${c.name}")) },
                                     onClick = { boundId = c.id; boundMenu = false },
                                 )
                             }

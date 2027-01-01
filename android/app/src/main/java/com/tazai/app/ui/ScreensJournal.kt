@@ -217,12 +217,12 @@ private fun AnniversaryCard(character: CharacterItem, showMessage: (String) -> U
     PaperCard {
         val days = info?.daysTogether ?: character.daysTogether
         Text(
-            if (days != null) "相识第 $days 天" else "你们的故事正在开始",
+            if (days != null) t("相识第 $days 天") else t("你们的故事正在开始"),
             style = MaterialTheme.typography.titleMedium,
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "记下对你们特别的日子，到了那天，${character.pronoun}会自然地提一句。",
+            t("记下对你们特别的日子，到了那天，${character.pronoun}会自然地提一句。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
         info?.anniversaries?.forEach { a ->
@@ -235,7 +235,7 @@ private fun AnniversaryCard(character: CharacterItem, showMessage: (String) -> U
                         color = if (a.isToday) Palette.Accent else Palette.Ink,
                     )
                     Text(
-                        "每年 ${a.dateLabel}",
+                        t("每年 ${a.dateLabel}"),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                 }
@@ -471,7 +471,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.memorySection(
         Column {
             SectionTitle(title)
             Text(
-                description,
+                t(description),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
             )
         }
@@ -490,7 +490,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.memorySection(
                 Text(item.content, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "重要程度 ${importanceLabel(item.importance)} · 点按可改/删",
+                    t("重要程度 ${importanceLabel(item.importance)} · 点按可改/删"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
@@ -599,8 +599,10 @@ fun WorldBookScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "分寸 · ${levelLabel(entry.level)}" +
-                                if (entry.enabled) "" else t(" · 已停用"),
+                            t(
+                                "分寸 · ${levelLabel(entry.level)}" +
+                                    if (entry.enabled) "" else " · 已停用"
+                            ),
                             style = MaterialTheme.typography.labelMedium,
                             color = Palette.Accent,
                         )
@@ -1089,7 +1091,7 @@ fun ProfileScreen(
                         )
                         Text(
                             if (meetDays != null) {
-                                "现在显示相识第 $meetDays 天。清空则按建档日算。"
+                                t("现在显示相识第 $meetDays 天。清空则按建档日算。")
                             } else {
                                 t("恋人等关系可填你们相识那天，清空按建档日算。")
                             },
@@ -1172,7 +1174,7 @@ fun ProfileScreen(
                                 if (description.isBlank()) {
                                     t("还没有长设定")
                                 } else {
-                                    "共 ${description.trim().length} 字"
+                                    t("共 ${description.trim().length} 字")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Palette.Muted,
@@ -1289,7 +1291,7 @@ fun ProfileScreen(
                         danger = true,
                     ) {
                         Text(
-                            "重置后${name.ifBlank { character.name }}像刚住进来一样：" +
+                            t("重置后${name.ifBlank { character.name }}像刚住进来一样：") +
                                 t("设定还在，经历清零。删除则连设定一起没了。"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = Palette.Muted,

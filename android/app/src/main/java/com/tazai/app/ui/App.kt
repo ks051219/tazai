@@ -68,6 +68,8 @@ private sealed interface Route {
     data object Create : Route
     data object Import : Route
     data class Settings(val page: SettingsPage, val section: String = "") : Route
+    // 隐私政策（0.3.0）：「我」页关于组入口，内嵌离线页，返回弹栈回「我」。
+    data object Privacy : Route
 }
 
 private enum class Tab(val label: String, val icon: String) {
@@ -512,7 +514,7 @@ fun TazaiApp() {
                             Text(t("没能醒来"), style = MaterialTheme.typography.headlineMedium)
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                serverError!!,
+                                t(serverError!!),
                                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                             )
                             Spacer(Modifier.height(20.dp))
@@ -583,6 +585,7 @@ fun TazaiApp() {
                                 Tab.Me -> SettingsHubScreen(
                                     characters = characters,
                                     showMessage = ::showMessage,
+                                    onOpenPrivacy = { navigate(Route.Privacy) },
                                 ) { page, section -> navigate(Route.Settings(page, section)) }
                             }
 
@@ -732,6 +735,7 @@ fun TazaiApp() {
                                 SettingsPage.Hub -> SettingsHubScreen(
                                     characters = characters,
                                     showMessage = ::showMessage,
+                                    onOpenPrivacy = { navigate(Route.Privacy) },
                                 ) { page, section -> navigate(Route.Settings(page, section)) }
                                 SettingsPage.ChatPrefs -> ChatPrefsScreen(
                                     section = r.section,
@@ -766,6 +770,11 @@ fun TazaiApp() {
                                     showMessage = ::showMessage,
                                 )
                             }
+
+                            Route.Privacy -> PrivacyPolicyScreen(
+                                onBack = { goBack() },
+                                showMessage = ::showMessage,
+                            )
                         }
                     }
                 }

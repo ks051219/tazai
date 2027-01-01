@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tazai.app.data.CHARACTER_MODES
 import com.tazai.app.data.MEMORY_TIERS
@@ -52,8 +53,10 @@ fun ModePicker(
         Spacer(Modifier.height(8.dp))
         CHARACTER_MODES.forEach { (value, label) ->
             ModeOptionRow(
-                label = label,
-                hint = characterModeHint(value),
+                // 模式名/说明是中文原文键，过 t() 英文才显示得出来；
+                // 查不到词条回退中文，中文观感不变。
+                label = t(label),
+                hint = t(characterModeHint(value)),
                 selected = value == current,
             ) { onChange(value, defaultModeSwitches(value)) }
         }
@@ -149,12 +152,14 @@ private fun ModeOptionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, fontWeight = FontWeight.SemiBold)
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            Text(t(label), fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(t(hint), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         }
         if (selected) {
             Spacer(Modifier.width(8.dp))
-            Text("✓", color = Palette.Accent, fontWeight = FontWeight.Bold)
+            Text("✓", color = Palette.Accent, fontWeight = FontWeight.Bold,
+                maxLines = 1, softWrap = false)
         }
     }
 }
@@ -168,8 +173,8 @@ private fun ModeSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            Text(t(title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(t(hint), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }

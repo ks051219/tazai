@@ -65,7 +65,7 @@ fun GenderConfirmDialog(
         content = {
             Column {
                 Text(
-                    "没能从设定里判出「${characterName.ifBlank { t("这位 TA") }}」的性别。" +
+                    t("没能从设定里判出「${characterName.ifBlank { t("这位 TA") }}」的性别。") +
                         t("选一个再继续，之后在角色资料里还能改；不选不会按「女」处理。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )

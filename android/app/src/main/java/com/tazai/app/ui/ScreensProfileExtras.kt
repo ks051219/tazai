@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tazai.app.data.ModeSwitches
@@ -88,7 +89,7 @@ fun AddressTermsByStageField(
 ) {
     if (showTitle) {
         Spacer(Modifier.height(10.dp))
-        Text("${pronoun}怎么叫你", style = MaterialTheme.typography.titleMedium)
+        Text(t("${pronoun}怎么叫你"), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
     }
     Text(
@@ -128,7 +129,7 @@ fun OpeningsSection(
         Text(t("开场白"), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.width(8.dp))
         Text(
-            "共 ${openings.size} 条",
+            t("共 ${openings.size} 条"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
     }
@@ -156,13 +157,16 @@ fun OpeningsSection(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (index == 0) t("开场白 1（主开场）") else "开场白 ${index + 1}",
+                        if (index == 0) t("开场白 1（主开场）") else t("开场白 ${index + 1}"),
                         style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        "${text.length} 字",
+                        t("${text.length} 字"),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                        maxLines = 1, softWrap = false,
                     )
                     TextButton(
                         onClick = { editingIndex = index },
@@ -182,7 +186,7 @@ fun OpeningsSection(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    if (showAll) t("收起，只看前 3 条") else "展开全部 ${openings.size} 条",
+                    if (showAll) t("收起，只看前 3 条") else t("展开全部 ${openings.size} 条"),
                     color = Palette.Muted,
                 )
             }
@@ -215,7 +219,7 @@ fun OpeningsSection(
     val editing = editingIndex
     if (editing != null && editing in openings.indices) {
         OpeningEditorDialog(
-            title = if (editing == 0) t("编辑开场白 1（主开场）") else "编辑开场白 ${editing + 1}",
+            title = if (editing == 0) t("编辑开场白 1（主开场）") else t("编辑开场白 ${editing + 1}"),
             initial = openings[editing],
             saving = saving,
             onDismiss = { if (!saving) editingIndex = null },
@@ -285,7 +289,7 @@ fun OpeningEditorDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "${text.length} 字",
+                    t("${text.length} 字"),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                 )
@@ -310,10 +314,11 @@ fun TheaterPromptField(value: String, sourceLabel: String, onChange: (String) ->
     Spacer(Modifier.height(14.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(t("剧场提示词"), style = MaterialTheme.typography.titleMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
         if (sourceLabel.isNotBlank()) {
-            Text(sourceLabel, style = MaterialTheme.typography.bodySmall,
-                color = Palette.Accent)
+            Text(t(sourceLabel), style = MaterialTheme.typography.bodySmall,
+                color = Palette.Accent, maxLines = 1, softWrap = false)
         }
     }
     Spacer(Modifier.height(4.dp))
@@ -362,17 +367,19 @@ fun LayersSection(characterId: Long, showMessage: (String) -> Unit) {
     Spacer(Modifier.height(4.dp))
     if (!current.hasLayers) {
         Text(
-            "这位 TA 是合并设定（共 ${current.descriptionChars} 字），日常和剧场共用。" +
+            t("这位 TA 是合并设定（共 ${current.descriptionChars} 字），日常和剧场共用。") +
                 t("用转换工具转成角色扩展再导入的 TA 会分层存放：日常只带人设和日常，剧场只带剧场规则。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
         return
     }
     Text(
-        "日常实际带给模型 ${current.dailyInjectedChars} 字（人设+日常），" +
-            "不带${current.dailyNotCarried.joinToString("、")}；" +
-            "剧场实际带 ${current.theaterInjectedChars} 字（剧场规则），" +
-            "不带${current.theaterNotCarried.joinToString("、")}。",
+        t(
+            "日常实际带给模型 ${current.dailyInjectedChars} 字（人设+日常），" +
+                "不带${current.dailyNotCarried.joinToString("、")}；" +
+                "剧场实际带 ${current.theaterInjectedChars} 字（剧场规则），" +
+                "不带${current.theaterNotCarried.joinToString("、")}。"
+        ),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
     current.layers.forEach { layer ->
@@ -380,8 +387,10 @@ fun LayersSection(characterId: Long, showMessage: (String) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "${layer.label} · ${layer.chars} 字" +
-                        if (layer.sourceLabel.isNotBlank()) " · ${layer.sourceLabel}" else "",
+                    t(
+                        "${layer.label} · ${layer.chars} 字" +
+                            if (layer.sourceLabel.isNotBlank()) " · ${layer.sourceLabel}" else ""
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (layer.key == "theater_rules") {
@@ -408,7 +417,7 @@ fun LayersSection(characterId: Long, showMessage: (String) -> Unit) {
     }
     if (current.anchors.isNotEmpty()) {
         TextButton(onClick = { showAnchors = !showAnchors }) {
-            Text("核心原文锚点 ${current.anchors.size} 段" + if (showAnchors) "（收起）" else "（回查）")
+            Text(t("核心原文锚点 ${current.anchors.size} 段" + if (showAnchors) "（收起）" else "（回查）"))
         }
         if (showAnchors) {
             current.anchors.take(50).forEach { anchor ->
@@ -425,11 +434,11 @@ fun LayersSection(characterId: Long, showMessage: (String) -> Unit) {
         var draft by remember(layer.key) { mutableStateOf(layer.text) }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { editing = null },
-            title = { Text("编辑${layer.label}") },
+            title = { Text(t("编辑${layer.label}")) },
             text = {
                 Column {
                     Text(
-                        "${layer.chars} 字 · ${layer.sourceLabel}。保存后标为你手改的。",
+                        t("${layer.chars} 字 · ${layer.sourceLabel}。保存后标为你手改的。"),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -468,8 +477,8 @@ fun LayersSection(characterId: Long, showMessage: (String) -> Unit) {
 fun profileBasicSummary(name: String, age: String, gender: String, city: String): String =
     listOf(
         name.trim().ifBlank { t("未命名") },
-        age.trim().takeIf { it.isNotBlank() }?.let { "$it 岁" } ?: "",
-        gender.trim(),
+        age.trim().takeIf { it.isNotBlank() }?.let { t("$it 岁") } ?: "",
+        t(gender.trim()),
         city.trim().ifBlank { t("未填城市") },
     ).filter { it.isNotBlank() }.joinToString(" · ")
 
@@ -480,9 +489,9 @@ fun profileModeSummary(relationship: String, mode: String, switches: ModeSwitche
         switches.randomEvents, switches.weeklyLine, switches.sharedMoments,
     ).count { it }
     return listOf(
-        relationship.trim().ifBlank { t("未选关系") },
-        characterModeLabel(mode),
-        "单项开关开 $onCount/7",
+        relationship.trim().takeIf { it.isNotBlank() }?.let { t(it) } ?: t("未选关系"),
+        t(characterModeLabel(mode)),
+        t("单项开关开 $onCount/7"),
     ).joinToString(" · ")
 }
 
@@ -503,9 +512,9 @@ fun profileCallSummary(
     val current = values.getOrElse(currentStage) { "" }.trim()
         .ifBlank { autoValues.getOrElse(currentStage) { t("你") } }
     return if (filled > 0) {
-        "已填 $filled/5 个阶段 · 当前叫你「$current」"
+        t("已填 $filled/5 个阶段 · 当前叫你「$current」")
     } else {
-        "全部自动 · 当前叫你「$current」"
+        t("全部自动 · 当前叫你「$current」")
     }
 }
 
@@ -516,9 +525,9 @@ fun profileSettingSummary(
     openingsCount: Int,
 ): String {
     val longLen = description.trim().length
-    return t("长设定") + (if (longLen > 0) " $longLen 字" else "未填") +
+    return t("长设定") + (if (longLen > 0) t(" $longLen 字") else t("未填")) +
         t(" · 剧场提示词") + (if (theaterPrompt.isNotBlank()) t("已填") else t("未填")) +
-        " · 开场白 $openingsCount 条"
+        t(" · 开场白 $openingsCount 条")
 }
 
 /** 相识天数：填了相识日期按日期算（当天为第 1 天），没填用后端建档日天数。 */
@@ -539,13 +548,20 @@ fun ProfileHeader(modeLabel: String, onBack: () -> Unit) {
             "‹",
             style = MaterialTheme.typography.headlineMedium,
             color = Palette.Accent,
+            // 返回箭头固有宽不断行，英文长标题+模式徽标挤不动它。
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.clickable { onBack() }.padding(end = 12.dp),
         )
-        Text(
+        // 英文 "Character profile" + 长模式徽标同行：标题单行自适应
+        // 缩小（下限 19sp）而不是占两行；中文标题原字号不变。
+        SingleLineFitText(
             t("角色资料"),
             style = MaterialTheme.typography.headlineMedium,
+            minFontSize = 19.sp,
             modifier = Modifier.weight(1f),
         )
+        Spacer(Modifier.width(8.dp))
         Box(
             Modifier.clip(RoundedCornerShape(999.dp))
                 .background(Palette.AccentSoft)
@@ -553,10 +569,12 @@ fun ProfileHeader(modeLabel: String, onBack: () -> Unit) {
                 .padding(horizontal = 10.dp, vertical = 5.dp)
         ) {
             Text(
-                modeLabel,
+                t(modeLabel),
                 style = MaterialTheme.typography.bodySmall,
                 color = Palette.Accent,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -588,11 +606,13 @@ fun ProfileIdentityCard(
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 color = Palette.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             val sub = listOf(
-                relationship.trim(),
-                modeLabel,
-                daysTogether?.let { "相识第 $it 天" } ?: "",
+                relationship.trim().takeIf { it.isNotBlank() }?.let { t(it) } ?: "",
+                t(modeLabel),
+                daysTogether?.let { t("相识第 $it 天") } ?: "",
             ).filter { it.isNotBlank() }.joinToString(" · ")
             if (sub.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
@@ -644,24 +664,36 @@ fun ProfileSection(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
+                // 图标位是 38dp 方框、只放一个字形：中文单字原样；
+                // 英文把单字译成整词（Danger/Companion…）塞进方框
+                // 会被裁，只取首字母恢复单字形图标，框宽不变。
+                val glyph = if (icon.length > 1 && icon.all { it.code < 128 }) {
+                    icon.first().uppercaseChar().toString()
+                } else {
+                    icon
+                }
                 Text(
-                    icon,
+                    glyph,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (danger) Palette.Danger else Palette.Accent,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    title,
+                    t(title),
                     style = MaterialTheme.typography.titleMedium,
                     color = if (danger) Palette.Danger else Palette.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (!expanded && summary.isNotBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        summary,
+                        t(summary),
                         style = MaterialTheme.typography.bodySmall,
                         color = Palette.Muted,
                     )
@@ -672,6 +704,8 @@ fun ProfileSection(
                 "⌄",
                 fontSize = 20.sp,
                 color = Palette.Muted,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.rotate(chevronRotation),
             )
         }
@@ -730,16 +764,25 @@ fun ProfileSaveBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val saveStateText = when {
+                saving -> t("保存中…")
+                dirty -> t("有修改，还没保存")
+                else -> t("没有未保存的修改")
+            }
             Text(
-                when {
-                    saving -> t("保存中…")
-                    dirty -> t("有修改，还没保存")
-                    else -> t("没有未保存的修改")
-                },
+                saveStateText,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (dirty && !saving) Palette.Accent else Palette.Muted,
                 fontWeight = if (dirty && !saving) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.width(86.dp),
+                // 中文保持原 86dp 两行观感；英文长句加宽，少断行，
+                // 保存按钮仍占剩余宽不被挤没。
+                modifier = Modifier.width(
+                    if (saveStateText.any { it in 'A'..'Z' || it in 'a'..'z' }) {
+                        132.dp
+                    } else {
+                        86.dp
+                    }
+                ),
             )
             Button(
                 onClick = onSave,

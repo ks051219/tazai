@@ -242,8 +242,8 @@ private fun AppearanceBaseOption(
         )
         Spacer(Modifier.width(10.dp))
         Column {
-            Text(name, fontWeight = FontWeight.SemiBold)
-            Text(note, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+            Text(t(name), fontWeight = FontWeight.SemiBold)
+            Text(t(note), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         }
     }
 }
@@ -291,7 +291,7 @@ private fun ThemePackRow(spec: ThemeSpec, selected: Boolean, onClick: () -> Unit
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                themePackSubtitle(spec),
+                t(themePackSubtitle(spec)),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
@@ -304,7 +304,7 @@ private fun ThemePackRow(spec: ThemeSpec, selected: Boolean, onClick: () -> Unit
 private fun themePackSubtitle(spec: ThemeSpec): String = listOf(
     spec.pluginName.takeIf { it.isNotBlank() },
     spec.festivalDate.takeIf { it.isNotBlank() }
-        ?.let { "节日 $it" + if (spec.festivalAdvanceDays > 0) "，提前 ${spec.festivalAdvanceDays} 天" else "" },
+        ?.let { t("节日 $it" + if (spec.festivalAdvanceDays > 0) "，提前 ${spec.festivalAdvanceDays} 天" else "") },
 ).filterNotNull().joinToString(" · ").ifBlank { t("扩展包主题") }
 
 @Composable
@@ -450,7 +450,7 @@ private fun FontScaleHeader(level: Int) {
             )
         }
         Text(
-            FONT_LEVEL_LABELS[level], color = Palette.Accent,
+            t(FONT_LEVEL_LABELS[level]), color = Palette.Accent,
             fontWeight = FontWeight.Bold,
         )
     }
@@ -462,7 +462,7 @@ private fun FontScaleLabels(level: Int, onPick: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth()) {
         FONT_LEVEL_LABELS.forEachIndexed { i, label ->
             Text(
-                label,
+                t(label),
                 style = MaterialTheme.typography.bodySmall,
                 color = if (i == level) Palette.Accent else Palette.Muted,
                 fontWeight = if (i == level) FontWeight.Bold else FontWeight.Normal,

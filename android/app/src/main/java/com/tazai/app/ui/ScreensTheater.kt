@@ -1022,9 +1022,11 @@ private fun TheaterStageHeader(
                 color = palette.text,
             )
             Text(
-                "分寸 · ${levelLabel(current.level)}" +
-                    if (current.chapter > 0) " · 第${current.chapter}章" else "" +
-                    if (current.personaName.isNotBlank()) " · 我是${current.personaName}" else "",
+                t(
+                    "分寸 · ${levelLabel(current.level)}" +
+                        if (current.chapter > 0) " · 第${current.chapter}章" else "" +
+                            if (current.personaName.isNotBlank()) " · 我是${current.personaName}" else ""
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.text.copy(alpha = 0.6f),
             )
@@ -1170,7 +1172,7 @@ private fun TheaterStageLines(
         if (stageLoading && lines.isEmpty()) {
             item(key = "stage-loading") {
                 Text(
-                    "幕布正在拉开，${character.pronoun}在入戏…",
+                    t("幕布正在拉开，${character.pronoun}在入戏…"),
                     color = palette.text.copy(alpha = 0.65f),
                     fontFamily = FontFamily.Serif,
                     fontSize = 15.sp,
@@ -1181,7 +1183,7 @@ private fun TheaterStageLines(
         if (lines.isEmpty() && !sending && !ending && !stageLoading) {
             item(key = "stage-empty-hint") {
                 Text(
-                    "幕布拉开了。${character.pronoun}还没开口——选一个选项，或者写下你的第一句台词。",
+                    t("幕布拉开了。${character.pronoun}还没开口——选一个选项，或者写下你的第一句台词。"),
                     color = palette.text.copy(alpha = 0.65f),
                     fontFamily = FontFamily.Serif,
                     fontSize = 15.sp,
@@ -1217,7 +1219,7 @@ private fun TheaterStageLines(
                     }
                 } else {
                     Text(
-                        if (ending) t("正在落幕…") else "${character.pronoun}在入戏…",
+                        if (ending) t("正在落幕…") else t("${character.pronoun}在入戏…"),
                         color = palette.text.copy(alpha = 0.6f),
                         fontFamily = FontFamily.Serif,
                         fontSize = 15.sp,
@@ -1247,7 +1249,7 @@ private fun TheaterLineItem(
         if (timeLabel != null) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    timeLabel,
+                    t(timeLabel),
                     color = palette.text.copy(alpha = 0.55f),
                     style = MaterialTheme.typography.bodySmall,
                 )

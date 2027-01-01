@@ -211,7 +211,7 @@ private fun UpdateIconTile(glyph: String, ok: Boolean = false, warn: Boolean = f
 private fun UpdateTitle(text: String) {
     Spacer(Modifier.height(14.dp))
     Text(
-        text,
+        t(text),
         style = MaterialTheme.typography.titleLarge,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Center,
@@ -223,7 +223,7 @@ private fun UpdateTitle(text: String) {
 private fun UpdateSub(text: String) {
     Spacer(Modifier.height(6.dp))
     Text(
-        text,
+        t(text),
         style = MaterialTheme.typography.bodyMedium,
         color = Palette.Muted,
         textAlign = TextAlign.Center,
@@ -254,7 +254,7 @@ private fun UpdatePrimaryButton(
             )
         }
         Text(
-            label,
+            t(label),
             color = Color(0xFFFFF8EC),
             fontWeight = FontWeight.Bold,
             style = MaterialTheme.typography.bodyLarge,
@@ -273,7 +273,7 @@ private fun UpdateGhostButton(label: String, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            label,
+            t(label),
             color = Palette.Muted,
             fontWeight = FontWeight.SemiBold,
             style = MaterialTheme.typography.bodyLarge,
@@ -298,7 +298,7 @@ private fun UpdateLatestBody(onDismiss: () -> Unit) {
     UpdateIconTile("✓", ok = true)
     UpdateTitle(t("已是最新版本"))
     UpdateSub(
-        "当前版本 v${AppUpdate.currentVersionName(context)}，暂时没有更新。\n" +
+        t("当前版本 v${AppUpdate.currentVersionName(context)}，暂时没有更新。\n") +
             t("有新版时点这里就能直接下载。"),
     )
     Spacer(Modifier.height(20.dp))
@@ -311,8 +311,8 @@ private fun UpdateFailedBody(onRetry: () -> Unit, onDismiss: () -> Unit) {
     UpdateIconTile("⚠", warn = true)
     UpdateTitle(t("检查失败"))
     UpdateSub(
-        "没连上更新服务器，可能是网络不稳。\n" +
-            "当前版本 v${AppUpdate.currentVersionName(context)} 不受影响。",
+        t("没连上更新服务器，可能是网络不稳。\n") +
+            t("当前版本 v${AppUpdate.currentVersionName(context)} 不受影响。"),
     )
     Spacer(Modifier.height(20.dp))
     UpdatePrimaryButton(t("重试")) { onRetry() }
@@ -398,7 +398,7 @@ private fun UpdateNewBody(
     error?.let {
         Spacer(Modifier.height(12.dp))
         Text(
-            it, style = MaterialTheme.typography.bodyMedium, color = Palette.Danger,
+            t(it), style = MaterialTheme.typography.bodyMedium, color = Palette.Danger,
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -420,7 +420,7 @@ private fun UpdateNewBody(
     } else {
         UpdatePrimaryButton(
             label = if (downloading) {
-                if (progress >= 0f) "正在下载… ${(progress * 100).toInt()}%"
+                if (progress >= 0f) t("正在下载… ${(progress * 100).toInt()}%")
                 else t("正在下载…")
             } else t("下载安装"),
             enabled = !downloading,
@@ -463,7 +463,7 @@ private fun UpdateNewBody(
     Spacer(Modifier.height(10.dp))
     Text(
         t("覆盖安装不丢数据") + if (info.sizeBytes > 0) {
-            " · 安装包约 ${"%.0f".format(info.sizeBytes / 1024.0 / 1024.0)} MB"
+            t(" · 安装包约 ${"%.0f".format(info.sizeBytes / 1024.0 / 1024.0)} MB")
         } else "",
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),

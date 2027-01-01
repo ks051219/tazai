@@ -139,8 +139,10 @@ private fun HeartCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    listOf(item.source, item.createdAt.take(10))
-                        .filter { it.isNotBlank() }.joinToString(" · "),
+                    t(
+                        listOf(item.source, item.createdAt.take(10))
+                            .filter { it.isNotBlank() }.joinToString(" · ")
+                    ),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
@@ -150,8 +152,9 @@ private fun HeartCard(
                         .background(Palette.AccentSoft)
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text(stamp, color = Palette.Accent, fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodySmall)
+                    Text(t(stamp), color = Palette.Accent, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -161,10 +164,10 @@ private fun HeartCard(
                 Button(
                     onClick = onAction, modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent),
-                ) { Text(actionLabel) }
+                ) { Text(t(actionLabel)) }
             } else {
                 OutlinedButton(onClick = onAction, modifier = Modifier.fillMaxWidth()) {
-                    Text(actionLabel)
+                    Text(t(actionLabel))
                 }
             }
         }

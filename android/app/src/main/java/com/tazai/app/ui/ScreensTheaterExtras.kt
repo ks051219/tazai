@@ -50,7 +50,7 @@ fun GreetingEditDeleteDialogs(
     val editing = editingIndex
     if (editing != null && editing in openings.indices) {
         OpeningEditorDialog(
-            title = if (editing == 0) t("编辑开场白 1（主开场）") else "编辑开场白 ${editing + 1}",
+            title = if (editing == 0) t("编辑开场白 1（主开场）") else t("编辑开场白 ${editing + 1}"),
             initial = openings[editing],
             saving = saving,
             onDismiss = { if (!saving) onDismissEdit() },
@@ -149,7 +149,7 @@ fun TheaterSmallButton(
         ),
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
     ) {
-        Text(label, fontSize = 13.sp)
+        Text(t(label), fontSize = 13.sp)
     }
 }
 
@@ -169,7 +169,7 @@ fun TheaterSettlementCard(
     ) {
         if (settlement.failedMessage.isNotBlank()) {
             Text(
-                settlement.failedMessage,
+                t(settlement.failedMessage),
                 color = textColor,
                 fontSize = 14.sp,
             )
@@ -178,16 +178,16 @@ fun TheaterSettlementCard(
             if (settlement.failedMessage.isNotBlank()) {
                 t("本场景结算没保存上")
             } else if (settlement.chapter > 0) {
-                "第${settlement.chapter}章完成 · ${settlement.title}"
+                t("第${settlement.chapter}章完成 · ${settlement.title}")
             } else {
-                "本场景完成 · ${settlement.title}"
+                t("本场景完成 · ${settlement.title}")
             },
             color = Palette.Accent,
             style = MaterialTheme.typography.titleMedium,
         )
         if (settlement.keyChoice.isNotBlank()) {
             Text(
-                "关键选择：${settlement.keyChoice}",
+                t("关键选择：${settlement.keyChoice}"),
                 color = textColor,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(top = 6.dp),
@@ -195,7 +195,7 @@ fun TheaterSettlementCard(
         }
         if (settlement.flagLabels.isNotEmpty()) {
             Text(
-                "记下的选择：${settlement.flagLabels.joinToString("、")}",
+                t("记下的选择：${settlement.flagLabels.joinToString("、")}"),
                 color = textColor.copy(alpha = 0.75f),
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp),
@@ -203,13 +203,13 @@ fun TheaterSettlementCard(
         }
         when {
             settlement.nextSceneId.isNotBlank() -> Text(
-                "下一个场景已解锁：${settlement.nextTitle}",
+                t("下一个场景已解锁：${settlement.nextTitle}"),
                 color = textColor.copy(alpha = 0.85f),
                 fontSize = 14.sp,
                 modifier = Modifier.padding(top = 6.dp),
             )
             settlement.ending.isNotBlank() -> Text(
-                "结局：${settlement.ending}",
+                t("结局：${settlement.ending}"),
                 color = textColor.copy(alpha = 0.85f),
                 fontSize = 14.sp,
                 modifier = Modifier.padding(top = 6.dp),
@@ -263,12 +263,14 @@ fun SerialProgressSection(progress: List<SerialProgress>) {
             )
             group.completed.forEach { chapter ->
                 Text(
-                    "✓ 第${chapter.chapter}章 ${chapter.title}" +
-                        if (chapter.keyChoice.isNotBlank()) {
-                            " · ${chapter.keyChoice}"
-                        } else {
-                            ""
-                        },
+                    t(
+                        "✓ 第${chapter.chapter}章 ${chapter.title}" +
+                            if (chapter.keyChoice.isNotBlank()) {
+                                " · ${chapter.keyChoice}"
+                            } else {
+                                ""
+                            }
+                    ),
                     color = Palette.Ink.copy(alpha = 0.85f),
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp),
@@ -276,7 +278,7 @@ fun SerialProgressSection(progress: List<SerialProgress>) {
             }
             if (group.flagLabels.isNotEmpty()) {
                 Text(
-                    "记下的选择：${group.flagLabels.joinToString("、")}",
+                    t("记下的选择：${group.flagLabels.joinToString("、")}"),
                     color = Palette.Muted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp),
@@ -284,7 +286,7 @@ fun SerialProgressSection(progress: List<SerialProgress>) {
             }
             if (group.endings.isNotEmpty()) {
                 Text(
-                    "结局收集：${group.endings.joinToString("、")}",
+                    t("结局收集：${group.endings.joinToString("、")}"),
                     color = Palette.Muted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp),

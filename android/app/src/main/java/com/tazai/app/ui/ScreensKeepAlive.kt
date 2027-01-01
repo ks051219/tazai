@@ -214,9 +214,9 @@ private fun KeepAliveRow(
     onAction: () -> Unit,
 ) {
     Spacer(Modifier.height(4.dp))
-    Text(title, style = MaterialTheme.typography.bodyLarge)
-    Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+    Text(t(title), style = MaterialTheme.typography.bodyLarge)
+    Text(t(hint), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
     Spacer(Modifier.height(6.dp))
-    OutlinedButton(onClick = onAction) { Text(action) }
+    OutlinedButton(onClick = onAction) { Text(t(action)) }
     Spacer(Modifier.height(10.dp))
 }

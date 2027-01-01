@@ -565,23 +565,25 @@ private fun PluginCard(
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    appliesToScopeLabel(plugin.appliesTo),
+                    t(appliesToScopeLabel(plugin.appliesTo)),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    pluginCountsText(
-                        plugin.sceneCount, plugin.worldCount, plugin.packCount,
-                        plugin.personalityCount, plugin.statusTemplateCount,
-                        plugin.lifeEventCount, plugin.routineCount,
-                        plugin.festivalCount, plugin.growthRouteCount,
-                        plugin.tonePackCount, plugin.memoryTraitCount,
-                        plugin.randomEventCount, plugin.themeCount,
-                    ) + if (plugin.attachmentCount > 0) {
-                        " · 场景图 ${plugin.attachmentCount} 张"
-                    } else {
-                        ""
-                    },
+                    t(
+                        pluginCountsText(
+                            plugin.sceneCount, plugin.worldCount, plugin.packCount,
+                            plugin.personalityCount, plugin.statusTemplateCount,
+                            plugin.lifeEventCount, plugin.routineCount,
+                            plugin.festivalCount, plugin.growthRouteCount,
+                            plugin.tonePackCount, plugin.memoryTraitCount,
+                            plugin.randomEventCount, plugin.themeCount,
+                        ) + if (plugin.attachmentCount > 0) {
+                            " · 场景图 ${plugin.attachmentCount} 张"
+                        } else {
+                            ""
+                        }
+                    ),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
@@ -639,7 +641,7 @@ private fun PluginCardDetail(
             }
             scoped.forEach { character ->
                 SwitchRow(
-                    title = character.name.ifBlank { "角色 ${character.characterId}" },
+                    title = character.name.ifBlank { t("角色 ${character.characterId}") },
                     hint = if (character.enabled) t("对 TA 生效") else t("已对 TA 关闭"),
                     checked = character.enabled,
                     enabled = !busy,
@@ -717,7 +719,7 @@ private fun StatusTemplateRow(
                             picking = false
                             onApply(character.characterId)
                         }) {
-                            Text(character.name.ifBlank { "角色 ${character.characterId}" })
+                            Text(character.name.ifBlank { t("角色 ${character.characterId}") })
                         }
                     }
                     Text(
@@ -739,7 +741,7 @@ private fun StatusTemplateRow(
 
 private fun instructionHint(instruction: PluginInstruction): String {
     val kind = if (instruction.kind == "instruction") t("指令词包") else t("文风词包")
-    return "$kind · ${instruction.level}"
+    return "$kind · ${t(instruction.level)}"
 }
 
 @Composable
@@ -892,7 +894,7 @@ private fun CharacterExtensionConfirmDialog(
                 if (preview.theaterRulesChars > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(enableRules, { enableRules = it })
-                        Text("剧场规则（${preview.theaterRulesChars} 字，只在小剧场生效）")
+                        Text(t("剧场规则（${preview.theaterRulesChars} 字，只在小剧场生效）"))
                     }
                 }
                 if (preview.statusLabels.isNotEmpty()) {
@@ -904,7 +906,7 @@ private fun CharacterExtensionConfirmDialog(
                 if (preview.regexCount > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(enableRegex, { enableRegex = it })
-                        Text("简单正则（${preview.regexCount} 条，改写回复文本）")
+                        Text(t("简单正则（${preview.regexCount} 条，改写回复文本）"))
                     }
                 }
             }
@@ -930,8 +932,8 @@ private fun CharacterExtensionConfirmDialog(
 @Composable
 private fun CharacterExtensionMeta(preview: CharacterExtensionPreview) {
     val meta = listOf(
-        preview.gender.takeIf { it.isNotBlank() } ?: "",
-        preview.age?.let { "$it 岁" } ?: "",
+        preview.gender.takeIf { it.isNotBlank() }?.let { t(it) } ?: "",
+        preview.age?.let { t("$it 岁") } ?: "",
         if (preview.hasAvatar) t("带头像") else t("无头像"),
     ).filter { it.isNotBlank() }.joinToString(" · ")
     Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
@@ -945,10 +947,12 @@ Spacer(Modifier.height(6.dp))
 MemoryTierLine(preview.memoryTier)
 Spacer(Modifier.height(10.dp))
 Text(
-    "包里有：日常人设 ${preview.personaChars} 字、TA 日常 ${preview.lifeChars} 字、" +
-        "世界书 ${preview.worldBookCount} 条、开场白 ${preview.openingCount} 条、" +
-        "状态字段 ${preview.statusLabels.size} 个、简单正则 ${preview.regexCount} 条、" +
-        "核心原文锚点 ${preview.coreAnchorCount} 段。",
+    t(
+        "包里有：日常人设 ${preview.personaChars} 字、TA 日常 ${preview.lifeChars} 字、" +
+            "世界书 ${preview.worldBookCount} 条、开场白 ${preview.openingCount} 条、" +
+            "状态字段 ${preview.statusLabels.size} 个、简单正则 ${preview.regexCount} 条、" +
+            "核心原文锚点 ${preview.coreAnchorCount} 段。"
+    ),
     style = MaterialTheme.typography.bodyMedium,
 )
 if (preview.statusLabels.isNotEmpty()) {
@@ -961,32 +965,36 @@ if (preview.statusLabels.isNotEmpty()) {
 preview.coveragePercent?.let { pct ->
     Spacer(Modifier.height(6.dp))
     Text(
-        "原卡覆盖率 ${"%.0f".format(pct)}%" +
-            (preview.unplacedSegments?.let { "，未归位 $it 段" } ?: "") + "。",
+        t(
+            "原卡覆盖率 ${"%.0f".format(pct)}%" +
+                (preview.unplacedSegments?.let { "，未归位 $it 段" } ?: "") + "。"
+        ),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
 }
 if (preview.multiCharacter) {
     Spacer(Modifier.height(6.dp))
     Text(
-        "这是多角色卡：以「${preview.name}」为 TA 入住" +
-            if (preview.otherCharacters.isNotEmpty()) {
-                "，其他人物（${preview.otherCharacters.joinToString("、")}）进 TA 的日常与世界书。"
-            } else "。",
+        t(
+            "这是多角色卡：以「${preview.name}」为 TA 入住" +
+                if (preview.otherCharacters.isNotEmpty()) {
+                    "，其他人物（${preview.otherCharacters.joinToString("、")}）进 TA 的日常与世界书。"
+                } else "。"
+        ),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
 }
 preview.duplicateName?.let { dup ->
     Spacer(Modifier.height(6.dp))
     Text(
-        "⚠ 你已经有一位 TA 来自同一个包（「$dup」）。继续会再新建一位，绝不覆盖已养成的 TA。",
+        t("⚠ 你已经有一位 TA 来自同一个包（「$dup」）。继续会再新建一位，绝不覆盖已养成的 TA。"),
         style = MaterialTheme.typography.bodySmall, color = Palette.Danger,
     )
 }
-(preview.warnings + preview.dropped.map { "丢弃：$it" } +
-    preview.unsupported.map { "不支持：$it" }).forEach { line ->
+(preview.warnings + preview.dropped.map { t("丢弃：$it") } +
+    preview.unsupported.map { t("不支持：$it") }).forEach { line ->
     Spacer(Modifier.height(6.dp))
-    Text("⚠ $line", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
+    Text("⚠ " + t(line), style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
 }
 InitialMemoriesSection(preview.initialMemories)
 }
@@ -997,8 +1005,8 @@ private fun PluginImportMeta(
     preview: PluginPreview, ignoredCount: Int, markdownCount: Int = 0,
 ) {
     val meta = listOf(
-        "版本 ${preview.version}",
-        if (preview.alreadyInstalled) "已装 ${preview.installedVersion}，安装将覆盖更新" else "",
+        t("版本 ${preview.version}"),
+        if (preview.alreadyInstalled) t("已装 ${preview.installedVersion}，安装将覆盖更新") else "",
     ).filter { it.isNotBlank() }.joinToString(" · ")
     Text(meta, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
     Spacer(Modifier.height(3.dp))
@@ -1010,34 +1018,36 @@ private fun PluginImportMeta(
 Spacer(Modifier.height(10.dp))
 Text(
     // 条目数以后端预览校验为准（Markdown 内容包也一样）。
-    t("包里有：") + preview.countsText(),
+    t("包里有：") + t(preview.countsText()),
     style = MaterialTheme.typography.bodyMedium,
 )
 if (markdownCount > 0 && preview.markdownCount == 0) {
     Spacer(Modifier.height(6.dp))
     Text(
-        "包里有 Markdown 内容文件 $markdownCount 个，条目数以上面后端校验的结果为准。",
+        t("包里有 Markdown 内容文件 $markdownCount 个，条目数以上面后端校验的结果为准。"),
         style = MaterialTheme.typography.bodyMedium,
     )
 }
 if (preview.attachmentCount > 0) {
     Spacer(Modifier.height(6.dp))
     Text(
-        "附件场景图 ${preview.attachmentCount} 张" +
-            "（共 ${preview.attachmentTotalBytes / 1024} KB），会存到本机。",
+        t(
+            "附件场景图 ${preview.attachmentCount} 张" +
+                "（共 ${preview.attachmentTotalBytes / 1024} KB），会存到本机。"
+        ),
         style = MaterialTheme.typography.bodyMedium,
     )
 }
 if (ignoredCount > 0) {
     Spacer(Modifier.height(6.dp))
     Text(
-        "zip 里有 $ignoredCount 个不认识的文件，已忽略不导入。",
+        t("zip 里有 $ignoredCount 个不认识的文件，已忽略不导入。"),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
 }
 preview.warnings.forEach { warning ->
     Spacer(Modifier.height(6.dp))
-    Text("⚠ $warning", style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
+    Text("⚠ " + t(warning), style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
 }
 }
 

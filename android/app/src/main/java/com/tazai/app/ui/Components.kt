@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -52,7 +54,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
@@ -239,6 +250,95 @@ fun Avatar(name: String, avatarPath: String, size: Int = 52) {
     }
 }
 
+/**
+ * 单行自适应字号文字（英文长词防截断/断行）：先按原字号量真实宽度，
+ * 放得下就原样显示（中文观感不变）；放不下按比例缩小，最小到
+ * minFontSize，仍放不下才省略。调用处须给有限宽（weight/fillMaxWidth）。
+ */
+@Composable
+fun SingleLineFitText(
+    text: String,
+    style: TextStyle,
+    minFontSize: TextUnit,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    textAlign: TextAlign? = null,
+) {
+    BoxWithConstraints(modifier) {
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val measuredWidthPx = remember(text, style, measurer) {
+            measurer.measure(
+                AnnotatedString(text), style, maxLines = 1, softWrap = false,
+            ).size.width
+        }
+        val availableWidthPx = with(density) { maxWidth.toPx() }
+        val fittedFontSize = if (measuredWidthPx > 0 && measuredWidthPx > availableWidthPx) {
+            (style.fontSize.value * availableWidthPx / measuredWidthPx)
+                .coerceIn(minFontSize.value, style.fontSize.value).sp
+        } else {
+            style.fontSize
+        }
+        Text(
+            text,
+            style = style.copy(fontSize = fittedFontSize),
+            color = color,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (maxWidth == Dp.Infinity) Modifier else Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * 未读/计数红徽标：个位数是正圆、两位数以上才胶囊，数字居中。
+ * 旧写法只给 Text 改 fontSize、没改继承来的 lineHeight（bodyLarge
+ * 的 24sp），再加左右 padding，徽标被拉成竖椭圆；这里固定高、
+ * 最小宽等于高、lineHeight 与字号一致，从根上不拉伸。
+ * 字号大档时徽标随 fontScale 等比放大（封顶 1.35 倍），数字不被裁。
+ */
+@Composable
+fun UnreadCountBadge(
+    count: Int,
+    modifier: Modifier = Modifier,
+    ringColor: Color? = null,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+) {
+    val label = if (count > 99) "99+" else count.toString()
+    val badgeHeight = 18.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        modifier
+            .height(badgeHeight)
+            .widthIn(min = badgeHeight)
+            .clip(shape)
+            .background(Color(0xFFD95F4B))
+            .then(
+                if (ringColor != null) Modifier.border(1.5.dp, ringColor, shape)
+                else Modifier
+            )
+            // 个位数不加左右内边距：宽由最小宽=高定死，正圆；
+            // 两位数以上才靠内边距撑成胶囊。
+            .padding(horizontal = if (label.length > 1) 5.dp else 0.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 11.sp,
+            lineHeight = 11.sp,
+            fontWeight = fontWeight,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            style = TextStyle(
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
+        )
+    }
+}
+
 @Composable
 fun PaperCard(
     modifier: Modifier = Modifier,
@@ -332,10 +432,10 @@ fun ChoiceChips(
     ) {
         options.forEach { option ->
             FilterChip(
-                selected = option == selected,
+                selected = option == selected || t(option) == selected,
                 enabled = enabled,
                 onClick = { onSelect(option) },
-                label = { Text(t(option)) },
+                label = { Text(t(option), maxLines = 1, softWrap = false) },
             )
         }
     }
@@ -449,7 +549,15 @@ fun DialogButtons(
                 contentColor = if (dark) Palette.TheaterText else Palette.Ink,
             ),
             border = null,
-        ) { Text(t(dismissLabel)) }
+        ) {
+            // 英文长按钮词单行自适应缩小，不在固定高按钮里断两行被裁。
+            SingleLineFitText(
+                t(dismissLabel),
+                style = MaterialTheme.typography.labelLarge,
+                minFontSize = 12.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
         Button(
             onClick = onConfirm,
             enabled = confirmEnabled,
@@ -459,7 +567,14 @@ fun DialogButtons(
                 containerColor = Palette.Accent,
                 contentColor = Color.White,
             ),
-        ) { Text(t(confirmLabel)) }
+        ) {
+            SingleLineFitText(
+                t(confirmLabel),
+                style = MaterialTheme.typography.labelLarge,
+                minFontSize = 12.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -522,9 +637,12 @@ fun ThemedMenu(
             DropdownMenuItem(
                 text = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(item.icon, style = MaterialTheme.typography.bodyLarge)
+                        Text(item.icon, style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1, softWrap = false)
                         Spacer(Modifier.width(10.dp))
-                        Text(t(item.label), style = MaterialTheme.typography.bodyLarge, color = Palette.Ink)
+                        Text(t(item.label), style = MaterialTheme.typography.bodyLarge,
+                            color = Palette.Ink, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
                     }
                 },
                 onClick = item.onClick,
@@ -557,12 +675,14 @@ fun GenderDropdown(gender: String, onSelect: (String) -> Unit, modifier: Modifie
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    gender.ifBlank { t("请选择") },
+                    if (gender.isBlank()) t("请选择") else t(gender),
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (gender.isBlank()) Palette.Danger else Palette.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text("▾", color = Palette.Accent)
+                Text("▾", color = Palette.Accent, maxLines = 1, softWrap = false)
             }
             ThemedMenu(
                 expanded = open,
@@ -635,13 +755,14 @@ fun SettingsSectionCard(
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(t("落到这里"), color = Color.White,
-                            style = MaterialTheme.typography.bodySmall)
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1, softWrap = false)
                     }
                 }
             }
             if (subtitle.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                Text(t(subtitle), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
             }
             Spacer(Modifier.height(10.dp))
             content()

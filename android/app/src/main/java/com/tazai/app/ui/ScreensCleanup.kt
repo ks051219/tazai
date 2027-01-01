@@ -71,7 +71,7 @@ fun ClearMessagesDialog(
         content = {
             Column {
                 Text(
-                    "只清和${character.name}的日常聊天；记忆、日记、关系和剧场记录都不受影响。",
+                    t("只清和${character.name}的日常聊天；记忆、日记、关系和剧场记录都不受影响。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(14.dp))
@@ -118,7 +118,7 @@ fun ResetCharacterSection(
                 Text(t("危险区"), style = MaterialTheme.typography.titleMedium, color = Palette.Danger)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "重置后${character.name}像刚住进来一样，设定还在，经历清零。",
+                    t("重置后${character.name}像刚住进来一样，设定还在，经历清零。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -156,12 +156,12 @@ private fun ResetCharacterDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text(t("将被清除"), fontWeight = FontWeight.Bold, color = Palette.Danger)
-                        Text("聊天记录\n记忆\n日记\n关系进度\n纪念日\n剧场场次",
+                        Text(t("聊天记录\n记忆\n日记\n关系进度\n纪念日\n剧场场次"),
                             style = MaterialTheme.typography.bodyMedium)
                     }
                     Column(Modifier.weight(1f)) {
                         Text(t("将保留"), fontWeight = FontWeight.Bold, color = Palette.Accent)
-                        Text("角色设定\n头像\n世界书\n状态字段\n开场白\n扩展包",
+                        Text(t("角色设定\n头像\n世界书\n状态字段\n开场白\n扩展包"),
                             style = MaterialTheme.typography.bodyMedium)
                     }
                 }
@@ -225,7 +225,7 @@ fun DataUsageCard(
         Text(t("聊天占用"), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(
-            "共 $totalCount 条日常聊天，约 ${formatBytes(totalBytes)}。清理只清聊天，记忆日记关系不受影响。",
+            t("共 $totalCount 条日常聊天，约 ${formatBytes(totalBytes)}。清理只清聊天，记忆日记关系不受影响。"),
             style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
         )
         Spacer(Modifier.height(10.dp))
@@ -244,8 +244,10 @@ fun DataUsageCard(
                 Column(Modifier.weight(1f)) {
                     Text(item.name, style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "${item.messageCount} 条 · ${formatBytes(item.bytes)}" +
-                            if (totalBytes > 0) " · 占 ${item.bytes * 100 / totalBytes}%" else "",
+                        t(
+                            "${item.messageCount} 条 · ${formatBytes(item.bytes)}" +
+                                if (totalBytes > 0) " · 占 ${item.bytes * 100 / totalBytes}%" else ""
+                        ),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     )
                 }
@@ -260,7 +262,7 @@ fun DataUsageCard(
             OutlinedButton(
                 onClick = { confirmClear = items.filter { it.characterId in selected } },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("批量清理选中 ${selected.size} 位的聊天", color = Palette.Danger) }
+            ) { Text(t("批量清理选中 ${selected.size} 位的聊天"), color = Palette.Danger) }
         }
     }
 

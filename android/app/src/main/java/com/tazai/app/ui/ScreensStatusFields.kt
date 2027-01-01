@@ -100,9 +100,9 @@ fun StatusFieldsScreen(
             PaperCard {
                 Text(
                     if (theaterLevelAvailable) {
-                        "比如心情、所在地点、衣着。启用的字段会按分寸出现在${character.pronoun}的状态里；标成「只在剧场」的，日常聊天不会出现。导入的卡和自己捏的角色都能用。"
+                        t("比如心情、所在地点、衣着。启用的字段会按分寸出现在${character.pronoun}的状态里；标成「只在剧场」的，日常聊天不会出现。导入的卡和自己捏的角色都能用。")
                     } else {
-                        "比如心情、所在地点、衣着。启用的字段会按分寸出现在${character.pronoun}的状态里。导入的卡和自己捏的角色都能用。"
+                        t("比如心情、所在地点、衣着。启用的字段会按分寸出现在${character.pronoun}的状态里。导入的卡和自己捏的角色都能用。")
                     },
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
@@ -145,8 +145,10 @@ fun StatusFieldsScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "分寸 · ${levelLabel(field.level)}" +
-                                if (field.enabled) "" else t(" · 已停用"),
+                            t(
+                                "分寸 · ${levelLabel(field.level)}" +
+                                    if (field.enabled) "" else " · 已停用"
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = Palette.Accent,
                         )

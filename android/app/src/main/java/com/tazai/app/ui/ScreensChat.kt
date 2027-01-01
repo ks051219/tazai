@@ -377,7 +377,7 @@ fun ChatScreen(
                     Avatar(character.name, character.avatarPath, size = 72)
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        "和${character.name}的第一句话，从你开始。",
+                        t("和${character.name}的第一句话，从你开始。"),
                         style = MaterialTheme.typography.bodyLarge, color = Palette.Muted,
                     )
                 }
@@ -422,7 +422,7 @@ fun ChatScreen(
                                         .background(Palette.Card)
                                         .padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
-                                    Text(chatGate.streamingText.ifBlank { "${character.name}正在想…" }, color = if (chatGate.streamingText.isBlank()) Palette.Muted else Palette.Ink,
+                                    Text(chatGate.streamingText.ifBlank { t("${character.name}正在想…") }, color = if (chatGate.streamingText.isBlank()) Palette.Muted else Palette.Ink,
                                         style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
@@ -683,7 +683,7 @@ private fun ChatHeader(
             )
             if (subtitle.isNotBlank()) {
                 Text(
-                    subtitle,
+                    t(subtitle),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -762,7 +762,7 @@ private fun ChatRowItem(
         // 只留一点上下留白，看清上次聊到几点、这次几点开始即可。
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
-                row.timeLabel.orEmpty(),
+                t(row.timeLabel.orEmpty()),
                 style = MaterialTheme.typography.labelSmall,
                 color = Palette.Muted.copy(alpha = 0.75f),
                 modifier = Modifier.padding(vertical = 2.dp),
@@ -917,7 +917,7 @@ private fun ChatBottomBar(
                     keyboard?.show()
                 }
             },
-            placeholder = { Text("和${character.name}说点什么…", color = Palette.Muted) },
+            placeholder = { Text(t("和${character.name}说点什么…"), color = Palette.Muted) },
             shape = RoundedCornerShape(22.dp),
             maxLines = 4,
             colors = themedFieldColors(),
@@ -970,9 +970,9 @@ private fun ChatLongPressMenu(items: List<ThemedMenuItem>, onDismiss: () -> Unit
                         Text(item.icon, style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            item.label,
+                            t(item.label),
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (item.label == "删除") Palette.Danger else Palette.Ink,
+                            color = if (item.label == "删除" || item.label == t("删除")) Palette.Danger else Palette.Ink,
                         )
                     }
                 }

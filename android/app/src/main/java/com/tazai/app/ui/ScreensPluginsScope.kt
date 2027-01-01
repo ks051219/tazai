@@ -33,7 +33,7 @@ import com.tazai.app.data.visibleScopeCharacters
 @Composable
 fun AuthorSignatureLine(author: String, signatureStatus: String) {
     Text(
-        authorSignatureText(author, signatureStatus),
+        t(authorSignatureText(author, signatureStatus)),
         style = MaterialTheme.typography.bodySmall,
         color = if (isSignatureMismatch(signatureStatus)) {
             Palette.Danger
@@ -49,7 +49,7 @@ fun PluginCategoriesLine(preview: PluginPreview) {
     val text = pluginCategoriesText(preview.contentCategories())
     if (text.isNotEmpty()) {
         Spacer(Modifier.height(6.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium)
+        Text(t(text), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -58,7 +58,7 @@ fun PluginCategoriesLine(preview: PluginPreview) {
 fun InitialMemoriesSection(memories: List<InitialMemory>) {
     if (memories.isEmpty()) return
     Spacer(Modifier.height(12.dp))
-    Text("初始记忆 ${memories.size} 条", style = MaterialTheme.typography.titleSmall)
+    Text(t("初始记忆 ${memories.size} 条"), style = MaterialTheme.typography.titleSmall)
     Text(
         t("装好后这些会成为 TA 记得的事，先看清再确认："),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
@@ -89,7 +89,7 @@ fun PluginScopePicker(
     Spacer(Modifier.height(14.dp))
     Text(t("给谁用"), style = MaterialTheme.typography.titleSmall)
     Text(
-        appliesToHintText(preview.appliesTo),
+        t(appliesToHintText(preview.appliesTo)),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
     )
     if (characters.isEmpty()) {
@@ -142,7 +142,7 @@ private fun ScopeCharacterRow(
     ) {
         Checkbox(checked = checked, onCheckedChange = onCheckedChange)
         Text(
-            character.name.ifBlank { "角色 ${character.id}" },
+            character.name.ifBlank { t("角色 ${character.id}") },
             style = MaterialTheme.typography.bodyLarge,
         )
     }
@@ -161,7 +161,7 @@ fun SignatureMismatchDialog(
     ConfirmDialog(
         title = t("这个包的签名对不上"),
         text = "「$packageName」的签名和包内容对不上，可能被改过。" +
-            t("来源可信再继续；不放心就取消，不会改动现有数据。"),
+            "来源可信再继续；不放心就取消，不会改动现有数据。",
         confirmLabel = t("继续导入"),
         danger = true,
         onDismiss = onCancel,

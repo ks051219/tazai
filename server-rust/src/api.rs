@@ -11060,13 +11060,17 @@ async fn proactive_message(
     })))
 }
 
+/// 日记给界面的 JSON：落库 created_at 是 UTC，出口换算成本地
+/// （UTC+8）ISO 再给界面，界面截取显示的日期/时间与正文对得上
+/// （凌晨 01:53 生成的不再标成前一天 17:53）。备份导出走原始
+/// 落库值，不经这里。口径见 domain::diary_display_created_at。
 fn diary_json(id: i64, character_id: i64, content: &str, level: &str, created_at: &str) -> Value {
     json!({
         "id": id,
         "character_id": character_id,
         "content": content,
         "level": level,
-        "created_at": created_at,
+        "created_at": diary_display_created_at(created_at),
     })
 }
 
@@ -11305,7 +11309,9 @@ async fn generate_diary_inner(
     if content.is_empty() {
         return Err(model_err(model_empty_failure()));
     }
-    let created_at = now_iso();
+    // 归属日 = 组装提示词/筛选素材时的本地日（today，凌晨生成归
+    // 当天）；模型调用跨午夜返回时时间戳收回归属日，不错归次日。
+    let created_at = diary_created_at_for_day(&now_iso(), today);
     let conn = state.conn()?;
     conn.execute(
         "INSERT INTO diaries(character_id,content,level,created_at) VALUES(?1,?2,?3,?4)",

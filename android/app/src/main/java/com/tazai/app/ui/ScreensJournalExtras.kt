@@ -163,14 +163,14 @@ fun RegexRulesScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "查找：${rule.findRegex.ifBlank { t("（空）") }}",
+                    t("查找：${rule.findRegex.ifBlank { t("（空）") }}"),
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace, color = Palette.Muted,
                     maxLines = 3,
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "替换：${rule.replaceString.ifBlank { t("（空）") }}",
+                    t("替换：${rule.replaceString.ifBlank { t("（空）") }}"),
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace, color = Palette.Muted,
                     maxLines = 3,
@@ -178,7 +178,7 @@ fun RegexRulesScreen(
                 if (rule.level != "L0") {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "分寸 · ${levelLabel(rule.level)}",
+                        t("分寸 · ${levelLabel(rule.level)}"),
                         style = MaterialTheme.typography.bodySmall, color = Palette.Accent,
                     )
                 }
@@ -380,18 +380,20 @@ fun DiaryScreen(
                 "‹",
                 style = MaterialTheme.typography.headlineMedium,
                 color = Palette.Accent,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.clickable { onBack() }.padding(end = 12.dp),
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    "${character.name}的日记",
+                    t("${character.name}的日记"),
                     style = MaterialTheme.typography.headlineMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "${character.pronoun}写给自己的话，一天一篇",
+                    t("${character.pronoun}写给自己的话，一天一篇"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted,
                     maxLines = 1,
@@ -475,11 +477,12 @@ private fun DiaryWriteCapsule(label: String, enabled: Boolean, onClick: () -> Un
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
-            label,
+            t(label),
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
             color = if (enabled) Palette.Accent else Palette.Muted,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -497,7 +500,7 @@ private fun DiaryPage(diary: DiaryItem, mood: String, page: Int, total: Int) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                diaryDateLabel(diary.createdAt),
+                t(diaryDateLabel(diary.createdAt)),
                 style = MaterialTheme.typography.labelMedium,
                 color = Palette.Accent,
                 modifier = Modifier.weight(1f),
@@ -506,7 +509,7 @@ private fun DiaryPage(diary: DiaryItem, mood: String, page: Int, total: Int) {
             )
             if (mood.isNotBlank()) {
                 Text(
-                    t("心情") + " · " + mood,
+                    t("心情 · $mood"),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                     maxLines = 1,
@@ -515,7 +518,7 @@ private fun DiaryPage(diary: DiaryItem, mood: String, page: Int, total: Int) {
             if (diary.level != "L0") {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    levelLabel(diary.level),
+                    t(levelLabel(diary.level)),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                     maxLines = 1,

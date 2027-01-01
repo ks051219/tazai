@@ -131,7 +131,7 @@ fun OnboardingScreen(
             .padding(horizontal = 24.dp, vertical = 28.dp),
     ) {
         Text(
-            "第 ${step + 1} 步，共 4 步",
+            t("第 ${step + 1} 步，共 4 步"),
             style = MaterialTheme.typography.labelMedium, color = Palette.Muted,
         )
         Spacer(Modifier.height(10.dp))
@@ -188,9 +188,9 @@ private fun OnboardingWelcome(onNext: () -> Unit) {
         "关系慢慢长" to t("性格、称呼和相处方式，都会随着相处一点点变化。"),
     ).forEach { (title, hint) ->
         PaperCard {
-            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(t(title), fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
-            Text(hint, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+            Text(t(hint), style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
         }
         Spacer(Modifier.height(10.dp))
     }
@@ -274,11 +274,11 @@ private fun OnboardingModel(
 
     if (!advanced) {
         PaperCard {
-            Text("推荐路线 · $RECOMMENDED_PROVIDER_NAME",
+            Text(t("推荐路线 · $RECOMMENDED_PROVIDER_NAME"),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
             Text(
-                "接口地址与模型 $DEFAULT_MODEL_NAME 已自动填好，深度思考默认关，不用你管。",
+                t("接口地址与模型 $DEFAULT_MODEL_NAME 已自动填好，深度思考默认关，不用你管。"),
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
             )
             LabeledField(t("密钥"), apiKey, { apiKey = it },
@@ -314,7 +314,7 @@ private fun OnboardingModel(
         LabeledField(t("接口地址"), baseUrl, { baseUrl = it }, "https://…")
         Text(
             if (preset == "自定义") t("填服务商给你的 OpenAI 兼容接口地址。")
-            else "已按 $preset 预填，一般不用改。",
+            else t("已按 $preset 预填，一般不用改。"),
             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         )
         LabeledField(t("密钥"), apiKey, { apiKey = it }, t("粘贴你的密钥"), password = !showKey)
@@ -336,7 +336,7 @@ private fun OnboardingModel(
     }
     result?.let {
         Spacer(Modifier.height(6.dp))
-        Text(it, style = MaterialTheme.typography.bodyMedium, color = Palette.Accent)
+        Text(t(it), style = MaterialTheme.typography.bodyMedium, color = Palette.Accent)
     }
     Spacer(Modifier.height(16.dp))
     Button(
@@ -452,9 +452,9 @@ private fun OnboardingCreate(
         Triple(t("导入角色包"), t("导入《朝守暮候》角色包（.zip），完整带入 TA 的设定。导入会新建一位 TA，不会覆盖已经在养的 TA。"), onImportPackage),
     ).forEach { (title, hint, action) ->
         PaperCard(onClick = action) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(t(title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
-            Text(hint, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+            Text(t(hint), style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
         }
         Spacer(Modifier.height(10.dp))
     }

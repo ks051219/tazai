@@ -57,7 +57,7 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    character.name + (detail?.age?.let { " · $it 岁" } ?: ""),
+                    character.name + (detail?.age?.let { t(" · $it 岁") } ?: ""),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -65,8 +65,10 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "你们是${detail?.relationship ?: character.relationship}，" +
-                        "叫你「${detail?.addressTerm ?: character.addressTerm}」",
+                    t(
+                        "你们是${detail?.relationship ?: character.relationship}，" +
+                            "叫你「${detail?.addressTerm ?: character.addressTerm}」"
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Accent,
                     maxLines = 1,
@@ -80,8 +82,8 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
                     Text(
                         listOfNotNull(
                             routine.takeIf { it.isNotBlank() }
-                                ?.let { "${character.pronoun}现在$it" },
-                            days?.let { "相识第 $it 天" },
+                                ?.let { t("${character.pronoun}现在$it") },
+                            days?.let { t("相识第 $it 天") },
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = Palette.Muted,
@@ -108,8 +110,10 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
         if (detail != null) {
             Spacer(Modifier.height(14.dp))
             Text(
-                t("你们现在") +
-                    if (detail.stageName.isNotBlank()) " · ${detail.stageName}" else "",
+                t(
+                    "你们现在" +
+                        if (detail.stageName.isNotBlank()) " · ${detail.stageName}" else ""
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = Palette.Muted,
             )
@@ -120,12 +124,14 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
             if (detail.emotionText.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    t("现在的心情：") + detail.emotionText +
-                        if (detail.emotionReason.isNotBlank()) {
-                            "（${detail.emotionReason}）"
-                        } else {
-                            ""
-                        },
+                    t(
+                        "现在的心情：" + detail.emotionText +
+                            if (detail.emotionReason.isNotBlank()) {
+                                "（${detail.emotionReason}）"
+                            } else {
+                                ""
+                            }
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Accent,
                 )
@@ -133,7 +139,7 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
             if (detail.stageUnlockText.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    detail.stageUnlockText,
+                    t(detail.stageUnlockText),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                 )
@@ -141,7 +147,7 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
             if (detail.stage < 4 && detail.stageNextHint.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    detail.stageNextHint,
+                    t(detail.stageNextHint),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.Muted,
                 )
@@ -152,15 +158,26 @@ fun JournalRelationshipCard(character: CharacterItem, detail: CharacterDetail?) 
 
 @Composable
 private fun GrowthBarLine(label: String, value: Float, text: String) {
+    // 标签列宽按文案走：中文两字保持原 40dp 观感；英文 Close/Trust/
+    // Proactive 加宽到 78dp 单行放下（旧 40dp 会把 Proactive 断行），
+    // 字号大档再等比加宽，放不下时自适应缩小而不是断行。
+    val fontScale = LocalDensity.current.fontScale
+    val labelWidth = when {
+        label.any { it in 'A'..'Z' || it in 'a'..'z' } ->
+            maxOf(78f, 62f * fontScale).dp
+        label.length > 2 -> maxOf(56f, 44f * fontScale).dp
+        else -> maxOf(40f, 30f * fontScale).dp
+    }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.width(40.dp),
+        SingleLineFitText(
+            t(label),
+            style = MaterialTheme.typography.bodyMedium
+                .copy(fontWeight = FontWeight.SemiBold),
+            minFontSize = 11.sp,
+            modifier = Modifier.width(labelWidth),
         )
         Box(
             Modifier.weight(1f).height(6.dp)
@@ -175,7 +192,7 @@ private fun GrowthBarLine(label: String, value: Float, text: String) {
         }
         Spacer(Modifier.width(10.dp))
         Text(
-            text,
+            t(text),
             style = MaterialTheme.typography.bodySmall,
             color = Palette.Accent,
             maxLines = 1,
@@ -235,34 +252,40 @@ private fun JournalGridCell(entry: JournalGridEntry, modifier: Modifier) {
             Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                entry.title,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
+            // 英文长标题（Anniversaries 等）单行自适应缩小放全，
+            // 不截断；中文短标题/短词配合下原 17sp 不变。
+            // 字号大档格子变两列更宽，量宽含 fontScale，照样放得下。
+            SingleLineFitText(
+                t(entry.title),
+                style = androidx.compose.ui.text.TextStyle(
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp,
+                ),
+                minFontSize = 12.sp,
                 color = Palette.Ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(4.dp))
-            Text(
-                entry.hint,
-                fontSize = 11.sp,
+            SingleLineFitText(
+                t(entry.hint),
+                style = androidx.compose.ui.text.TextStyle(
+                    fontSize = 11.sp,
+                    letterSpacing = 0.sp,
+                ),
+                minFontSize = 9.sp,
                 color = Palette.Muted,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         if (entry.badgeCount > 0) {
-            Box(
-                Modifier.align(Alignment.TopEnd)
-                    .clip(CircleShape)
-                    .background(Color(0xFFD95F4B))
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-            ) {
-                Text("${entry.badgeCount}", color = Color.White, fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold)
-            }
+            UnreadCountBadge(
+                count = entry.badgeCount,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
         } else if (entry.showDot) {
             Box(
                 Modifier.align(Alignment.TopEnd)
@@ -299,7 +322,7 @@ fun UnlockScreen(
     val pronoun = character.pronoun
     val stages = listOf(
         StageInfo(t("初识"), t("礼貌克制的称呼，慢慢记住名字和喜好")),
-        StageInfo(t("熟悉"), "称呼随意了些，${pronoun}会主动分享日常小事"),
+        StageInfo(t("熟悉"), t("称呼随意了些，${pronoun}会主动分享日常小事")),
         StageInfo(t("亲近"), t("专属称呼、主动约聊，解锁小剧场约会场景")),
         StageInfo(t("交心"), t("愿意说秘密和脆弱面，解锁剧场新场景")),
         StageInfo(t("专属"), t("恋人称呼，连续约会与剧场专属场景")),
@@ -321,7 +344,7 @@ fun UnlockScreen(
                 if (current < 4 && hint.isNotBlank()) {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        hint,
+                        t(hint),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Palette.Muted,
                     )
@@ -331,7 +354,7 @@ fun UnlockScreen(
                     PaperCard {
                         relEvents.take(10).forEachIndexed { index, event ->
                             if (index > 0) Spacer(Modifier.height(10.dp))
-                            Text(event.note, style = MaterialTheme.typography.bodyMedium)
+                            Text(t(event.note), style = MaterialTheme.typography.bodyMedium)
                             val date = event.createdAt.take(10)
                             if (date.isNotBlank()) {
                                 Text(
@@ -359,13 +382,13 @@ private fun UnlockStageRow(stage: StageInfo, index: Int, current: Int) {
         }
         Column(Modifier.weight(1f)) {
             Text(
-                stage.name,
+                t(stage.name),
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (index == current) FontWeight.Bold else FontWeight.Normal,
                 color = if (index <= current) Palette.Ink else Palette.Muted,
             )
             Text(
-                stage.unlock,
+                t(stage.unlock),
                 style = MaterialTheme.typography.bodySmall,
                 color = Palette.Muted,
             )
@@ -375,6 +398,8 @@ private fun UnlockStageRow(stage: StageInfo, index: Int, current: Int) {
             state,
             style = MaterialTheme.typography.bodySmall,
             color = if (index <= current) Palette.Accent else Palette.Muted,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

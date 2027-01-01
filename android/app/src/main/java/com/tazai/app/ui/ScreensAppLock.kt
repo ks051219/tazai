@@ -66,7 +66,7 @@ private fun promptFingerprint(
                     errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
                     errorCode == BiometricPrompt.ERROR_CANCELED
                 ) return
-                onError("指纹没能用上（$errString），用密码解锁吧。")
+                onError(t("指纹没能用上（$errString），用密码解锁吧。"))
             }
 
             override fun onAuthenticationFailed() {
@@ -142,7 +142,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
         )
         hint?.let {
             Spacer(Modifier.height(8.dp))
-            Text(it, style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
+            Text(t(it), style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
         }
         Spacer(Modifier.height(16.dp))
         Button(

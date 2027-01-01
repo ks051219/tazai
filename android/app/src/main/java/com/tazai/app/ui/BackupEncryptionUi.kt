@@ -70,7 +70,7 @@ fun BackupExportEncryptionDialog(
                 }
                 error?.let {
                     Spacer(Modifier.height(8.dp))
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
+                    Text(t(it), style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
                 }
             }
         },
@@ -154,7 +154,7 @@ fun BackupImportPasswordDialog(
                 )
                 error?.let {
                     Spacer(Modifier.height(4.dp))
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
+                    Text(t(it), style = MaterialTheme.typography.bodyMedium, color = Palette.Danger)
                 }
             }
         },

@@ -128,13 +128,15 @@ fun TheaterPickerScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "还没演完 · ${active.title.ifBlank { t("小剧场") }}",
+                            t("还没演完 · ${active.title.ifBlank { t("小剧场") }}"),
                             style = MaterialTheme.typography.bodyLarge, color = Palette.Ink,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "分寸 · ${levelLabel(active.level)}" +
-                                if (active.personaName.isNotBlank()) " · 我是${active.personaName}" else "",
+                            t(
+                                "分寸 · ${levelLabel(active.level)}" +
+                                    if (active.personaName.isNotBlank()) " · 我是${active.personaName}" else ""
+                            ),
                             style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                         )
                     }
@@ -234,7 +236,7 @@ fun TheaterPickerScreen(
                 .navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
             Text(
-                summary, style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+                t(summary), style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(8.dp))
@@ -306,13 +308,13 @@ private fun ModeCard(
             .padding(16.dp),
     ) {
         Text(
-            title, style = MaterialTheme.typography.titleMedium,
+            t(title), style = MaterialTheme.typography.titleMedium,
             color = if (selected) Palette.Accent else Palette.Ink,
         )
         Spacer(Modifier.height(4.dp))
-        Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 1)
+        Text(t(hint), style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 1)
         Spacer(Modifier.height(2.dp))
-        Text(count, style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 1)
+        Text(t(count), style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 1)
         Spacer(Modifier.height(6.dp))
         Text(if (selected) t("● 已选") else t("○ 点选"), color = Palette.Accent,
             style = MaterialTheme.typography.bodySmall)
@@ -360,12 +362,12 @@ private fun GreetingPager(
                 .padding(18.dp),
         ) {
             Text(
-                if (g.index == 0) t("开场 1 · 主开场") else "开场 ${g.index + 1}",
+                if (g.index == 0) t("开场 1 · 主开场") else t("开场 ${g.index + 1}"),
                 style = MaterialTheme.typography.titleMedium, color = Palette.Ink,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                if (g.locked) LOCKED_GREETING_PREVIEW else g.preview.ifBlank { t("从这个开场演起") },
+                if (g.locked) t(LOCKED_GREETING_PREVIEW) else g.preview.ifBlank { t("从这个开场演起") },
                 style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 maxLines = 4, overflow = TextOverflow.Ellipsis,
             )
@@ -438,9 +440,11 @@ private fun ScenePager(
                     color = Palette.Ink, modifier = Modifier.weight(1f),
                 )
                 Text(
-                    levelLabel(scene.level) +
-                        if (scene.chapter > 0) " · 第${scene.chapter}章" else "" +
-                        if (scene.completed) t(" · 已完成") else "",
+                    t(
+                        levelLabel(scene.level) +
+                            if (scene.chapter > 0) " · 第${scene.chapter}章" else "" +
+                            if (scene.completed) " · 已完成" else ""
+                    ),
                     color = Palette.Accent,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -454,14 +458,14 @@ private fun ScenePager(
             if (scene.goal.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "目标：${scene.goal}",
+                    t("目标：${scene.goal}"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
             if (scene.locked && scene.lockReason.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
-                Text(scene.lockReason, style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
+                Text(t(scene.lockReason), style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -500,7 +504,7 @@ private fun PagerFooter(current: Int, total: Int, addLabel: String, onAdd: () ->
         Spacer(Modifier.width(10.dp))
         Text("$current / $total", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         Spacer(Modifier.weight(1f))
-        TextButton(onClick = onAdd) { Text(addLabel) }
+        TextButton(onClick = onAdd) { Text(t(addLabel)) }
     }
 }
 
@@ -592,7 +596,7 @@ private fun PersonaChipRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = Palette.Ink)
+            Text(t(title), style = MaterialTheme.typography.bodyLarge, color = Palette.Ink)
             if (persona != null && persona.description.isNotBlank()) {
                 Text(
                     persona.description, style = MaterialTheme.typography.bodySmall,
@@ -662,7 +666,7 @@ private fun SceneEditorDialog(
                 singleLine = false, minLines = 4,
             )
             error?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
+                Text(t(it), style = MaterialTheme.typography.bodySmall, color = Palette.Danger)
             }
         }
         },

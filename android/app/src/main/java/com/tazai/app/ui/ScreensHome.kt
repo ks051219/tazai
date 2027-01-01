@@ -113,9 +113,9 @@ fun CharacterListScreen(
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Text(t(title), style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(2.dp))
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                    Text(t(subtitle), style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                 }
                 if (!journalMode) {
                     Column {
@@ -204,13 +204,17 @@ fun CharacterListScreen(
                                         style = MaterialTheme.typography.bodyLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        // 英文长名先省略名字，阶段徽标不被挤出卡片。
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (c.stageName.isNotBlank()) {
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            c.stageName,
+                                            t(c.stageName),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Palette.Accent,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier
                                                 .background(
                                                     Palette.AccentSoft,
@@ -223,7 +227,7 @@ fun CharacterListScreen(
                                 if (c.journalUpdate.isNotBlank()) {
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        c.journalUpdate,
+                                        t(c.journalUpdate),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = Palette.Accent,
                                         maxLines = 1,
@@ -248,23 +252,13 @@ fun CharacterListScreen(
                             Box {
                                 Avatar(c.name, c.avatarPath, size = 44)
                                 if (c.unreadCount > 0) {
-                                    Box(
-                                        Modifier.align(Alignment.TopEnd)
-                                            .offset(x = 6.dp, y = (-6).dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(Color(0xFFD95F4B))
-                                            .border(1.5.dp, Palette.Card, RoundedCornerShape(9.dp))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            if (c.unreadCount > 99) "99+" else c.unreadCount.toString(),
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                        )
-                                    }
+                                    // 个位数正圆、两位数才胶囊（见 UnreadCountBadge）。
+                                    UnreadCountBadge(
+                                        count = c.unreadCount,
+                                        ringColor = Palette.Card,
+                                        modifier = Modifier.align(Alignment.TopEnd)
+                                            .offset(x = 6.dp, y = (-6).dp),
+                                    )
                                 }
                             }
                             Spacer(Modifier.width(12.dp))
@@ -290,7 +284,7 @@ fun CharacterListScreen(
                                     )
                                     if (lastLabel != null) {
                                         Text(
-                                            lastLabel,
+                                            t(lastLabel),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Palette.Muted,
                                         )
@@ -303,7 +297,7 @@ fun CharacterListScreen(
                                             t("我：") + c.lastMessage
                                         c.lastMessage.isNotBlank() -> c.lastMessage
                                         else -> listOfNotNull(
-                                            c.routineStatus.takeIf { it.isNotBlank() },
+                                            c.routineStatus.takeIf { it.isNotBlank() }?.let { t(it) },
                                             t("还没聊过，点进去说第一句"),
                                         ).joinToString(" · ")
                                     },
@@ -407,7 +401,7 @@ private fun StatusCapsuleText(
     onMeasured: (Int) -> Unit,
 ) {
     Text(
-        text,
+        t(text),
         style = MaterialTheme.typography.bodySmall.copy(
             fontSize = 12.sp,
             letterSpacing = 0.sp,
@@ -442,7 +436,7 @@ fun RelationshipPicker(selected: String, onSelect: (String) -> Unit) {
             RELATIONSHIPS + t("自定义"),
             if (customMode) t("自定义") else selected,
         ) { choice ->
-            if (choice == "自定义") {
+            if (choice == "自定义" || choice == t("自定义")) {
                 customMode = true
                 onSelect(customText)
             } else {
@@ -819,28 +813,28 @@ private fun ImportPreviewCard(
             return@PaperCard
         }
         val lines = mutableListOf<String>()
-        lines += "设定约 ${preview.descriptionLen} 字"
+        lines += t("设定约 ${preview.descriptionLen} 字")
         lines += if (preview.hasOpening) t("有开场白（进小剧场）") +
-            if (preview.alternateGreetings > 0) "，另有 ${preview.alternateGreetings} 个备选开场" else ""
+            if (preview.alternateGreetings > 0) t("，另有 ${preview.alternateGreetings} 个备选开场") else ""
             else t("没有开场白")
         lines += if (preview.worldEntries > 0) {
-            "世界书 ${preview.worldEntries} 条（日常 ${preview.worldDaily} · 剧场 ${preview.worldTheater}）"
+            t("世界书 ${preview.worldEntries} 条（日常 ${preview.worldDaily} · 剧场 ${preview.worldTheater}）")
         } else {
             t("这张卡没有世界书")
         }
-        lines += "正则 ${preview.regexRules} 条（只在剧场生效）"
+        lines += t("正则 ${preview.regexRules} 条（只在剧场生效）")
         // 记性性格：卡里写了按卡的，没写显示均衡默认。
         lines += t("记性性格：") + t(com.tazai.app.data.memoryTierLabel(preview.memoryTier)) +
             if (preview.memoryTier == "balanced") t("（默认）") else ""
         // 状态栏识别结果写全（0.1.1 定版）。
         lines += when {
-            preview.statusNote.isNotBlank() -> "状态栏：${preview.statusNote}"
+            preview.statusNote.isNotBlank() -> t("状态栏：${preview.statusNote}")
             preview.statusFields.isNotEmpty() ->
-                "状态栏：识别到卡自带字段（${preview.statusFields.joinToString("、")}），演出时用卡的"
+                t("状态栏：识别到卡自带字段（${preview.statusFields.joinToString("、")}），演出时用卡的")
             else -> t("状态栏：这张卡没有自带状态栏，演出时显示默认状态")
         }
         if (preview.hasTheaterLevelContent) {
-            lines += "这张卡含剧场级内容（判定依据 ${preview.theaterLevelEvidence} 处）"
+            lines += t("这张卡含剧场级内容（判定依据 ${preview.theaterLevelEvidence} 处）")
             lines += t("世界书条目已按整卡判定标级：剧场级条目只在剧场注入、日常不注入，导入后可逐条改回")
             lines += t("分级只是标注；你自己导入的卡内容由你负责")
         }
@@ -849,7 +843,7 @@ private fun ImportPreviewCard(
         }
         if (preview.openingPreview.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
-            Text("开场白预览：${preview.openingPreview}",
+            Text(t("开场白预览：${preview.openingPreview}"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 3)
         }
         if (preview.systemPrompt.isNotBlank()) {
@@ -860,7 +854,7 @@ private fun ImportPreviewCard(
                 checked = useSystemPrompt, onChange = onUseSystemPrompt,
             )
             preview.systemPromptWarnings.forEach { w ->
-                Text("⚠ $w", color = Palette.Danger,
+                Text("⚠ " + t(w), color = Palette.Danger,
                     style = MaterialTheme.typography.bodySmall)
             }
             Text(preview.systemPrompt.take(300),
@@ -869,7 +863,7 @@ private fun ImportPreviewCard(
         if (preview.postHistory.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
             Text(
-                "卡内历史后指令放哪里（${preview.postHistory.length} 字）",
+                t("卡内历史后指令放哪里（${preview.postHistory.length} 字）"),
                 style = MaterialTheme.typography.bodyLarge,
             )
             Spacer(Modifier.height(4.dp))
@@ -909,7 +903,7 @@ private fun ImportPreviewCard(
                 )
             }
             preview.postHistoryWarnings.forEach { w ->
-                Text("⚠ $w", color = Palette.Danger,
+                Text("⚠ " + t(w), color = Palette.Danger,
                     style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -928,14 +922,28 @@ fun ScreenHeader(title: String, subtitle: String, onBack: (() -> Unit)?) {
                 "‹",
                 style = MaterialTheme.typography.headlineMedium,
                 color = Palette.Accent,
+                // 返回箭头按固有宽占位、不断行，英文长标题挤不动它。
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.clickable { onBack() }.padding(end = 12.dp),
             )
         }
-        Column {
-            Text(title, style = MaterialTheme.typography.headlineMedium)
+        // 标题列只占剩余宽：英文长标题单行自适应缩小（下限 19sp，
+        // 仍放不下才省略），不再占两行把箭头顶偏；中文短标题原字号。
+        Column(Modifier.weight(1f)) {
+            SingleLineFitText(
+                t(title),
+                style = MaterialTheme.typography.headlineMedium,
+                minFontSize = 19.sp,
+                modifier = Modifier.fillMaxWidth(),
+            )
             if (subtitle.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                Text(
+                    t(subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted,
+                )
             }
         }
     }

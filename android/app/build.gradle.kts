@@ -20,9 +20,9 @@ android {
         minSdk = 26
         targetSdk = 35
         // 版本号规则：从 0.0.1 开始；小版本末位 +1（0.0.1→0.0.2），
-        // 大版本中间位 +1、末位归零（→0.1.0）。versionCode 每次构建递增。
-        versionCode = 67
-        versionName = "0.2.10"
+        // 大版本中间位 +1、末位归零（→0.1.0）。版本号逢10进1：0.2.9 下一版 0.3.0，不出现 0.2.10（0.2.10 为规则定版前已发）。versionCode 每次构建递增。
+        versionCode = 68
+        versionName = "0.3.0"
         ndk {
             abiFilters.add("arm64-v8a")
         }

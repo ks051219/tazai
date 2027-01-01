@@ -72,9 +72,9 @@ private fun ThreeThingRow(title: String, body: String) {
         )
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(t(title), fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(2.dp))
-            Text(body, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+            Text(t(body), style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
         }
     }
 }
@@ -165,10 +165,10 @@ private fun GuideStep(number: Int, title: String, body: String) {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium,
+                Text(t(title), style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
-                Text(body, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+                Text(t(body), style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
             }
         }
     }

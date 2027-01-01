@@ -81,6 +81,8 @@ import org.json.JSONObject
 fun SettingsHubScreen(
     characters: List<CharacterItem>,
     showMessage: (String) -> Unit,
+    // 隐私政策（0.3.0）不走 SettingsPage 枚举，由 App 导航单独接线。
+    onOpenPrivacy: () -> Unit = {},
     onOpen: (SettingsPage, String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -91,6 +93,10 @@ fun SettingsHubScreen(
         MeUiState.dirty = true
         MeUiState.saveScroll()
         onOpen(page, section)
+    }
+    val openPrivacy: () -> Unit = {
+        MeUiState.saveScroll()
+        onOpenPrivacy()
     }
     LaunchedEffect(Unit) { refreshMeData() }
     DisposableEffect(Unit) {
@@ -131,7 +137,9 @@ fun SettingsHubScreen(
             MeSafetyCard(showMessage = showMessage, onOpen = open)
         }
         item(key = "me-about-title") { MeSection(t("关于"), t("低频项沉底")) }
-        item(key = "me-about-card") { MeAboutCard(onOpen = open) }
+        item(key = "me-about-card") {
+            MeAboutCard(onOpen = open, onOpenPrivacy = openPrivacy)
+        }
         item(key = "me-footer") { MeFooter() }
     }
 }
@@ -152,7 +160,7 @@ private fun MeFooter() {
     val context = LocalContext.current
     Spacer(Modifier.height(18.dp))
     Text(
-        "朝守暮候 v${AppUpdate.currentVersionName(context)} · 数据保存在本机",
+        t("朝守暮候 v${AppUpdate.currentVersionName(context)} · 数据保存在本机"),
         style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
         modifier = Modifier.fillMaxWidth(),
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -187,14 +195,14 @@ private fun MeIdentityCard(
                     style = MaterialTheme.typography.titleLarge,
                 )
                 Text(
-                    listOf(
+                    t(listOf(
                         settings?.userCity?.ifBlank { t("所在城市") } ?: t("所在城市"),
                         listOf(settings?.userGender.orEmpty(), settings?.userPronoun.orEmpty())
                             .filter { it.isNotBlank() }.joinToString(" · "),
                         settings?.userIntro.orEmpty(),
                         if (settings?.weatherStatus?.any { it.ok } == true) t("天气已开启")
                         else t("天气未查询"),
-                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    ).filter { it.isNotBlank() }.joinToString(" · ")),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
@@ -415,7 +423,10 @@ private fun MeSafetyCard(
 }
 
 @Composable
-private fun MeAboutCard(onOpen: (SettingsPage, String) -> Unit) {
+private fun MeAboutCard(
+    onOpen: (SettingsPage, String) -> Unit,
+    onOpenPrivacy: () -> Unit,
+) {
     val context = LocalContext.current
     var showUpdateDialog by remember { mutableStateOf(false) }
     if (showUpdateDialog) {
@@ -426,6 +437,19 @@ private fun MeAboutCard(onOpen: (SettingsPage, String) -> Unit) {
         // 检查更新直接弹窗（0.1.18 照设计稿），不展开、不跳二级页。
         MeRow("↻", t("检查更新"), "当前版本 v$version", "查看",
             false) { showUpdateDialog = true }
+        HorizontalDivider(color = Palette.Line)
+        // 隐私政策（0.3.0）：内嵌离线页，中英跟随界面语言；
+        // EnStrings 无此词条，按当前语言直接选文本（MeRow 内的
+        // t() 对已选好的英文原样放行）。
+        val privacyEnglish = privacyPolicyEnglish()
+        MeRow(
+            "📄",
+            if (privacyEnglish) "Privacy Policy" else "隐私政策",
+            if (privacyEnglish) "Your data stays on your phone"
+            else "你的数据只留在你的手机上",
+            if (privacyEnglish) "View" else "查看",
+            false,
+        ) { onOpenPrivacy() }
         HorizontalDivider(color = Palette.Line)
         MeRow("▤", t("运行日志"), t("排查回复失败等问题"), t("查看"),
             MeUiState.expanded == "logs") { MeUiState.toggle("logs") }

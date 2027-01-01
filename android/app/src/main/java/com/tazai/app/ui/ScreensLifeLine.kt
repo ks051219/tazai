@@ -80,7 +80,7 @@ fun LifeLineCard(
             if (weekly.todayBeat.isNotBlank() && weekly.status != "quiet") {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "今天（第 ${weekly.dayIndex + 1}/7 天）：${weekly.todayBeat}",
+                    t("今天（第 ${weekly.dayIndex + 1}/7 天）：${weekly.todayBeat}"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Accent,
                 )
             }
@@ -88,7 +88,7 @@ fun LifeLineCard(
         if (invite != null) {
             Spacer(Modifier.height(12.dp))
             Text(
-                "${character.name}想${invite.title}，你愿意一起吗？",
+                t("${character.name}想${invite.title}，你愿意一起吗？"),
                 style = MaterialTheme.typography.bodyLarge,
             )
             Spacer(Modifier.height(8.dp))
@@ -149,13 +149,13 @@ fun LifeLineCard(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    "${keepsake.keptDate} 实现，留在这里",
+                    t("${keepsake.keptDate} 实现，留在这里"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
             if (data.keepsakes.size > 3) {
                 Text(
-                    "还有 ${data.keepsakes.size - 3} 件纪念物收着",
+                    t("还有 ${data.keepsakes.size - 3} 件纪念物收着"),
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
             }
