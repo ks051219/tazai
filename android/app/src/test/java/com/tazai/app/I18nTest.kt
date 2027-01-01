@@ -1,6 +1,7 @@
 package com.tazai.app
 
 import com.tazai.app.ui.EN_STRINGS
+import com.tazai.app.ui.EN_TEMPLATES
 import com.tazai.app.ui.LangStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -118,6 +119,23 @@ class I18nTest {
                     "             你的话还留着。",
             ),
         )
+        LangStore.code.value = "zh"
+    }
+
+    @Test
+    fun templateRegexPatternsAreIcuSafe() {
+        // 0.3.0 启动闪退回归：安卓 ICU 正则不接受未转义的 }，
+        // JVM 接受所以单测抓不到。占位符正则必须写成 \{...\}；
+        // 模板 pattern 由 Regex.escape 生成（\Q...\E），不含裸 }。
+        // 这里锁住模板表能编译且 pattern 不含未转义花括号，
+        // 真机 ICU 合法性另由发版前 ICU 实测核对。
+        assertTrue(EN_TEMPLATES.isNotEmpty())
+        for (entry in EN_TEMPLATES) {
+            val pattern = entry.regex.pattern
+            assertTrue(pattern, !pattern.contains('{') && !pattern.contains('}'))
+        }
+        LangStore.code.value = "en"
+        assertEquals("0 in total", LangStore.translate("共 0 条"))
         LangStore.code.value = "zh"
     }
 }

@@ -111,12 +111,19 @@ object LangStore {
         return name
     }
 
-    fun translate(source: String): String = when (code.value) {
-        "zh" -> source
-        "en" -> lookupStrings(EN_STRINGS, EN_TEMPLATES, source) ?: source
-        else -> lookupStrings(custom, customTemplates, source)
-            ?: lookupStrings(EN_STRINGS, EN_TEMPLATES, source)
-            ?: source
+    fun translate(source: String): String {
+        val current = code.value
+        if (current == "zh") return source
+        // 翻译是锦上添花，绝不能拖死界面：模板编译/匹配出任何异常
+        // 都回退中文原文（0.3.0 模板正则在安卓 ICU 不合法曾致启动闪退）。
+        return runCatching {
+            when (current) {
+                "en" -> lookupStrings(EN_STRINGS, EN_TEMPLATES, source) ?: source
+                else -> lookupStrings(custom, customTemplates, source)
+                    ?: lookupStrings(EN_STRINGS, EN_TEMPLATES, source)
+                    ?: source
+            }
+        }.getOrDefault(source)
     }
 }
 
@@ -129,8 +136,13 @@ internal class TemplateEntry(
     val value: String,
 )
 
-private val PLACEHOLDER = Regex("""\{(\d+)}""")
-private val VALUE_PLACEHOLDER = Regex("""\{(\d+)([\^op]?)}""")
+// 注意（0.3.1 闪退根因）：安卓 ICU 正则不接受未转义的 }（JVM 接受，
+// 单测不复现），\{(\d+)} 在真机抛 PatternSyntaxException。这两个正则
+// 原是顶层 val，类初始化时就编译，首次 t() 即崩、应用直接打不开。
+// 改为转义 \}，并 lazy 延迟编译：中文模式根本不碰模板正则；
+// 即便以后再写错，也只影响英文模板翻译，不拖死启动（translate 有兜底）。
+private val PLACEHOLDER: Regex by lazy { Regex("""\{(\d+)\}""") }
+private val VALUE_PLACEHOLDER: Regex by lazy { Regex("""\{(\d+)([\^op]?)\}""") }
 
 /** 内置英文模板词条，首次用到时编译一次。 */
 internal val EN_TEMPLATES: List<TemplateEntry> by lazy { compileTemplates(EN_STRINGS) }
@@ -156,13 +168,16 @@ internal fun compileTemplates(table: Map<String, String>): List<TemplateEntry> =
                     if (index < placeholders.size) append("(.+?)")
                 }
             }
-            TemplateEntry(
-                anchor = anchor,
-                literalLength = literals.sumOf { it.length },
-                regex = Regex(pattern, RegexOption.DOT_MATCHES_ALL),
-                placeholders = placeholders,
-                value = value,
-            )
+            // 单条模板在安卓 ICU 编译失败只丢这一条，不拖死整表/启动。
+            runCatching {
+                TemplateEntry(
+                    anchor = anchor,
+                    literalLength = literals.sumOf { it.length },
+                    regex = Regex(pattern, RegexOption.DOT_MATCHES_ALL),
+                    placeholders = placeholders,
+                    value = value,
+                )
+            }.getOrNull()
         }
         // 字面部分越长越具体；一样长时占位越少越具体。
         .sortedWith(
