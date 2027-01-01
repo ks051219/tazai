@@ -318,7 +318,7 @@ fun ChatScreen(
                             replyId > 0 &&
                             shouldAutoVoice(ttsSettings.ttsFrequency, proactive = false)
                         ) {
-                            launch {
+                            scope.launch {
                                 runCatching {
                                     Tts.ensureAudio(
                                         chatContext, ttsSettings,
