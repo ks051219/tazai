@@ -26,6 +26,14 @@ class I18nTest {
     }
 
     @Test
+    fun languagePackMissingWordFallsBackToChineseNotEnglish() {
+        // 语言包缺词回退中文原文（文档承诺），不能回退英文表。
+        LangStore.code.value = "ja"
+        assertEquals("对话", LangStore.translate("对话"))
+        LangStore.code.value = "zh"
+    }
+
+    @Test
     fun englishTableHasNoBlankValues() {
         assertTrue(EN_STRINGS.size > 1000)
         assertTrue(EN_STRINGS.values.none { it.isBlank() })

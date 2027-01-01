@@ -1640,6 +1640,34 @@ pub fn parse_local_time(s: &str) -> Option<(i64, u32, u32, u32, u32)> {
     Some((y, m, day, hh, mm))
 }
 
+
+/// 从 local_time 尾部解析时区偏移分钟数，如 "2027-01-01 01:53 +08:00" -> 480，
+/// "2027-01-01 01:53 -05:00" -> -300。无偏移返回 None（调用方回退 UTC+8，
+/// 兼容旧版前端只传本地时间的格式）。
+pub fn parse_tz_offset_minutes(local_time: Option<&str>) -> Option<i32> {
+    let s = local_time?.trim();
+    let tail = s.split_whitespace().last()?;
+    if tail == "Z" || tail == "z" { return Some(0); }
+    let b = tail.as_bytes();
+    if b.len() != 6 || (b[0] != b'+' && b[0] != b'-') || b[3] != b':' { return None; }
+    let hh: i32 = tail[1..3].parse().ok()?;
+    let mm: i32 = tail[4..6].parse().ok()?;
+    if hh > 14 || mm > 59 { return None; }
+    let v = hh * 60 + mm;
+    Some(if b[0] == b'-' { -v } else { v })
+}
+
+/// 本地时区偏移（分钟）：优先前端 local_time 带的偏移，缺省 UTC+8。
+pub fn resolve_tz_offset_minutes(local_time: Option<&str>) -> i32 {
+    parse_tz_offset_minutes(local_time).unwrap_or(480)
+}
+
+fn offset_suffix(offset_minutes: i32) -> String {
+    let sign = if offset_minutes < 0 { '-' } else { '+' };
+    let a = offset_minutes.abs();
+    format!("{sign}{:02}:{:02}", a / 60, a % 60)
+}
+
 /// 星期几（0=星期日）。days-from-civil 算法，1970-01-01 为星期四。
 pub fn weekday_name(y: i64, m: u32, d: u32) -> &'static str {
     let yy = if m <= 2 { y - 1 } else { y };
@@ -3906,16 +3934,26 @@ pub fn resolve_local_date(local_time: Option<&str>) -> (i64, u32, u32) {
     (now.year() as i64, now.month(), now.day())
 }
 
-/// 某条记录（UTC ISO 时间戳）落在哪个本地日期（UTC+8）。
-pub fn local_date_of_iso(iso: &str) -> Option<(i64, u32, u32)> {
+/// 某条记录（UTC ISO 时间戳）落在哪个本地日期（按给定偏移分钟数）。
+pub fn local_date_of_iso_with_offset(iso: &str, offset_minutes: i32) -> Option<(i64, u32, u32)> {
     use chrono::Datelike;
-    let local = parse_iso_utc(iso)? + chrono::Duration::hours(8);
+    let local = parse_iso_utc(iso)? + chrono::Duration::minutes(offset_minutes as i64);
     Some((local.year() as i64, local.month(), local.day()))
 }
 
-/// 日记是否写于「今日」（本地日期）。
+/// 某条记录落在哪个本地日期（缺省 UTC+8，兼容旧调用）。
+pub fn local_date_of_iso(iso: &str) -> Option<(i64, u32, u32)> {
+    local_date_of_iso_with_offset(iso, 480)
+}
+
+/// 日记是否写于「今日」（本地日期，按给定偏移）。
+pub fn diary_is_today_with_offset(created_at: &str, today: (i64, u32, u32), offset_minutes: i32) -> bool {
+    local_date_of_iso_with_offset(created_at, offset_minutes) == Some(today)
+}
+
+/// 日记是否写于「今日」（缺省 UTC+8）。
 pub fn diary_is_today(created_at: &str, today: (i64, u32, u32)) -> bool {
-    local_date_of_iso(created_at) == Some(today)
+    diary_is_today_with_offset(created_at, today, 480)
 }
 
 // 日记日期口径（跨午夜定版）：凌晨 0-4 点生成的日记归当天（实际
@@ -3936,14 +3974,18 @@ pub fn diary_is_today(created_at: &str, today: (i64, u32, u32)) -> bool {
 /// 界面截取日期/时间与「是否今天」判断都直接对得上本地日历日。
 /// 解析不了的旧格式（如导入的 "2026-12-28 21:30"）原样返回，
 /// 它本来就是本地时间写法。已带 +08:00 的输入换算后不变（幂等）。
-pub fn diary_display_created_at(created_at: &str) -> String {
+pub fn diary_display_created_at_with_offset(created_at: &str, offset_minutes: i32) -> String {
     match parse_iso_utc(created_at) {
         Some(t) => {
-            let local = t + chrono::Duration::hours(8);
-            local.format("%Y-%m-%dT%H:%M:%S%.3f+08:00").to_string()
+            let local = t + chrono::Duration::minutes(offset_minutes as i64);
+            format!("{}{}", local.format("%Y-%m-%dT%H:%M:%S%.3f"), offset_suffix(offset_minutes))
         }
         None => created_at.to_string(),
     }
+}
+
+pub fn diary_display_created_at(created_at: &str) -> String {
+    diary_display_created_at_with_offset(created_at, 480)
 }
 
 /// 日记落库时间戳：归属日以组装提示词/筛选素材那一刻的本地日为准。
@@ -3951,8 +3993,8 @@ pub fn diary_display_created_at(created_at: &str) -> String {
 /// 开始那天，若按返回时刻落库就会错归次日：显示日期与内容对不上，
 /// 还会把次日的同日去重占掉。此时把时间戳收回归属日 23:59:59.999
 /// （本地）对应的 UTC；同日返回则原样用真实时刻。
-pub fn diary_created_at_for_day(now_iso: &str, diary_day: (i64, u32, u32)) -> String {
-    if local_date_of_iso(now_iso) == Some(diary_day) {
+pub fn diary_created_at_for_day_with_offset(now_iso: &str, diary_day: (i64, u32, u32), offset_minutes: i32) -> String {
+    if local_date_of_iso_with_offset(now_iso, offset_minutes) == Some(diary_day) {
         return now_iso.to_string();
     }
     let end_of_day_local = chrono::NaiveDate::from_ymd_opt(
@@ -3963,11 +4005,15 @@ pub fn diary_created_at_for_day(now_iso: &str, diary_day: (i64, u32, u32)) -> St
     .and_then(|d| d.and_hms_milli_opt(23, 59, 59, 999));
     match end_of_day_local {
         Some(local) => format_iso_utc(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
-            local - chrono::Duration::hours(8),
+            local - chrono::Duration::minutes(offset_minutes as i64),
             chrono::Utc,
         )),
         None => now_iso.to_string(),
     }
+}
+
+pub fn diary_created_at_for_day(now_iso: &str, diary_day: (i64, u32, u32)) -> String {
+    diary_created_at_for_day_with_offset(now_iso, diary_day, 480)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -5468,6 +5514,28 @@ mod tests {
         // 凌晨时段提示与归属口径一致：日期归今天凌晨。
         assert!(diary_time_scope(1).contains("日期归今天凌晨"));
         assert!(diary_time_scope(4).contains("日期归今天凌晨"));
+    }
+
+    #[test]
+    fn diary_timezone_offset_cross_zone() {
+        // 同一 UTC 时刻在不同时区归不同本地日：2026-12-31T17:53Z
+        // 在 UTC+8 是 2027-01-01 01:53，在 UTC 是 12-31 17:53，
+        // 在 UTC-5 是 12-31 12:53。显示与去重口径随偏移走。
+        let stored = "2026-12-31T17:53:00.000Z";
+        assert_eq!(diary_display_created_at_with_offset(stored, 480), "2027-01-01T01:53:00.000+08:00");
+        assert_eq!(diary_display_created_at_with_offset(stored, 0), "2026-12-31T17:53:00.000+00:00");
+        assert_eq!(diary_display_created_at_with_offset(stored, -300), "2026-12-31T12:53:00.000-05:00");
+        assert!(diary_is_today_with_offset(stored, (2027, 1, 1), 480));
+        assert!(diary_is_today_with_offset(stored, (2026, 12, 31), 0));
+        assert!(diary_is_today_with_offset(stored, (2026, 12, 31), -300));
+        // local_time 带偏移解析；旧格式无偏移回退 UTC+8。
+        assert_eq!(parse_tz_offset_minutes(Some("2027-01-01 01:53 +08:00")), Some(480));
+        assert_eq!(parse_tz_offset_minutes(Some("2026-12-31 12:53 -05:00")), Some(-300));
+        assert_eq!(parse_tz_offset_minutes(Some("2027-01-01 01:53")), None);
+        assert_eq!(resolve_tz_offset_minutes(Some("2027-01-01 01:53")), 480);
+        // 跨午夜收回按偏移：UTC-5 本地 12-31 23:59:59.999 = UTC 01-01 04:59:59.999。
+        let clamped = diary_created_at_for_day_with_offset("2027-01-01T05:03:00.000Z", (2026, 12, 31), -300);
+        assert_eq!(clamped, "2027-01-01T04:59:59.999Z");
     }
 
     #[test]

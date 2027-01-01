@@ -67,9 +67,10 @@ private val PRIVACY_ZH = PrivacyText(
             "你填写的模型服务商密钥只保存在手机本地，不会上传，也不会包含在备份文件中。",
         ),
         PrivacySection(
-            "3. 唯一出网的是聊天内容。",
-            "为了生成回复，应用会把对话内容发送给你自己填写的模型服务商（例如 DeepSeek）。" +
-                "这是应用唯一的网络请求。相关费用由你与该服务商结算，" +
+            "3. 出网只有三处。",
+            "为了生成回复，应用会把对话内容发送给你自己填写的模型服务商（例如 DeepSeek）；" +
+                "填了城市时，会把城市名发送给天气服务查询天气；检查更新时，会访问 GitHub 获取版本信息。" +
+                "除此之外，应用不向我们的服务器发送任何数据（我们没有服务器）。相关费用由你与该服务商结算，" +
                 "对话内容在服务商一侧如何处理，适用该服务商的隐私政策，请在使用前自行了解。",
         ),
         PrivacySection(
@@ -81,7 +82,7 @@ private val PRIVACY_ZH = PrivacyText(
             "备份文件由你自己导出和保存，请妥善保管。卸载应用后，手机本地的应用数据随之删除。",
         ),
     ),
-    closing = "如本政策有更新，会在官网隐私政策页面公布并更新生效日期。",
+    closing = "如本政策有更新，会在本页面公布并更新生效日期。",
     contactPrefix = "疑问可发送邮件至 ",
     contactSuffix = " 与我们联系。",
     copyLabel = "复制邮箱",
@@ -91,7 +92,7 @@ private val PRIVACY_ZH = PrivacyText(
 private val PRIVACY_EN = PrivacyText(
     title = "Privacy Policy",
     effectiveLabel = "Effective date: $PRIVACY_EFFECTIVE_DATE",
-    intro = "Zhaoshou Muhou is a single-user, multi-character AI companionship " +
+    intro = "Zhaoshou Muhou （朝守暮候） is a single-user, multi-character AI companionship " +
         "and raising app for Android. Our principle is simple: your data belongs " +
         "to you, and stays on your phone.",
     sections = listOf(
@@ -107,10 +108,13 @@ private val PRIVACY_EN = PrivacyText(
                 "It is never uploaded and is excluded from backup files.",
         ),
         PrivacySection(
-            "3. The only network traffic is your chat content.",
+            "3. Network traffic goes to three places only.",
             "To generate replies, the app sends conversation content to the model " +
-                "provider you configure yourself (for example, DeepSeek). This is " +
-                "the app's only network request. Fees are settled between you and " +
+                "provider you configure yourself (for example, DeepSeek); if you " +
+                "enter a city, the city name is sent to a weather service to fetch " +
+                "weather; when checking for updates, the app contacts GitHub for " +
+                "version information. Beyond these, the app sends no data to our " +
+                "servers (we operate none). Fees are settled between you and " +
                 "that provider, and how the provider handles conversation content " +
                 "is governed by that provider's own privacy policy, which you " +
                 "should review before use.",
@@ -127,7 +131,7 @@ private val PRIVACY_EN = PrivacyText(
         ),
     ),
     closing = "If this policy changes, the updated version will be published on " +
-        "the official privacy policy page with a new effective date.",
+        "this page with a new effective date.",
     contactPrefix = "Questions can be sent to ",
     contactSuffix = ".",
     copyLabel = "Copy email",

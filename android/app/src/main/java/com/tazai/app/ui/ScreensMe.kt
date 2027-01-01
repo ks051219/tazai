@@ -279,7 +279,7 @@ private fun MePluginsPanel(onOpen: (SettingsPage, String) -> Unit) {
         MeSubRow(t("角色扩展"), t("新 TA 入住，整包人设与日常"), t("导入入住")) {
             onOpen(SettingsPage.Plugins, "character")
         }
-        MeSubRow(t("功能扩展"), t("主题包、语音、语言包等，装后才出现设置"),
+        MeSubRow(t("功能扩展"), t("主题包等，装后才出现设置"),
             "${plugins.count { it.themeCount > 0 }} 个主题包") {
             onOpen(SettingsPage.Plugins, "function")
         }

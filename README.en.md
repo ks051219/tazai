@@ -4,7 +4,7 @@
 
 A single-user, multi-character AI companionship app for Android. It is not another SillyTavern: character cards and lorebooks are just the doorway to bring characters in. The core is **long-term, raising-style companionship** — a character's personality, forms of address, and relationship with you evolve as you spend time together; they reach out to you proactively, remember what matters, and let small things fade.
 
-Current version: 0.3.2 (early development; features and UI are still changing quickly).
+Current version: 0.3.3 (early development; features and UI are still changing quickly).
 
 New here? See the [getting-started tutorial](docs/getting-started.en.md) (model setup, your first TA); details and FAQ are in the [user manual](docs/user-manual.en.md).
 
@@ -32,7 +32,7 @@ New here? See the [getting-started tutorial](docs/getting-started.en.md) (model 
 - **Daily life vs. small theater**: everyday chat stays grounded in daily life; the small theater is a separate space where you perform scenes together with the character. Flirtation in daily chat follows the relationship setting, and theater-level content stays inside the theater.
 - **On-device first**: a single APK with an embedded Rust backend. No remote server; your data stays on your phone.
 
-## Features (0.3.2)
+## Features (0.3.3)
 
 - Multi-character raising-style companionship: import SillyTavern character cards or create your own; import and edit lorebooks (world books); confirm gender (female / male / other) on creation or import, and pronouns follow across the app (she / he / TA)
 - Daily chat with real-time awareness; long-press a message to quote it, pin it as an important memory, regenerate, delete, or copy

@@ -17,6 +17,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 class ApiException(val code: String, message: String) : Exception(message)
 
@@ -161,9 +162,19 @@ object Api {
 
     private val base: String get() = "http://127.0.0.1:${LocalServer.port}"
 
-    /** 本地时间字符串，后端靠它感知时段（"yyyy-MM-dd HH:mm"）。 */
-    private fun localTimeNow(): String =
-        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date())
+    /** 本地时间+时区偏移，后端靠它感知时段与日记日期归属
+     *  （"yyyy-MM-dd HH:mm +08:00"，偏移随手机时区，不写死）。 */
+    private fun localTimeNow(): String {
+        val now = Date()
+        val offsetMin = TimeZone.getDefault().getOffset(now.time) / 60000
+        val sign = if (offsetMin < 0) "-" else "+"
+        val a = kotlin.math.abs(offsetMin)
+        return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(now) +
+            " %s%02d:%02d".format(sign, a / 60, a % 60)
+    }
+
+    private fun tzOffsetMinutes(): Int =
+        TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
 
     private suspend fun request(
         method: String,
@@ -1155,7 +1166,7 @@ object Api {
     }
 
     suspend fun diaries(id: Long): List<DiaryItem> = withContext(Dispatchers.IO) {
-        val arr = JSONArray(request("GET", "/characters/$id/diaries"))
+        val arr = JSONArray(request("GET", "/characters/$id/diaries?tz_offset_minutes=${tzOffsetMinutes()}"))
         return@withContext (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseDiary) }
     }
 

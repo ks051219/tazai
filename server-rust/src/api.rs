@@ -11136,20 +11136,26 @@ async fn proactive_message(
 /// （UTC+8）ISO 再给界面，界面截取显示的日期/时间与正文对得上
 /// （凌晨 01:53 生成的不再标成前一天 17:53）。备份导出走原始
 /// 落库值，不经这里。口径见 domain::diary_display_created_at。
-fn diary_json(id: i64, character_id: i64, content: &str, level: &str, created_at: &str) -> Value {
+fn diary_json(id: i64, character_id: i64, content: &str, level: &str, created_at: &str, offset_minutes: i32) -> Value {
     json!({
         "id": id,
         "character_id": character_id,
         "content": content,
         "level": level,
-        "created_at": diary_display_created_at(created_at),
+        "created_at": diary_display_created_at_with_offset(created_at, offset_minutes),
     })
 }
 
 async fn list_diaries(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult {
+    // 前端传手机时区偏移（分钟），缺省 UTC+8 兼容旧版。
+    let offset_minutes: i32 = q.get("tz_offset_minutes")
+        .and_then(|v| v.parse().ok())
+        .filter(|v| (-720..=840).contains(v))
+        .unwrap_or(480);
     let conn = state.conn()?;
     if load_character(&conn, id)?.is_none() {
         return Err(not_found("角色不存在。"));
@@ -11170,6 +11176,7 @@ async fn list_diaries(
                 &r.get::<_, String>(1)?,
                 &r.get::<_, String>(2)?,
                 &r.get::<_, String>(3)?,
+                offset_minutes,
             ))
         })
         .map_err(db_err)?
@@ -11219,6 +11226,7 @@ async fn generate_diary_inner(
     let local_time = local_time.map(|v| v.to_string());
     refresh_weather(state, id).await;
     let today = resolve_local_date(local_time.as_deref());
+    let offset_minutes = resolve_tz_offset_minutes(local_time.as_deref());
 
     let (messages, profiles, c, user_name, cap, life_used_ids, weekly_used_id) = {
         let conn = state.conn()?;
@@ -11240,9 +11248,9 @@ async fn generate_diary_inner(
                 .filter_map(|r| r.ok())
                 .collect();
             rows.into_iter()
-                .find(|(_, _, _, created_at)| diary_is_today(created_at, today))
+                .find(|(_, _, _, created_at)| diary_is_today_with_offset(created_at, today, offset_minutes))
                 .map(|(did, content, level, created_at)| {
-                    diary_json(did, id, &content, &level, &created_at)
+                    diary_json(did, id, &content, &level, &created_at, offset_minutes)
                 })
         };
 
@@ -11280,7 +11288,7 @@ async fn generate_diary_inner(
                 .filter_map(|r| r.ok())
                 .filter(|(_, _, level, created_at)| {
                     Level::parse(level).map(|l| l <= cap).unwrap_or(false)
-                        && diary_is_today(created_at, today)
+                        && diary_is_today_with_offset(created_at, today, offset_minutes)
                 })
                 .take(40)
                 .map(|(role, content, _, _)| {
@@ -11383,7 +11391,7 @@ async fn generate_diary_inner(
     }
     // 归属日 = 组装提示词/筛选素材时的本地日（today，凌晨生成归
     // 当天）；模型调用跨午夜返回时时间戳收回归属日，不错归次日。
-    let created_at = diary_created_at_for_day(&now_iso(), today);
+    let created_at = diary_created_at_for_day_with_offset(&now_iso(), today, resolve_tz_offset_minutes(local_time.as_deref()));
     let conn = state.conn()?;
     conn.execute(
         "INSERT INTO diaries(character_id,content,level,created_at) VALUES(?1,?2,?3,?4)",
@@ -11396,7 +11404,7 @@ async fn generate_diary_inner(
         mark_weekly_mentioned(&conn, line_id, &today_key(local_time.as_deref()));
     }
     Ok(json!({
-        "diary": diary_json(diary_id, id, &content, cap.as_str(), &created_at),
+        "diary": diary_json(diary_id, id, &content, cap.as_str(), &created_at, resolve_tz_offset_minutes(local_time.as_deref())),
         "created": true,
     }))
 }

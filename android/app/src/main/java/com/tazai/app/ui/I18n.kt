@@ -22,7 +22,7 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * 界面语言（0.2.5）：中文与英文内置，其他语言走功能扩展语言包导入。
+ * 界面语言（0.2.5）：中文与英文内置，其他语言走语言包导入（语言设置内独立导入）。
  * 词条表以中文原文为键；查不到就回退中文原文，绝不显示空白或键名。
  * 只翻界面文案，TA 的回复语言跟角色设定走，不跟界面。
  *
@@ -94,7 +94,7 @@ object LangStore {
     }
 
     /**
-     * 导入语言包（功能扩展）：JSON 形如
+     * 导入语言包（语言设置内独立导入）：JSON 形如
      * {"type":"language","code":"ja","name":"日本語","strings":{"对话":"会話",…}}
      * 返回显示名；格式不对返回 null，不动现有语言。
      */
@@ -119,9 +119,8 @@ object LangStore {
         return runCatching {
             when (current) {
                 "en" -> lookupStrings(EN_STRINGS, EN_TEMPLATES, source) ?: source
-                else -> lookupStrings(custom, customTemplates, source)
-                    ?: lookupStrings(EN_STRINGS, EN_TEMPLATES, source)
-                    ?: source
+                // 语言包缺词回退中文原文（与文档承诺一致），不回退英文。
+                else -> lookupStrings(custom, customTemplates, source) ?: source
             }
         }.getOrDefault(source)
     }
@@ -299,7 +298,7 @@ private fun lookupSegments(
 /** 界面文案翻译：中文原文进、当前语言出，缺词回退中文。 */
 fun t(source: String): String = LangStore.translate(source)
 
-/** 语言区（0.2.5）：中文/英文内置，其他语言导入语言包（功能扩展）。 */
+/** 语言区（0.2.5）：中文/英文内置，其他语言导入语言包（语言设置内独立导入）。 */
 @Composable
 fun LanguagePanel(showMessage: (String) -> Unit) {
     val context = LocalContext.current

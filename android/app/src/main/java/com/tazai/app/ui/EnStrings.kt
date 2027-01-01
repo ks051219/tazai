@@ -99,7 +99,7 @@ val EN_STRINGS: Map<String, String> = mapOf(
     "主题" to "Theme",
     "主题不在这里按角色开关。去「我」页的外观里，给哪位 TA 绑哪套主题，" to "Themes aren't switched per character here. Go to Appearance on the “Me” page to bind a theme to a TA, ",
     "主题包" to "Theme pack",
-    "主题包、语音、语言包等，装后才出现设置" to "Theme packs, voices, language packs, etc. — settings appear after installing",
+    "主题包等，装后才出现设置" to "Theme packs and more — settings appear after installing",
     "之后打开《朝守暮候》就直接进主界面，不再确认身份。" to "After that, opening Zhaoshou Muhou goes straight to the main screen without identity check.",
     "也不会影响现在手机里的数据。" to "It also won't affect the data now on your phone.",
     "也可以不加密直接导出。模型密钥本来就不进备份文件。" to "You can also export without encryption. Model keys never go into backup files anyway.",
