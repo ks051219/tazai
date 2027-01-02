@@ -14,7 +14,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 电池白名单直达申请：省电策略别推迟定时唤醒。 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- 按住说话转文字（0.5.0）：运行时正规申请，只在用户按住
+    <!-- 按住说话转文字（0.5.1 入口暂时隐藏，代码保留）：运行时正规申请，只在用户按住
          麦克风时用，应用不保存录音，识别由系统服务完成。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 不申请：相机/定位/相册存储（选文件走系统选择器）、

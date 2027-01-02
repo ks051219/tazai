@@ -48,7 +48,12 @@ import java.util.Locale
  * TA 收到的只是文字；识别由手机系统服务完成，优先离线识别。
  * 录音权限正规申请：先说明用途再弹系统框，被拒明示原因并给
  * 直达系统设置入口；手机没有识别服务时明示降级用键盘语音输入。
+ *
+ * 0.5.1：真机识别转化太慢，入口暂时隐藏（代码与单测保留）。
+ * 恢复时把 VOICE_INPUT_ENTRY_VISIBLE 改回 true 即可，聊天页与
+ * 录音权限申请都只认这一个开关。
  */
+const val VOICE_INPUT_ENTRY_VISIBLE = false
 
 /** 识别文字拼进输入框：已有内容时补一个空格，不覆盖用户打的字。 */
 fun mergeVoiceText(input: String, spoken: String): String {

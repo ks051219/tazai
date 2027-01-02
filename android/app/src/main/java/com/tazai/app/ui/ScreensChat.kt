@@ -1001,11 +1001,14 @@ private fun ChatBottomBar(
     ) {
         val keyboard = LocalSoftwareKeyboardController.current
         val focusManager = LocalFocusManager.current
-        // 0.5.0：按住说话转文字进输入框，确认后再发送（VoiceInput.kt）。
-        VoiceInputButton(
-            onSpoken = { onInputChange(mergeVoiceText(input, it)) },
-            showMessage = showMessage,
-        )
+        // 按住说话转文字（VoiceInput.kt）：0.5.1 起入口暂时隐藏，
+        // 开关见 VOICE_INPUT_ENTRY_VISIBLE；隐藏时不申请录音权限。
+        if (VOICE_INPUT_ENTRY_VISIBLE) {
+            VoiceInputButton(
+                onSpoken = { onInputChange(mergeVoiceText(input, it)) },
+                showMessage = showMessage,
+            )
+        }
         Text(
             "☺", style = MaterialTheme.typography.titleLarge, color = Palette.Muted,
             modifier = Modifier.clickable {
