@@ -222,7 +222,7 @@ fun PluginsScreen(
                     return@launch
                 }
                 bundleResults = bundleResults +
-                    "✗ 「${next.name}」跳过：" +
+                    t("✗ 「${next.name}」跳过：") +
                     friendlyError(failure, t("这个子包读不出来。"))
                 bundleCurrent = null
             }
@@ -458,7 +458,7 @@ fun PluginsScreen(
             val wasBundle = bundleActive()
             val skippedName = bundleCurrent?.name ?: pv.name
             clearPreview()
-            if (wasBundle) advanceBundle("✗ 「$skippedName」跳过：你取消了这个包。")
+            if (wasBundle) advanceBundle(t("✗ 「$skippedName」跳过：你取消了这个包。"))
         }
         if (isSignatureMismatch(pv.signatureStatus) &&
             mismatchAck != "plugin:" + pv.id
@@ -503,7 +503,7 @@ fun PluginsScreen(
                                 reload()
                                 scope.launch { ThemeStore.refresh(context) }
                                 if (wasBundle) {
-                                    advanceBundle("✓ 「${pv.name}」装好了。")
+                                    advanceBundle(t("✓ 「${pv.name}」装好了。"))
                                 }
                             }
                             .onFailure {
@@ -513,7 +513,7 @@ fun PluginsScreen(
                                     val failedName = bundleCurrent?.name ?: pv.name
                                     clearPreview()
                                     advanceBundle(
-                                        "✗ 「$failedName」跳过：" +
+                                        t("✗ 「$failedName」跳过：") +
                                             friendlyError(it, t("安装失败。"))
                                     )
                                 }
@@ -538,7 +538,7 @@ fun PluginsScreen(
                 val wasBundle = bundleActive()
                 val skippedName = bundleCurrent?.name ?: cp.name
                 charPreview = null; charBody = null; mismatchAck = null
-                if (wasBundle) advanceBundle("✗ 「$skippedName」跳过：你取消了这个包。")
+                if (wasBundle) advanceBundle(t("✗ 「$skippedName」跳过：你取消了这个包。"))
             },
         )
     } else if (cp != null && cb != null) {
@@ -549,7 +549,7 @@ fun PluginsScreen(
                 val wasBundle = bundleActive()
                 val skippedName = bundleCurrent?.name ?: cp.name
                 charPreview = null; charBody = null; mismatchAck = null
-                if (wasBundle) advanceBundle("✗ 「$skippedName」跳过：你取消了这个包。")
+                if (wasBundle) advanceBundle(t("✗ 「$skippedName」跳过：你取消了这个包。"))
             },
             onConfirm = { relationship, gender, enableRules, enableStatus, enableRegex,
                           mode, modeSwitches ->
@@ -575,7 +575,7 @@ fun PluginsScreen(
                             charPreview = null
                             charBody = null
                             mismatchAck = null
-                            if (wasBundle) advanceBundle("✓ 「${cp.name}」入住好了。")
+                            if (wasBundle) advanceBundle(t("✓ 「${cp.name}」入住好了。"))
                         }
                         .onFailure {
                             showMessage(friendlyError(it, t("入住失败，原有数据没动。")))
@@ -585,7 +585,7 @@ fun PluginsScreen(
                                 charBody = null
                                 mismatchAck = null
                                 advanceBundle(
-                                    "✗ 「$failedName」跳过：" +
+                                    t("✗ 「$failedName」跳过：") +
                                         friendlyError(it, t("入住失败。"))
                                 )
                             }

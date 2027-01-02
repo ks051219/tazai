@@ -2007,4 +2007,13 @@ val EN_STRINGS: Map<String, String> = mapOf(
     "合集里有 {0} 个子包。勾选要装的，接下来会逐个确认每个包给谁用；" to "This bundle has {0} packs. Select the ones to install; next you'll confirm who each pack is for, one by one. ",
     "某个包装不上会跳过并说明，不挡后面的。" to "If a pack can't be installed it's skipped with a reason and won't block the rest.",
     "逐个确认（{0} 个）" to "Confirm one by one ({0})",
+    "✗ 「{0}」跳过：" to "✗ “{0}” skipped: ",
+    "✗ 「{0}」跳过：你取消了这个包。" to "✗ “{0}” skipped: you cancelled this pack.",
+    "✓ 「{0}」装好了。" to "✓ “{0}” installed.",
+    "✓ 「{0}」入住好了。" to "✓ “{0}” has moved in.",
+    "这个子包读不出来。" to "This pack couldn't be read.",
+    "合集里有个路径不安全的文件「{0}」，已跳过。" to "The bundle contains a file with an unsafe path “{0}”; skipped.",
+    "合集里有重名文件「{0}」，后面的覆盖了前面的。" to "The bundle has duplicate file “{0}”; the later one replaced the earlier.",
+    "合集里有个清单没写的文件「{0}」，已忽略。" to "The bundle contains a file not in the manifest “{0}”; ignored.",
+    "合集里多出一个清单没写的子包「{0}」，会列出来逐个确认。" to "The bundle has an extra pack not in the manifest “{0}”; it will be listed for confirmation.",
 )

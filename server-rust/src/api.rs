@@ -3010,7 +3010,12 @@ async fn ensure_daily_facts(state: &AppState, local_time: Option<&str>) {
                 params![attempt_key, id]);
             let hard = assemble_daily_facts(&conn, &c, local_time);
             store_daily_facts(&conn, id, &date, &hard);
-            (c, hard, background_attempt_profiles(&conn))
+            // 模型压缩措辞每天每角色最多一次（首个时段），其余时段
+            // 只更新硬事实版，省后台模型费用；一致性靠硬事实本身。
+            let profiles = if attempted_rank < 0 {
+                background_attempt_profiles(&conn)
+            } else { Vec::new() };
+            (c, hard, profiles)
         };
         let (c, hard, profiles) = job;
         if profiles.is_empty() { continue; }
