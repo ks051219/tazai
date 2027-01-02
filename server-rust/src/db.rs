@@ -1288,6 +1288,18 @@ fn init_db_inner(db_path: &Path) -> Result<(), String> {
         "voice_id",
         "ALTER TABLE characters ADD COLUMN voice_id TEXT NOT NULL DEFAULT ''",
     )?;
+    // 今日事实单（0.5.0 功能批①）：内部每日一致性单，只加法建表，
+    // 删 TA 随角色级联；尝试标记列防同日同时段重复调模型压缩。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS daily_facts (id INTEGER PRIMARY KEY AUTOINCREMENT, character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE, fact_date TEXT NOT NULL DEFAULT '', where_text TEXT NOT NULL DEFAULT '', busy_text TEXT NOT NULL DEFAULT '', mood_text TEXT NOT NULL DEFAULT '', open_items_json TEXT NOT NULL DEFAULT '[]', agreements_json TEXT NOT NULL DEFAULT '[]', yesterday_summary TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(character_id, fact_date));\
+         CREATE INDEX IF NOT EXISTS idx_daily_facts_char ON daily_facts(character_id, fact_date);",
+    ).map_err(|e| e.to_string())?;
+    ensure_column(
+        &conn,
+        "character_prefs",
+        "daily_fact_attempt_date",
+        "ALTER TABLE character_prefs ADD COLUMN daily_fact_attempt_date TEXT NOT NULL DEFAULT ''",
+    )?;
     ensure_column(
         &conn,
         "characters",
@@ -2536,6 +2548,34 @@ mod tests {
             .unwrap();
         assert_eq!(content, "旧记忆");
         assert_eq!(source, "");
+    }
+
+    #[test]
+    fn daily_facts_table_additive_migration_050() {
+        // 0.5.0 今日事实单：新表+尝试标记列只加法，重复 init 幂等，
+        // 同角色同日唯一（upsert 覆盖不重复行）。
+        let db = temp_db("daily-facts-050");
+        init_db(&db).unwrap();
+        init_db(&db).unwrap();
+        let conn = open_conn(&db).unwrap();
+        conn.execute(
+            "INSERT INTO characters(name,created_at) VALUES('小满','2027-01-02T00:00:00Z')",
+            [],
+        ).unwrap();
+        let cid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO daily_facts(character_id,fact_date,where_text) VALUES(?1,'2027-01-02','在家')",
+            [cid],
+        ).unwrap();
+        let dup = conn.execute(
+            "INSERT INTO daily_facts(character_id,fact_date,where_text) VALUES(?1,'2027-01-02','在外')",
+            [cid],
+        );
+        assert!(dup.is_err(), "同角色同日事实单应唯一");
+        let attempt: String = conn.query_row(
+            "SELECT COALESCE(daily_fact_attempt_date,'x') FROM character_prefs WHERE character_id=?1",
+            [cid], |r| r.get(0)).unwrap_or_else(|_| "no-row".to_string());
+        assert!(attempt == "" || attempt == "no-row");
     }
 
     #[test]

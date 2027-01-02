@@ -2162,7 +2162,7 @@ async fn reset_character(
     for table in [
         "messages", "memories", "diaries", "relationship_events",
         "anniversaries", "life_events", "theater_sessions", "serial_progress", "character_hearts",
-        "weekly_lines", "keepsakes", "shared_moments",
+        "weekly_lines", "keepsakes", "shared_moments", "daily_facts",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE character_id=?1"), [id])
             .map_err(db_err)?;
@@ -2180,7 +2180,7 @@ async fn reset_character(
     ).map_err(db_err)?;
     tx.execute(
         "UPDATE character_prefs SET journal_seen_diary_id=0,journal_seen_memory_id=0,chat_seen_message_id=0,\
-         diary_auto_attempt_date='',life_event_attempt_date='' WHERE character_id=?1",
+         diary_auto_attempt_date='',life_event_attempt_date='',daily_fact_attempt_date='' WHERE character_id=?1",
         [id],
     ).map_err(db_err)?;
     // 状态字段值回初始（字段本身保留）。
@@ -2689,6 +2689,495 @@ fn shared_context(conn: &Connection, c: &CharacterRow, local_time: Option<&str>)
         Some(title) => format!("【一个小邀请】你心里想{title}，还没正式说出口。气氛合适时可以自然发出这个邀请，不要催促、不要每句都提。\n"),
         None => String::new(),
     }
+}
+
+// ---------- 今日事实单 + TA 日常话题（0.5.0 功能批①②） ----------
+// 事实单是内部每日一致性单：在哪/忙什么/心情/未完小事/约定五项
+// 封顶，聊天/主动/日记共用同一份（心事无模型提示词，靠源文本
+// 一致间接受益），不露界面、不做设置页。硬事实（作息/生活线/
+// 生活事件/情绪/心愿/共同小事/纪念日/约定记忆）本地组装打底，
+// 模型只做压缩措辞，压缩结果逐项截断封顶、空项回退硬事实，
+// 绝不让模型编新事实。放提示词动态尾部（天气后、记忆前），
+// 文案明示冲突时以事实单为准，硬事实盖软推测。
+
+#[derive(Clone, Default)]
+struct DailyFacts {
+    where_text: String,
+    busy_text: String,
+    mood_text: String,
+    open_items: Vec<String>,
+    agreements: Vec<String>,
+    yesterday_summary: String,
+}
+
+fn yesterday_key(local_time: Option<&str>) -> String {
+    let (y, m, d) = resolve_local_date(local_time);
+    let (y, m, d) = civil_from_days(days_from_civil(y, m, d) - 1);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 未完小事来源：open 心愿/抱怨（心事表，此前从未注入提示词）。
+fn open_heart_items(conn: &Connection, character_id: i64, limit: usize) -> Vec<String> {
+    conn.prepare(
+        "SELECT COALESCE(CAST(content AS TEXT),'') FROM character_hearts \
+         WHERE character_id=?1 AND status='open' ORDER BY id DESC LIMIT ?2",
+    ).and_then(|mut stmt| {
+        let rows = stmt.query_map(params![character_id, limit as i64], |r| r.get::<_, String>(0))?;
+        Ok(rows.flatten().map(|s| truncate_chars(s.trim(), 60))
+            .filter(|s| !s.is_empty()).collect())
+    }).unwrap_or_default()
+}
+
+/// 约定来源：记忆里带约定关键词的最近两条（硬事实，不靠模型猜）。
+fn agreement_items(conn: &Connection, character_id: i64) -> Vec<String> {
+    conn.prepare(
+        "SELECT COALESCE(CAST(content AS TEXT),'') FROM memories \
+         WHERE character_id=?1 AND (content LIKE '%约定%' OR content LIKE '%答应%' \
+         OR content LIKE '%说好%' OR content LIKE '%承诺%') ORDER BY id DESC LIMIT 2",
+    ).and_then(|mut stmt| {
+        let rows = stmt.query_map([character_id], |r| r.get::<_, String>(0))?;
+        Ok(rows.flatten().map(|s| truncate_chars(s.trim(), 60))
+            .filter(|s| !s.is_empty()).collect())
+    }).unwrap_or_default()
+}
+
+/// 昨日小结：昨日事实单优先，其次昨日生活事件，再次昨日日记首句。
+/// 跨天只带一句，不把昨天的单冒充今天。
+fn yesterday_summary_text(conn: &Connection, character_id: i64, local_time: Option<&str>) -> String {
+    let yday = yesterday_key(local_time);
+    if let Ok((busy, open_json)) = conn.query_row(
+        "SELECT busy_text,open_items_json FROM daily_facts \
+         WHERE character_id=?1 AND fact_date=?2",
+        params![character_id, yday],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ) {
+        let open: Vec<String> = serde_json::from_str(&open_json).unwrap_or_default();
+        let mut parts: Vec<String> = Vec::new();
+        if !busy.trim().is_empty() { parts.push(truncate_chars(busy.trim(), 50)); }
+        if let Some(first) = open.first() {
+            parts.push(format!("还有件没做完的小事：{}", truncate_chars(first, 40)));
+        }
+        if !parts.is_empty() {
+            return truncate_chars(&parts.join("；"), 100);
+        }
+    }
+    let events = life_events_today(conn, character_id, &yday);
+    if !events.is_empty() {
+        let joined = events.iter().take(2)
+            .map(|(_, c, _)| c.trim()).collect::<Vec<_>>().join("；");
+        return truncate_chars(&joined, 100);
+    }
+    String::new()
+}
+
+/// 硬事实本地组装：全部来自已有数据，不调模型、不编造。
+fn assemble_daily_facts(conn: &Connection, c: &CharacterRow, local_time: Option<&str>) -> DailyFacts {
+    let routine = routine_status_for(conn, c, local_time);
+    let where_text = if c.city.trim().is_empty() {
+        routine.clone()
+    } else {
+        format!("在{}，{}", c.city.trim(), routine)
+    };
+    // 忙什么：本周生活线当日进展优先，其次今日第一件生活小事。
+    let mut busy_text = String::new();
+    if let Some(line) = ensure_weekly_line(conn, c, local_time) {
+        if line.status != "quiet" {
+            let (_, dow) = week_key_and_day(local_time);
+            let beat = line.beats.get(dow).cloned().unwrap_or_default();
+            busy_text = if beat.trim().is_empty() {
+                line.title.clone()
+            } else {
+                format!("{}，今天{}", line.title, beat)
+            };
+        }
+    }
+    if busy_text.trim().is_empty() {
+        let hour = resolve_local_hour(local_time);
+        if let Some((_, content, _)) = life_events_today(conn, c.id, &today_key(local_time))
+            .into_iter()
+            .find(|(_, content, _)| life_event_period_rank(content)
+                .map(|r| r <= period_rank_of_hour(hour)).unwrap_or(true))
+        {
+            busy_text = content;
+        }
+    }
+    if busy_text.trim().is_empty() {
+        busy_text = "过自己的日子，没什么要赶的事".to_string();
+    }
+    let emotion = current_emotion(c);
+    let mood_text = if emotion.abs() >= 0.1 {
+        let reason = c.emotion_reason.trim();
+        if reason.is_empty() {
+            emotion_label(emotion).to_string()
+        } else {
+            format!("{}（因为{}）", emotion_label(emotion), truncate_chars(reason, 40))
+        }
+    } else {
+        "心情平稳".to_string()
+    };
+    // 未完小事：open 心愿 + 未处理共同小事邀请，封顶两件。
+    let mut open_items = open_heart_items(conn, c.id, 2);
+    if open_items.len() < 2 && c.switches.shared_moments {
+        if let Ok(title) = conn.query_row(
+            "SELECT title FROM shared_moments WHERE character_id=?1 AND status='invited' \
+             ORDER BY id DESC LIMIT 1",
+            [c.id], |r| r.get::<_, String>(0),
+        ) {
+            if !title.trim().is_empty() {
+                open_items.push(format!("想{}，还没说出口", title.trim()));
+            }
+        }
+    }
+    open_items.truncate(2);
+    // 约定：约定记忆 + 今日纪念日，封顶两件。
+    let mut agreements = agreement_items(conn, c.id);
+    let today = resolve_local_date(local_time);
+    if agreements.len() < 2 {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT COALESCE(CAST(title AS TEXT),''),COALESCE(CAST(month AS INTEGER),1),\
+             COALESCE(CAST(day AS INTEGER),1) FROM anniversaries WHERE character_id=?1",
+        ) {
+            if let Ok(rows) = stmt.query_map([c.id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            }) {
+                for (title, month, day) in rows.flatten() {
+                    if !title.trim().is_empty()
+                        && anniversary_is_today(month as u32, day as u32, today)
+                    {
+                        agreements.push(format!("今天是「{}」这个日子", title.trim()));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    agreements.truncate(2);
+    DailyFacts {
+        where_text: truncate_chars(&where_text, 80),
+        busy_text: truncate_chars(&busy_text, 100),
+        mood_text: truncate_chars(&mood_text, 80),
+        open_items,
+        agreements,
+        yesterday_summary: yesterday_summary_text(conn, c.id, local_time),
+    }
+}
+
+fn load_daily_facts(conn: &Connection, character_id: i64, date: &str) -> Option<DailyFacts> {
+    conn.query_row(
+        "SELECT where_text,busy_text,mood_text,open_items_json,agreements_json,yesterday_summary \
+         FROM daily_facts WHERE character_id=?1 AND fact_date=?2",
+        params![character_id, date],
+        |r| {
+            let open_json: String = r.get(3)?;
+            let agree_json: String = r.get(4)?;
+            Ok(DailyFacts {
+                where_text: r.get(0)?,
+                busy_text: r.get(1)?,
+                mood_text: r.get(2)?,
+                open_items: serde_json::from_str(&open_json).unwrap_or_default(),
+                agreements: serde_json::from_str(&agree_json).unwrap_or_default(),
+                yesterday_summary: r.get(5)?,
+            })
+        },
+    ).ok()
+}
+
+fn store_daily_facts(conn: &Connection, character_id: i64, date: &str, facts: &DailyFacts) {
+    let _ = conn.execute(
+        "INSERT INTO daily_facts(character_id,fact_date,where_text,busy_text,mood_text,\
+         open_items_json,agreements_json,yesterday_summary,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) \
+         ON CONFLICT(character_id,fact_date) DO UPDATE SET where_text=?3,busy_text=?4,\
+         mood_text=?5,open_items_json=?6,agreements_json=?7,yesterday_summary=?8,updated_at=?9",
+        params![
+            character_id, date, facts.where_text, facts.busy_text, facts.mood_text,
+            serde_json::to_string(&facts.open_items).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&facts.agreements).unwrap_or_else(|_| "[]".into()),
+            facts.yesterday_summary, now_iso(),
+        ],
+    );
+}
+
+/// 解析模型压缩的事实单 JSON 并逐项封顶：空项/坏格式回退硬事实，
+/// 列表封顶两件，模型只能改措辞不能加新事实（提示词已约束，
+/// 这里再截断兜底）。
+fn parse_daily_facts_json(raw: &str, hard: &DailyFacts) -> DailyFacts {
+    let start = raw.find('{');
+    let end = raw.rfind('}');
+    let (Some(start), Some(end)) = (start, end) else { return hard.clone() };
+    if end < start { return hard.clone(); }
+    let Ok(v) = serde_json::from_str::<Value>(&raw[start..=end]) else {
+        return hard.clone();
+    };
+    let pick = |key: &str, fallback: &str, cap: usize| -> String {
+        let text = v.get(key).and_then(|x| x.as_str()).unwrap_or("").trim();
+        if text.is_empty() { fallback.to_string() } else { truncate_chars(text, cap) }
+    };
+    let pick_list = |key: &str, fallback: &[String]| -> Vec<String> {
+        let items: Vec<String> = v.get(key).and_then(|x| x.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.as_str())
+                .map(|s| truncate_chars(s.trim(), 60))
+                .filter(|s| !s.is_empty()).take(2).collect())
+            .unwrap_or_default();
+        if items.is_empty() { fallback.to_vec() } else { items }
+    };
+    DailyFacts {
+        where_text: pick("where", &hard.where_text, 80),
+        busy_text: pick("busy", &hard.busy_text, 100),
+        mood_text: pick("mood", &hard.mood_text, 80),
+        open_items: pick_list("open_items", &hard.open_items),
+        agreements: pick_list("agreements", &hard.agreements),
+        yesterday_summary: pick("yesterday", &hard.yesterday_summary, 100),
+    }
+}
+
+/// 事实单注入文本（纯函数可单测）：五项封顶，冲突以此为准，
+/// 不要逐项汇报。purpose: chat/proactive/diary 措辞微调。
+fn daily_fact_text(facts: &DailyFacts, purpose: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if !facts.where_text.trim().is_empty() {
+        lines.push(format!("- 在哪：{}", facts.where_text.trim()));
+    }
+    if !facts.busy_text.trim().is_empty() {
+        lines.push(format!("- 忙什么：{}", facts.busy_text.trim()));
+    }
+    if !facts.mood_text.trim().is_empty() {
+        lines.push(format!("- 心情：{}", facts.mood_text.trim()));
+    }
+    if !facts.open_items.is_empty() {
+        lines.push(format!("- 未完小事：{}", facts.open_items.join("；")));
+    }
+    if !facts.agreements.is_empty() {
+        lines.push(format!("- 约定：{}", facts.agreements.join("；")));
+    }
+    if lines.is_empty() { return String::new(); }
+    let yesterday = if facts.yesterday_summary.trim().is_empty() {
+        String::new()
+    } else {
+        format!("昨天：{}。", facts.yesterday_summary.trim())
+    };
+    let usage = match purpose {
+        "diary" => "写日记时与这份事实保持一致，不要写出与之冲突的版本，也不要把五项逐条抄进日记。",
+        "proactive" => "这次主动找对方，内容要和这份事实对得上，不要编造与之冲突的版本，也不要逐项汇报。",
+        _ => "聊天时心里有数、自然带过就好，不要逐项汇报，也不要编造与之冲突的版本。",
+    };
+    format!(
+        "【今日事实】这是你今天的真实情况，聊天、主动消息和日记都以此为准；\
+         与前面作息、生活事件、记忆的说法冲突时，以这份事实为准。\n{}\n{yesterday}{usage}\n",
+        lines.join("\n")
+    )
+}
+
+/// 事实单注入：生活线开关门控（light/oneshot 自动关）。
+/// 今日已有落库版用落库版；没有就本地硬事实即时组装（不写库，
+/// ensure_daily_facts 后台补落库与模型压缩），绝不拿昨日冒充今日。
+fn daily_fact_context(conn: &Connection, c: &CharacterRow, local_time: Option<&str>, purpose: &str) -> String {
+    if !c.switches.life_events { return String::new(); }
+    let facts = load_daily_facts(conn, c.id, &today_key(local_time))
+        .unwrap_or_else(|| assemble_daily_facts(conn, c, local_time));
+    daily_fact_text(&facts, purpose)
+}
+
+/// 后台确保今日事实单落库：按时段 rank 防刷（仿生活事件），
+/// 硬事实先落库保证一致，有模型再压缩措辞覆盖；失败保留硬事实版。
+async fn ensure_daily_facts(state: &AppState, local_time: Option<&str>) {
+    let date = today_key(local_time);
+    let rank = period_rank_of_hour(resolve_local_hour(local_time));
+    let attempt_key = format!("{date}#{rank}");
+    let ids: Vec<i64> = {
+        let Ok(conn) = state.conn() else { return };
+        conn.prepare("SELECT CAST(id AS INTEGER) FROM characters ORDER BY CAST(id AS INTEGER) ASC")
+            .and_then(|mut stmt| {
+                let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+                Ok(rows.filter_map(|r| r.ok()).collect())
+            }).unwrap_or_default()
+    };
+    for id in ids {
+        let job = {
+            let Ok(conn) = state.conn() else { continue };
+            let Ok(Some(c)) = load_character(&conn, id) else { continue };
+            if !c.switches.life_events { continue; }
+            let attempted: String = conn.query_row(
+                "SELECT COALESCE(daily_fact_attempt_date,'') FROM character_prefs WHERE character_id=?1",
+                [id], |r| r.get(0)).unwrap_or_default();
+            let attempted_rank = if let Some((d, r)) = attempted.split_once('#') {
+                if d == date { r.parse::<i32>().unwrap_or(99) } else { -1 }
+            } else { -1 };
+            if attempted_rank >= rank { continue; }
+            let _ = conn.execute("INSERT OR IGNORE INTO character_prefs(character_id) VALUES(?1)", [id]);
+            let _ = conn.execute(
+                "UPDATE character_prefs SET daily_fact_attempt_date=?1 WHERE character_id=?2",
+                params![attempt_key, id]);
+            let hard = assemble_daily_facts(&conn, &c, local_time);
+            store_daily_facts(&conn, id, &date, &hard);
+            (c, hard, background_attempt_profiles(&conn))
+        };
+        let (c, hard, profiles) = job;
+        if profiles.is_empty() { continue; }
+        let system = format!(
+            "你是{}。下面是你今天的真实情况（硬事实），请把它压缩成简短自然的五项，\
+             只能改措辞、不能添加或改变事实，没有的项留空。只输出 JSON：\
+             {{\"where\":\"在哪\",\"busy\":\"忙什么\",\"mood\":\"心情\",\
+             \"open_items\":[\"未完小事\"],\"agreements\":[\"约定\"],\"yesterday\":\"昨日小结一句\"}}。\n\
+             在哪：{}\n忙什么：{}\n心情：{}\n未完小事：{}\n约定：{}\n昨日：{}",
+            c.name, hard.where_text, hard.busy_text, hard.mood_text,
+            hard.open_items.join("；"), hard.agreements.join("；"), hard.yesterday_summary,
+        );
+        let messages = assemble_prompt(&system, &[("user".to_string(), "压缩今日事实单。".to_string())]);
+        if let Ok(raw) = call_model_background(state, "daily.facts", &profiles, messages).await {
+            let facts = parse_daily_facts_json(&raw, &hard);
+            if let Ok(conn) = state.conn() {
+                store_daily_facts(&conn, id, &date, &facts);
+            }
+        }
+    }
+}
+
+/// 话题冷却词（与 topic_guidance 同口径抽共用）：最近 TA 消息里
+/// 常见话题词出现 ≥3 条、喜好词出现 ≥2 条算聊透。
+fn cooled_topic_words(c: &CharacterRow, recent_assistant: &[String]) -> Vec<String> {
+    const TOPICS: &[&str] = &["猫", "茶", "咖啡", "奶茶", "书", "剧", "歌", "音乐",
+        "电影", "散步", "做饭", "被子", "阳台", "雨", "雪", "花", "狗", "游戏",
+        "旅行", "吃", "睡", "工作", "学习", "照片", "天气"];
+    let count_in_recent = |word: &str| recent_assistant.iter()
+        .filter(|m| m.contains(word)).count();
+    let mut cooled: Vec<String> = TOPICS.iter()
+        .filter(|w| count_in_recent(w) >= 3)
+        .map(|w| w.to_string()).collect();
+    for like in c.likes.split(|ch| matches!(ch, '、' | '，' | ',' | '；' | ';' | '/' | '\n'))
+        .map(|s| s.trim()).filter(|s| !s.is_empty()).take(12)
+    {
+        if count_in_recent(like) >= 2 && !cooled.iter().any(|x| x == like) {
+            cooled.push(like.to_string());
+        }
+    }
+    cooled
+}
+
+/// TA 日常话题候选（来源, 候选句, 判定关键词）。
+/// 来源：生活线/生活事件/未完小事/共同小事邀请/纪念物回调/
+/// 未聊透喜好/回调对方计划/天气观察/征求意见。
+fn daily_topic_candidates(
+    conn: &Connection,
+    c: &CharacterRow,
+    local_time: Option<&str>,
+    recent_user: &[String],
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Some(line) = ensure_weekly_line(conn, c, local_time) {
+        if line.status != "quiet" {
+            let (_, dow) = week_key_and_day(local_time);
+            let beat = line.beats.get(dow).cloned().unwrap_or_default();
+            if !beat.trim().is_empty() {
+                out.push((beat.clone(), format!(
+                    "你这周在忙「{}」，今天{}，可以自然分享一句进展或小感受", line.title, beat)));
+            }
+        }
+    }
+    let hour = resolve_local_hour(local_time);
+    if let Some((_, content, _)) = life_events_today(conn, c.id, &today_key(local_time))
+        .into_iter()
+        .find(|(_, content, used)| !used.contains("proactive")
+            && life_event_period_rank(content)
+                .map(|r| r <= period_rank_of_hour(hour)).unwrap_or(true))
+    {
+        out.push((content.clone(), format!("你今天经历了：{content}，可以自然分享这件小事")));
+    }
+    for item in open_heart_items(conn, c.id, 1) {
+        out.push((item.clone(), format!(
+            "你心里有件没做完的小事：{item}，气氛合适时可以提一句、也可以征求对方的意见")));
+    }
+    if c.switches.shared_moments {
+        if let Ok(title) = conn.query_row(
+            "SELECT title FROM shared_moments WHERE character_id=?1 AND status='invited' \
+             ORDER BY id DESC LIMIT 1",
+            [c.id], |r| r.get::<_, String>(0),
+        ) {
+            if !title.trim().is_empty() {
+                out.push((title.clone(), format!(
+                    "你想邀请对方{}，气氛合适时自然发出邀请，不催促", title.trim())));
+            }
+        }
+    }
+    if let Ok(title) = conn.query_row(
+        "SELECT title FROM keepsakes WHERE character_id=?1 ORDER BY id DESC LIMIT 1",
+        [c.id], |r| r.get::<_, String>(0),
+    ) {
+        if !title.trim().is_empty() {
+            out.push((title.clone(), format!(
+                "「{}」的心愿之前实现了，聊到相关时可以自然想起、回味一句", title.trim())));
+        }
+    }
+    // 回调对方：最近对方提到计划类的话，顺着问一句后续。
+    if let Some(plan) = recent_user.iter().rev().find(|m| {
+        ["明天", "下次", "打算", "想去", "想吃", "想买", "周末", "以后"]
+            .iter().any(|k| m.contains(k)) && m.chars().count() >= 6
+    }) {
+        out.push((truncate_chars(plan, 30), format!(
+            "对方之前提过「{}」，可以自然回调一句、问问后来怎么样", truncate_chars(plan, 40))));
+    }
+    // 天气观察：只作感受带过，不播报数字（与天气口径一致）。
+    if weather_enabled(conn) && cached_weather(conn, &c.city).is_some() {
+        out.push(("天气".to_string(),
+            "顺着今天的天气聊一句具体感受（冷暖、光线、要不要出门），不报温度数字".to_string()));
+    }
+    // 征求意见：就正在忙的小事问对方怎么看。
+    out.push(("意见".to_string(),
+        "就你今天正在忙的一件小事，征求对方的意见或看法，像真人拿不定主意时那样".to_string()));
+    out
+}
+
+/// 挑选今日话题（纯函数可单测）：日期+角色确定性轮换，一次一个；
+/// 命中冷却词或最近已提过（提过没接住就放下）跳过，全跳过则无话题。
+fn pick_daily_topic(
+    candidates: &[(String, String)],
+    cooled: &[String],
+    recent_assistant: &[String],
+    seed: &str,
+) -> Option<String> {
+    if candidates.is_empty() { return None; }
+    let start = (life_hash(seed) as usize) % candidates.len();
+    for i in 0..candidates.len() {
+        let (keyword, text) = &candidates[(start + i) % candidates.len()];
+        if cooled.iter().any(|w| text.contains(w.as_str())) { continue; }
+        let probe: String = keyword.chars().take(8).collect();
+        if probe.chars().count() >= 4
+            && recent_assistant.iter().any(|m| m.contains(&probe))
+        {
+            continue;
+        }
+        return Some(text.clone());
+    }
+    None
+}
+
+/// 日常话题注入：聊天约三轮带一次（不每轮硬带），主动每次给一个
+/// 候选；与事实单同在动态尾部，不动静态缓存前缀。
+fn daily_topic_context(
+    conn: &Connection,
+    c: &CharacterRow,
+    local_time: Option<&str>,
+    recent_assistant: &[String],
+    recent_user: &[String],
+    purpose: &str,
+) -> String {
+    if !c.switches.life_events { return String::new(); }
+    let today = today_key(local_time);
+    if purpose == "chat"
+        && life_hash(&format!("topic:{}:{}:{}", c.id, today, recent_assistant.len())) % 3 != 0
+    {
+        return String::new();
+    }
+    let candidates = daily_topic_candidates(conn, c, local_time, recent_user);
+    let cooled = cooled_topic_words(c, recent_assistant);
+    let seed = format!("topic-pick:{}:{}:{}", c.id, today, purpose);
+    let Some(topic) = pick_daily_topic(&candidates, &cooled, recent_assistant, &seed) else {
+        return String::new();
+    };
+    format!(
+        "【今天可以带的话题】{topic}。一次只带这一个话题，自然带出就好；\
+         对方没接住就放下、顺着对方说，不要追问、不要马上换下一个硬聊。\n"
+    )
 }
 
 async fn life_line(
@@ -4675,21 +5164,8 @@ fn topic_guidance(c: &CharacterRow, recent_assistant: &[String]) -> String {
         .filter(|s| !s.is_empty())
         .take(12)
         .collect();
-    // 常见日常话题词：最近 TA 消息里出现 >=3 次算聊透，先冷却。
-    const TOPICS: &[&str] = &["猫", "茶", "咖啡", "奶茶", "书", "剧", "歌", "音乐",
-        "电影", "散步", "做饭", "被子", "阳台", "雨", "雪", "花", "狗", "游戏",
-        "旅行", "吃", "睡", "工作", "学习", "照片", "天气"];
-    let recent_text = recent_assistant.join("\n");
-    let count_in_recent = |word: &str| recent_assistant.iter()
-        .filter(|m| m.contains(word)).count();
-    let mut cooled: Vec<String> = TOPICS.iter()
-        .filter(|w| count_in_recent(w) >= 3)
-        .map(|w| w.to_string()).collect();
-    for like in &likes {
-        if count_in_recent(like) >= 2 && !cooled.contains(like) {
-            cooled.push(like.clone());
-        }
-    }
+    // 冷却判定与日常话题共用（0.5.0 cooled_topic_words）。
+    let cooled = cooled_topic_words(c, recent_assistant);
     let fresh_likes: Vec<&String> = likes.iter()
         .filter(|l| !cooled.contains(l)).collect();
     if likes.is_empty() && cooled.is_empty() {
@@ -4711,7 +5187,6 @@ fn topic_guidance(c: &CharacterRow, recent_assistant: &[String]) -> String {
             "最近{}已经聊过好几次了，先放一放，这次不要再主动提，除非对方先提起。",
             cooled.join("、")));
     }
-    let _ = recent_text;
     out.push('\n');
     out
 }
@@ -4856,6 +5331,18 @@ fn build_daily_messages(
         conn, c, "chat", local_time, &allowed,
         &format!("chat:{}:{}", history.len(), expanded_text), &user_name));
     system.push_str(&weather_context(conn, c, &get_setting(conn, "user_city")));
+    // 0.5.0 今日事实单 + 日常话题：动态尾部、记忆之前，硬事实盖软推测。
+    system.push_str(&daily_fact_context(conn, c, local_time, "chat"));
+    {
+        let recent_assistant: Vec<String> = history.iter()
+            .filter(|(role, _)| role == "assistant")
+            .map(|(_, content)| content.clone()).collect();
+        let recent_user: Vec<String> = history.iter()
+            .filter(|(role, _)| role == "user")
+            .map(|(_, content)| content.clone()).collect();
+        system.push_str(&daily_topic_context(
+            conn, c, local_time, &recent_assistant, &recent_user, "chat"));
+    }
     append_context(&mut system, &ctx);
     let mut messages = assemble_prompt(&system, &history);
     push_post_history(&mut messages, c, &user_name, false);
@@ -5112,6 +5599,7 @@ async fn chat_core(
         let lt = local_time.clone();
         tokio::spawn(async move {
             ensure_life_events_mode(&bg_state, lt.as_deref(), true).await;
+            ensure_daily_facts(&bg_state, lt.as_deref()).await;
         });
     }
     Ok(ok_json(json!({
@@ -11777,6 +12265,18 @@ async fn proactive_message(
         system.push_str(&weekly_text);
         system.push_str(&shared_context(&conn, &c, local_time.as_deref()));
         system.push_str(&weather_context(&conn, &c, &get_setting(&conn, "user_city")));
+        // 0.5.0 今日事实单 + 日常话题：与聊天共用同一份事实。
+        system.push_str(&daily_fact_context(&conn, &c, local_time.as_deref(), "proactive"));
+        {
+            let recent_assistant: Vec<String> = recent.iter()
+                .filter(|(role, _)| role == "assistant")
+                .map(|(_, content)| content.clone()).collect();
+            let recent_user: Vec<String> = recent.iter()
+                .filter(|(role, _)| role == "user")
+                .map(|(_, content)| content.clone()).collect();
+            system.push_str(&daily_topic_context(
+                &conn, &c, local_time.as_deref(), &recent_assistant, &recent_user, "proactive"));
+        }
         append_context(&mut system, &ctx);
         if !recent.is_empty() {
             system.push_str("【你们最近聊的】\n");
@@ -12071,6 +12571,8 @@ async fn generate_diary_inner(
         let (weekly_text, weekly_id) = weekly_context(&conn, &c, local_time.as_deref(), "diary");
         system.push_str(&weekly_text);
         system.push_str(&weather_context(&conn, &c, &get_setting(&conn, "user_city")));
+        // 0.5.0 今日事实单：日记与聊天/主动共用同一份事实。
+        system.push_str(&daily_fact_context(&conn, &c, local_time.as_deref(), "diary"));
         // 0.1.10 日记改版：以 TA 自己的生活为主，用户只是生活一部分。
         // 阶段越深用户占比自然升高，但自己的生活永不归零。
         let stage = effective_stage(&c);
@@ -12151,6 +12653,8 @@ async fn diaries_auto_check(
     let today_key = format!("{:04}-{:02}-{:02}", today.0, today.1, today.2);
     // 0.1.0：打开应用/进对话时先生成今日生活事件池（每角色每天一次，失败兜底不刷屏）。
     ensure_life_events(&state, local_time.as_deref()).await;
+    // 0.5.0 今日事实单：生活事件池先有，再组装落库（模型只压缩措辞）。
+    ensure_daily_facts(&state, local_time.as_deref()).await;
     let ids: Vec<i64> = {
         let conn = state.conn()?;
         let mut stmt = conn
@@ -12620,6 +13124,20 @@ fn hearts_export(conn: &Connection, id: i64) -> Vec<Value> {
     rows.flatten().collect()
 }
 
+fn daily_facts_export(conn: &Connection, id: i64) -> Vec<Value> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT fact_date,where_text,busy_text,mood_text,open_items_json,agreements_json,yesterday_summary \
+         FROM daily_facts WHERE character_id=?1 ORDER BY fact_date ASC LIMIT 400",
+    ) else { return Vec::new() };
+    let Ok(rows) = stmt.query_map([id], |r| {
+        Ok(json!({"fact_date": r.get::<_, String>(0)?, "where_text": r.get::<_, String>(1)?,
+            "busy_text": r.get::<_, String>(2)?, "mood_text": r.get::<_, String>(3)?,
+            "open_items_json": r.get::<_, String>(4)?, "agreements_json": r.get::<_, String>(5)?,
+            "yesterday_summary": r.get::<_, String>(6)?}))
+    }) else { return Vec::new() };
+    rows.flatten().collect()
+}
+
 fn export_character_json(
     conn: &Connection,
     db_path: &std::path::Path,
@@ -13005,6 +13523,8 @@ fn export_character_json(
     exported["weekly_lines"] = json!(life_line_export(conn, id, "weekly_lines"));
     exported["keepsakes"] = json!(life_line_export(conn, id, "keepsakes"));
     exported["shared_moments"] = json!(life_line_export(conn, id, "shared_moments"));
+    // 0.5.0 今日事实单随备份往返（恢复后昨日小结不断线）。
+    exported["daily_facts"] = json!(daily_facts_export(conn, id));
     exported["mode"] = json!(c.mode);
     exported["mode_switches"] = c.switches.to_json();
     exported["memory_tier"] = json!(c.memory_tier);
@@ -14935,6 +15455,22 @@ fn import_backup_value_inner(
                     truncate_chars(&v_str(row, "note"), 200), now_iso()],
             ).map_err(db_err)?;
         }
+        // 0.5.0 今日事实单恢复（旧备份无此项容错，坏行跳过）。
+        for row in v_array(ch, "daily_facts").iter().take(400) {
+            let fact_date = truncate_chars(v_str(row, "fact_date").trim(), 20);
+            if fact_date.is_empty() { continue; }
+            tx.execute(
+                "INSERT OR IGNORE INTO daily_facts(character_id,fact_date,where_text,busy_text,mood_text,open_items_json,agreements_json,yesterday_summary,updated_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![new_id, fact_date,
+                    truncate_chars(&v_str(row, "where_text"), 120),
+                    truncate_chars(&v_str(row, "busy_text"), 160),
+                    truncate_chars(&v_str(row, "mood_text"), 120),
+                    truncate_chars(&v_str(row, "open_items_json"), 1000),
+                    truncate_chars(&v_str(row, "agreements_json"), 1000),
+                    truncate_chars(&v_str(row, "yesterday_summary"), 160), now_iso()],
+            ).map_err(db_err)?;
+        }
         if let Some(ext) = ch.get("character_extension").filter(|v| v.is_object()) {
             let manifest_json = v_str(ext, "manifest_json");
             if !manifest_json.is_empty() && manifest_json.len() <= 20 * 1024 * 1024 {
@@ -16620,6 +17156,66 @@ mod tests {
         let bad = json!({"format": "other", "format_version": 1,
             "id": "com.example.x", "name": "x", "version": "1", "contents": {}});
         assert!(crate::plugins::validate_package(&bad).is_err());
+    }
+
+    #[test]
+    fn v050_daily_facts_parse_caps_and_fallback() {
+        let hard = DailyFacts {
+            where_text: "在泉州，在家休息".into(),
+            busy_text: "整理阳台花草".into(),
+            mood_text: "心情平稳".into(),
+            open_items: vec!["想去看海".into()],
+            agreements: vec!["约定周末一起散步".into()],
+            yesterday_summary: "昨天去了市场".into(),
+        };
+        // 模型压缩：逐项封顶、列表最多两件。
+        let raw = r#"{"where":"在泉州家里","busy":"忙着整理阳台","mood":"平静",            "open_items":["一","二","三"],"agreements":[],"yesterday":""}"#;
+        let parsed = parse_daily_facts_json(raw, &hard);
+        assert_eq!(parsed.where_text, "在泉州家里");
+        assert_eq!(parsed.open_items.len(), 2);
+        // 空项回退硬事实，不被模型抹掉。
+        assert_eq!(parsed.agreements, hard.agreements);
+        assert_eq!(parsed.yesterday_summary, hard.yesterday_summary);
+        // 坏 JSON 整份回退硬事实。
+        let fallback = parse_daily_facts_json("不是JSON", &hard);
+        assert_eq!(fallback.busy_text, hard.busy_text);
+        // 注入文本：五项齐、冲突以事实为准、昨日小结在。
+        let text = daily_fact_text(&hard, "chat");
+        assert!(text.contains("【今日事实】"));
+        assert!(text.contains("在哪：在泉州"));
+        assert!(text.contains("未完小事：想去看海"));
+        assert!(text.contains("约定：约定周末一起散步"));
+        assert!(text.contains("昨天：昨天去了市场"));
+        assert!(text.contains("以这份事实为准"));
+        // 空事实单不注入。
+        assert!(daily_fact_text(&DailyFacts::default(), "chat").is_empty());
+        // 跨月昨日日期正确。
+        assert_eq!(yesterday_key(Some("2027-03-01T08:00:00+08:00")), "2027-02-28");
+    }
+
+    #[test]
+    fn v050_daily_topic_pick_cooldown_and_drop() {
+        let candidates = vec![
+            ("阳台花草长势".to_string(), "分享阳台花草的长势".to_string()),
+            ("猫又睡了".to_string(), "聊聊猫今天睡哪".to_string()),
+            ("新书读后感".to_string(), "聊聊新书的读后感".to_string()),
+        ];
+        // 冷却词命中跳过：候选含「猫」且猫已冷却时不选它。
+        let cooled = vec!["猫".to_string()];
+        for seed in ["a", "b", "c", "d", "e"] {
+            let picked = pick_daily_topic(&candidates, &cooled, &[], seed).unwrap();
+            assert!(!picked.contains("猫"), "{seed}: {picked}");
+        }
+        // 最近已提过（没接住）放下：全部提过则无话题，不硬聊。
+        let recent = vec![
+            "阳台花草长势不错".to_string(),
+            "猫又睡了".to_string(),
+            "新书读后感写完了".to_string(),
+        ];
+        assert!(pick_daily_topic(&candidates, &[], &recent, "x").is_none());
+        // 一次只给一个：返回单句候选。
+        let one = pick_daily_topic(&candidates, &[], &[], "seed").unwrap();
+        assert!(candidates.iter().any(|(_, t)| t == &one));
     }
 
     #[test]

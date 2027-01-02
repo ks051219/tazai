@@ -4,7 +4,7 @@ This manual explains how to use the app, not how it works inside. Follow along a
 
 One thing first: Chaoshou Muhou is not a chatbot shell and not a mobile SillyTavern. It is **raising-style companionship**: characters have their own routines and states, reach out to you proactively, remember what matters and let small things fade, and your relationship changes slowly as you spend time together. Character cards and lorebooks are only the doorway to bring a character in.
 
-Current version 0.4.1. This manual only describes features that already work. See also the [Chinese manual](用户手册.md) and the [Japanese manual](user-manual.ja.md).
+Current version 0.5.0. This manual only describes features that already work. See also the [Chinese manual](用户手册.md) and the [Japanese manual](user-manual.ja.md).
 
 ---
 
@@ -180,6 +180,13 @@ No. Each key makes its own requests and the provider rate-limits per key, so bac
 ---
 
 Questions? Check the run log first, then bring it to the developer. Enjoy your time together.
+
+## What's new in 0.5.0: daily fact sheet, everyday topics, bundles, hold-to-talk
+
+- **Daily fact sheet**: where TA is today, what they're busy with, mood, unfinished small things, and agreements — five items max, shared by chat, proactive messages, and diary, with yesterday's summary carried over. Internal only: no screen, nothing to configure. Off automatically in light/one-shot modes.
+- **Everyday topics**: TA picks one small thing from their life line, unfinished items, shared-moment invites, keepsakes, your plans, or likes to start a topic — one at a time, dropped if you don't pick it up; talked-out topics stay cooled.
+- **Bundle import**: pick a bundle zip (packed by the Zhaoshou Muhou tool) under Me → Extensions → Import. Review the list, select packs, then confirm who each pack is for one by one; bad packs, fingerprint mismatches, and missing packs are skipped with reasons, with a summary at the end. Single-pack import is unchanged.
+- **Hold-to-talk dictation**: hold the mic left of the chat input, speak, release, and the text lands in the input box for you to confirm before sending. No recordings are stored and TA only receives text. If permission is denied you'll be told why with a shortcut to system settings; if the phone has no recognition service, use your keyboard's voice input instead.
 
 ## What's new in 0.4.1: clearer weather errors, voice only on proactive messages
 

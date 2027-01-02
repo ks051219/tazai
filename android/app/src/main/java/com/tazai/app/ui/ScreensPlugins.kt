@@ -38,6 +38,7 @@ import com.tazai.app.data.PluginInstruction
 import com.tazai.app.data.CharacterExtensionPreview
 import com.tazai.app.data.PluginPreview
 import com.tazai.app.data.friendlyError
+import com.tazai.app.data.BundleZip
 import com.tazai.app.data.PluginZip
 import com.tazai.app.data.ScopeCharacter
 import com.tazai.app.data.appliesToScopeLabel
@@ -97,6 +98,14 @@ fun PluginsScreen(
     var preview by remember { mutableStateOf<PluginPreview?>(null) }
     var charPreview by remember { mutableStateOf<CharacterExtensionPreview?>(null) }
     var charBody by remember { mutableStateOf<JSONObject?>(null) }
+    // 0.5.0 扩展合集：预览清单 → 逐个走单包确认 → 汇总。
+    var bundlePreview by remember { mutableStateOf<BundleZip.Result?>(null) }
+    var bundleName by remember { mutableStateOf("") }
+    var bundleQueue by remember { mutableStateOf<List<BundleZip.SubPack>>(emptyList()) }
+    var bundleCurrent by remember { mutableStateOf<BundleZip.SubPack?>(null) }
+    var bundleResults by remember { mutableStateOf<List<String>>(emptyList()) }
+    var bundleSummary by remember { mutableStateOf<List<String>?>(null) }
+    fun bundleActive() = bundleCurrent != null || bundleQueue.isNotEmpty()
     var typeFilter by remember {
         mutableStateOf(
             when (section) {
@@ -133,6 +142,97 @@ fun PluginsScreen(
         }
     }
 
+    // 单个包导入处理（单包与合集子包共用）：解包→后端预览→
+    // 设置确认弹窗状态。失败抛错，调用方决定提示还是跳过。
+    suspend fun processImportBytes(bytes: ByteArray) {
+        if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size))) &&
+            withContext(Dispatchers.IO) { PluginZip.hasCharacterPack(bytes) }
+        ) {
+            // 角色扩展：解包后后端校验指纹/格式，预览确认再入住。
+            val char = withContext(Dispatchers.IO) {
+                PluginZip.readCharacter(java.io.ByteArrayInputStream(bytes))
+            }
+            // bodyJson 已含 markdown_files（角色包 MD），预览与
+            // 入住（复制同一份 body）都带上。
+            val body = char.bodyJson()
+            charBody = body
+            charPreview = Api.characterExtensionPreview(body)
+        } else if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size)))) {
+            val zip = withContext(Dispatchers.IO) {
+                PluginZip.read(java.io.ByteArrayInputStream(bytes))
+            }
+            val parsed = withContext(Dispatchers.IO) {
+                runCatching { JSONObject(zip.pluginJson.trim().trimStart('\uFEFF')) }
+                    .getOrElse {
+                        throw IllegalArgumentException(
+                            t("这个 zip 里的包说明读不出来，请确认是《朝守暮候》扩展包。") +
+                                t("Markdown 内容包也要带 JSON 的包说明。")
+                        )
+                    }
+            }
+            val attachments = zip.attachmentsJson()
+            val markdownFiles = zip.markdownFilesJson()
+            pendingPackage = parsed
+            pendingAttachments = attachments
+            pendingMarkdownFiles = markdownFiles
+            pendingIgnored = zip.ignoredCount
+            pendingMarkdown = zip.markdownCount
+            preview = Api.pluginPreview(parsed, attachments, markdownFiles)
+        } else {
+            if (bytes.size > MAX_PLUGIN_BYTES) {
+                throw IllegalArgumentException(
+                    t("这个插件包太大了（超过 16MB），请确认选对了文件。")
+                )
+            }
+            val text = bytes.toString(Charsets.UTF_8)
+            val parsed = withContext(Dispatchers.IO) {
+                runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
+                    .getOrElse {
+                        throw IllegalArgumentException(
+                            t("这个文件读不出来，请确认是《朝守暮候》扩展包 JSON 或 zip。") +
+                                t("单个 Markdown 文件不能直接装，请选打包好的 zip") +
+                                t("（里面带 JSON 包说明和 Markdown 内容）。")
+                        )
+                    }
+            }
+            pendingPackage = parsed
+            pendingAttachments = null
+            pendingMarkdownFiles = null
+            pendingIgnored = 0
+            pendingMarkdown = 0
+            preview = Api.pluginPreview(parsed)
+        }
+    }
+
+    // 合集逐个推进：记下上一个结果，取下一个子包走单包确认；
+    // 预览/校验失败单个跳过继续，全部处理完出汇总。
+    fun advanceBundle(resultLine: String?) {
+        if (resultLine != null) bundleResults = bundleResults + resultLine
+        bundleCurrent = null
+        scope.launch {
+            busy = true
+            while (bundleQueue.isNotEmpty()) {
+                val next = bundleQueue.first()
+                bundleQueue = bundleQueue.drop(1)
+                bundleCurrent = next
+                val failure = runCatching { processImportBytes(next.bytes) }
+                    .exceptionOrNull()
+                if (failure == null) {
+                    busy = false
+                    return@launch
+                }
+                bundleResults = bundleResults +
+                    "✗ 「${next.name}」跳过：" +
+                    friendlyError(failure, t("这个子包读不出来。"))
+                bundleCurrent = null
+            }
+            busy = false
+            bundleSummary = bundleResults
+            reload()
+            scope.launch { ThemeStore.refresh(context) }
+        }
+    }
+
     val importPicker = rememberSafeFilePicker(showMessage, PLUGIN_PICKER_MIME_TYPES) { uri ->
         if (busy) return@rememberSafeFilePicker
         busy = true
@@ -160,70 +260,11 @@ fun PluginsScreen(
                         out.toByteArray()
                     }
                 }
-                if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size))) &&
-                    withContext(Dispatchers.IO) { PluginZip.hasCharacterPack(bytes) }
-                ) {
-                    // 角色扩展：解包后后端校验指纹/格式，预览确认再入住。
-                    val char = withContext(Dispatchers.IO) {
-                        PluginZip.readCharacter(java.io.ByteArrayInputStream(bytes))
-                    }
-                    // bodyJson 已含 markdown_files（角色包 MD），预览与
-                    // 入住（复制同一份 body）都带上。
-                    val body = char.bodyJson()
-                    PendingPluginImport(null, null, null, 0, 0) to
-                        ((body to Api.characterExtensionPreview(body)) to null as PluginPreview?)
-                } else if (PluginZip.isZipMagic(bytes.copyOf(minOf(4, bytes.size)))) {
-                    val zip = withContext(Dispatchers.IO) {
-                        PluginZip.read(java.io.ByteArrayInputStream(bytes))
-                    }
-                    val parsed = withContext(Dispatchers.IO) {
-                        runCatching { JSONObject(zip.pluginJson.trim().trimStart('\uFEFF')) }
-                            .getOrElse {
-                                throw IllegalArgumentException(
-                                    t("这个 zip 里的包说明读不出来，请确认是《朝守暮候》扩展包。") +
-                                        t("Markdown 内容包也要带 JSON 的包说明。")
-                                )
-                            }
-                    }
-                    val attachments = zip.attachmentsJson()
-                    val markdownFiles = zip.markdownFilesJson()
-                    PendingPluginImport(
-                        parsed, attachments, markdownFiles,
-                        zip.ignoredCount, zip.markdownCount,
-                    ) to (null as Pair<JSONObject, CharacterExtensionPreview>? to
-                        Api.pluginPreview(parsed, attachments, markdownFiles))
+                // 0.5.0 扩展合集：先拆清单预览，勾选后逐个确认。
+                if (withContext(Dispatchers.IO) { BundleZip.isBundle(bytes) }) {
+                    bundlePreview = withContext(Dispatchers.IO) { BundleZip.read(bytes) }
                 } else {
-                    if (bytes.size > MAX_PLUGIN_BYTES) {
-                        throw IllegalArgumentException(
-                            t("这个插件包太大了（超过 16MB），请确认选对了文件。")
-                        )
-                    }
-                    val text = bytes.toString(Charsets.UTF_8)
-                    val parsed = withContext(Dispatchers.IO) {
-                        runCatching { JSONObject(text.trim().trimStart('\uFEFF')) }
-                            .getOrElse {
-                                throw IllegalArgumentException(
-                                    t("这个文件读不出来，请确认是《朝守暮候》扩展包 JSON 或 zip。") +
-                                        t("单个 Markdown 文件不能直接装，请选打包好的 zip") +
-                                        t("（里面带 JSON 包说明和 Markdown 内容）。")
-                                )
-                            }
-                    }
-                    PendingPluginImport(parsed, null, null, 0, 0) to
-                        (null as Pair<JSONObject, CharacterExtensionPreview>? to Api.pluginPreview(parsed))
-                }
-            }.onSuccess { (pending, pair) ->
-                val (charPair, pv) = pair
-                if (charPair != null) {
-                    charBody = charPair.first
-                    charPreview = charPair.second
-                } else {
-                    pendingPackage = pending.packageJson
-                    pendingAttachments = pending.attachments
-                    pendingMarkdownFiles = pending.markdownFiles
-                    pendingIgnored = pending.ignoredCount
-                    pendingMarkdown = pending.markdownCount
-                    preview = pv
+                    processImportBytes(bytes)
                 }
             }.onFailure {
                 showMessage(friendlyError(it, t("扩展包读不出来。")))
@@ -269,7 +310,9 @@ fun PluginsScreen(
                     t("扩展包分四类：角色扩展（导入后一位新 TA 入住，不覆盖已养成的 TA）、剧情扩展（剧场场景与连载）、") +
                         t("生活扩展（世界书、生活事件与模板）、功能扩展；规则包单独一类。都不带可执行代码，") +
                         t("内容也可以是 Markdown 文档（打包在 zip 里，包说明仍是 JSON）。导入前先给你看包里有什么、") +
-                        t("给谁用，你确认了才装；指令类内容默认不生效，你勾选了才开。角色扩展入住后不在下面列表里，") +
+                        t("给谁用，你确认了才装；指令类内容默认不生效，你勾选了才开。") +
+                        t("一个 zip 装多个扩展的合集包也能直接选，会逐个确认每个包给谁用，坏的单个跳过。") +
+                        t("角色扩展入住后不在下面列表里，") +
                         t("删 TA 走角色自己的删除；其他扩展卸载会删掉包带进来的全部内容，你自己建的和角色卡的内容不受影响。"),
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Muted,
                 )
@@ -410,13 +453,20 @@ fun PluginsScreen(
             pendingMarkdown = 0
             mismatchAck = null
         }
+        // 合集中取消这个包 = 跳过它继续下一个，不整批放弃。
+        val dismissPreview = {
+            val wasBundle = bundleActive()
+            val skippedName = bundleCurrent?.name ?: pv.name
+            clearPreview()
+            if (wasBundle) advanceBundle("✗ 「$skippedName」跳过：你取消了这个包。")
+        }
         if (isSignatureMismatch(pv.signatureStatus) &&
             mismatchAck != "plugin:" + pv.id
         ) {
             SignatureMismatchDialog(
                 packageName = pv.name,
                 onContinue = { mismatchAck = "plugin:" + pv.id },
-                onCancel = clearPreview,
+                onCancel = dismissPreview,
             )
         } else {
             PluginImportConfirmDialog(
@@ -425,7 +475,7 @@ fun PluginsScreen(
                 ignoredCount = pendingIgnored,
                 markdownCount = pendingMarkdown,
                 characters = pv.scopeCharacters.ifEmpty { allCharacters },
-                onDismiss = clearPreview,
+                onDismiss = dismissPreview,
                 onConfirm = { enableIds, enabledCharacterIds ->
                     busy = true
                     scope.launch {
@@ -447,13 +497,26 @@ fun PluginsScreen(
                                         else -> "插件「${pv.name}」装好了。"
                                     }
                                 )
+                                val wasBundle = bundleActive()
                                 clearPreview()
                                 expandedId = pv.id
                                 reload()
                                 scope.launch { ThemeStore.refresh(context) }
+                                if (wasBundle) {
+                                    advanceBundle("✓ 「${pv.name}」装好了。")
+                                }
                             }
                             .onFailure {
                                 showMessage(friendlyError(it, t("安装失败，原有数据没动。")))
+                                // 合集中安装失败单个跳过，不挡后面的包。
+                                if (bundleActive()) {
+                                    val failedName = bundleCurrent?.name ?: pv.name
+                                    clearPreview()
+                                    advanceBundle(
+                                        "✗ 「$failedName」跳过：" +
+                                            friendlyError(it, t("安装失败。"))
+                                    )
+                                }
                             }
                         busy = false
                     }
@@ -471,13 +534,23 @@ fun PluginsScreen(
         SignatureMismatchDialog(
             packageName = cp.name,
             onContinue = { mismatchAck = "character:" + cp.name },
-            onCancel = { charPreview = null; charBody = null; mismatchAck = null },
+            onCancel = {
+                val wasBundle = bundleActive()
+                val skippedName = bundleCurrent?.name ?: cp.name
+                charPreview = null; charBody = null; mismatchAck = null
+                if (wasBundle) advanceBundle("✗ 「$skippedName」跳过：你取消了这个包。")
+            },
         )
     } else if (cp != null && cb != null) {
         CharacterExtensionConfirmDialog(
             preview = cp,
             busy = busy,
-            onDismiss = { charPreview = null; charBody = null; mismatchAck = null },
+            onDismiss = {
+                val wasBundle = bundleActive()
+                val skippedName = bundleCurrent?.name ?: cp.name
+                charPreview = null; charBody = null; mismatchAck = null
+                if (wasBundle) advanceBundle("✗ 「$skippedName」跳过：你取消了这个包。")
+            },
             onConfirm = { relationship, gender, enableRules, enableStatus, enableRegex,
                           mode, modeSwitches ->
                 busy = true
@@ -498,14 +571,50 @@ fun PluginsScreen(
                     runCatching { Api.characterExtensionInstall(body) }
                         .onSuccess {
                             showMessage("「${cp.name}」入住好了，去手账里看看 TA。")
+                            val wasBundle = bundleActive()
                             charPreview = null
                             charBody = null
                             mismatchAck = null
+                            if (wasBundle) advanceBundle("✓ 「${cp.name}」入住好了。")
                         }
-                        .onFailure { showMessage(friendlyError(it, t("入住失败，原有数据没动。"))) }
+                        .onFailure {
+                            showMessage(friendlyError(it, t("入住失败，原有数据没动。")))
+                            if (bundleActive()) {
+                                val failedName = bundleCurrent?.name ?: cp.name
+                                charPreview = null
+                                charBody = null
+                                mismatchAck = null
+                                advanceBundle(
+                                    "✗ 「$failedName」跳过：" +
+                                        friendlyError(it, t("入住失败。"))
+                                )
+                            }
+                        }
                     busy = false
                 }
             },
+        )
+    }
+
+    bundlePreview?.let { bundle ->
+        BundleImportDialog(
+            bundle = bundle,
+            onDismiss = { bundlePreview = null },
+            onStart = { selected ->
+                bundlePreview = null
+                bundleName = bundle.name
+                bundleQueue = selected
+                bundleResults = emptyList()
+                advanceBundle(null)
+            },
+        )
+    }
+
+    bundleSummary?.let { results ->
+        BundleSummaryDialog(
+            bundleName = bundleName,
+            results = results,
+            onDismiss = { bundleSummary = null },
         )
     }
 

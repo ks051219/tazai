@@ -537,6 +537,7 @@ fun ChatScreen(
             quoteTarget = quoteTarget,
             onClearQuote = { quoteTarget = null },
             onSend = { send() },
+            showMessage = showMessage,
         )
     }
 
@@ -950,6 +951,7 @@ private fun ChatBottomBar(
     quoteTarget: ChatMessage?,
     onClearQuote: () -> Unit,
     onSend: () -> Unit,
+    showMessage: (String) -> Unit,
 ) {
     if (failedText != null && !sending) {
         Row(
@@ -999,6 +1001,11 @@ private fun ChatBottomBar(
     ) {
         val keyboard = LocalSoftwareKeyboardController.current
         val focusManager = LocalFocusManager.current
+        // 0.5.0：按住说话转文字进输入框，确认后再发送（VoiceInput.kt）。
+        VoiceInputButton(
+            onSpoken = { onInputChange(mergeVoiceText(input, it)) },
+            showMessage = showMessage,
+        )
         Text(
             "☺", style = MaterialTheme.typography.titleLarge, color = Palette.Muted,
             modifier = Modifier.clickable {
