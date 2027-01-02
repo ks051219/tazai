@@ -469,6 +469,12 @@ private fun MeAboutCard(
                 }
             }
         }
+        // 天气数据署名（MET Norway 数据 CC BY 4.0 要求标明来源）。
+        Text(
+            t("天气数据来源：Open-Meteo；备源 MET Norway（挪威气象局，CC BY 4.0）"),
+            style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        )
     }
 }
 

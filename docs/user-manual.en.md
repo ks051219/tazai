@@ -183,7 +183,7 @@ Questions? Check the run log first, then bring it to the developer. Enjoy your t
 
 ## What's new in 0.4.1: clearer weather errors, voice only on proactive messages
 
-- **Weather**: when a lookup fails, Settings now says why in plain words — the weather service is rate-limiting (too many lookups or today's quota used up; your city is not wrong), the service is temporarily down, the city wasn't found, or it's a network problem. Failures are written to the app log and retried only after a backoff, so the app no longer hammers the service. During a rate-limit backoff, even tapping "Check the weather" waits; if the city wasn't found, write its full name and check manually.
+- **Weather**: dual-source lookup — when the Open-Meteo primary is rate-limited or down, the app automatically switches to MET Norway (Norwegian Meteorological Institute) as backup, and each line under Settings weather lookup labels its source (source: Open-Meteo / backup source: MET Norway). If both fail, Settings says why in plain words (rate limit, service down, city not found, or network problem); failures are logged and retried only after a backoff. If the city wasn't found, write its full name and check manually. Weather data sources: Open-Meteo and MET Norway (CC BY 4.0).
 - **Voice**: voice only rides on proactive messages. Ordinary text replies have no play button, and lots-of-voice no longer synthesizes daily replies; the three frequencies govern proactive messages only (below).
 
 ## What's new in 0.4.0: TA's voice, model page, scheduled wake-ups

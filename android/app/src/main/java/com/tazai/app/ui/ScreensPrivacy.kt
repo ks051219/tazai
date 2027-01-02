@@ -68,7 +68,7 @@ private val PRIVACY_ZH = PrivacyText(
         ),
         PrivacySection(
             "3. 出网只有四处。",
-            "一是模型接口：为了生成回复，应用会把对话内容发送给你自己填写的模型服务商（例如 DeepSeek），相关费用由你与该服务商结算，对话内容在服务商一侧如何处理，适用该服务商的隐私政策，请在使用前自行了解。二是语音合成：配了语音服务商后，你点开听或自动带语音的那句话会发送给你自己填写的语音服务商（例如火山豆包、Fish Audio、MiniMax）合成声音，费用由你与该服务商结算，适用该服务商的隐私政策；没配语音或选「只文字」时不会发送。三是天气：填了城市后，应用会向天气服务查询天气，只发送城市名。四是检查更新：应用会访问 GitHub 获取版本信息。除此之外，应用不向我们的服务器发送任何数据——我们没有服务器。",
+            "一是模型接口：为了生成回复，应用会把对话内容发送给你自己填写的模型服务商（例如 DeepSeek），相关费用由你与该服务商结算，对话内容在服务商一侧如何处理，适用该服务商的隐私政策，请在使用前自行了解。二是语音合成：配了语音服务商后，你点开听或自动带语音的那句话会发送给你自己填写的语音服务商（例如火山豆包、Fish Audio、MiniMax）合成声音，费用由你与该服务商结算，适用该服务商的隐私政策；没配语音或选「只文字」时不会发送。三是天气：填了城市后，应用会向天气服务查询天气（Open-Meteo 主源，主源限流或异常时自动切换挪威气象局 MET Norway 备源），只发送城市名及由城市名查得的坐标（截断到小数点后 4 位），不发送你的实时位置。天气数据来源：Open-Meteo 与 MET Norway（CC BY 4.0）。四是检查更新：应用会访问 GitHub 获取版本信息。除此之外，应用不向我们的服务器发送任何数据——我们没有服务器。",
         ),
         PrivacySection(
             "4. 不收集、不上传、不出售个人数据。",
@@ -106,7 +106,7 @@ private val PRIVACY_EN = PrivacyText(
         ),
         PrivacySection(
             "3. Network traffic goes to four places only.",
-            "First, the model provider: to generate replies, the app sends conversation content to the model provider you configure yourself (for example, DeepSeek). Fees are settled between you and that provider, and how the provider handles conversation content is governed by that provider's own privacy policy, which you should review before use. Second, voice synthesis: if you configure a voice provider, the message you play (or that automatically carries voice) is sent to the voice provider you configure yourself (for example, Volcano Doubao, Fish Audio, or MiniMax) to synthesize speech. Fees are settled between you and that provider, under that provider's own privacy policy; nothing is sent if voice is not configured or set to text only. Third, weather: if you enter a city, the app queries a weather service, sending only the city name. Fourth, update checks: the app contacts GitHub to check for new versions. Beyond these, the app sends no data to our servers — we operate none.",
+            "First, the model provider: to generate replies, the app sends conversation content to the model provider you configure yourself (for example, DeepSeek). Fees are settled between you and that provider, and how the provider handles conversation content is governed by that provider's own privacy policy, which you should review before use. Second, voice synthesis: if you configure a voice provider, the message you play (or that automatically carries voice) is sent to the voice provider you configure yourself (for example, Volcano Doubao, Fish Audio, or MiniMax) to synthesize speech. Fees are settled between you and that provider, under that provider's own privacy policy; nothing is sent if voice is not configured or set to text only. Third, weather: if you enter a city, the app queries a weather service (Open-Meteo as the primary source, automatically switching to MET Norway, the Norwegian Meteorological Institute, as backup when the primary is rate-limited or down), sending only the city name and the coordinates looked up from that city name (truncated to 4 decimal places), never your real-time location. Weather data sources: Open-Meteo and MET Norway (CC BY 4.0). Fourth, update checks: the app contacts GitHub to check for new versions. Beyond these, the app sends no data to our servers — we operate none.",
         ),
         PrivacySection(
             "4. We do not collect, upload, or sell personal data.",

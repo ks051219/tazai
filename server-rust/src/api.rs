@@ -5782,11 +5782,12 @@ fn weather_status_json(conn: &Connection) -> Value {
         .ok().filter(|v| v.is_array()).unwrap_or_else(|| json!([]))
 }
 
-fn record_weather_result(conn: &Connection, city: &str, ok: bool, text: &str, error: &str) {
+fn record_weather_result(conn: &Connection, city: &str, ok: bool, text: &str, error: &str, source: &str) {
     let mut arr = weather_status_json(conn).as_array().cloned().unwrap_or_default();
     arr.retain(|v| v.get("city").and_then(|c| c.as_str()) != Some(city));
     arr.push(json!({
-        "city": city, "ok": ok, "text": text, "error": error, "at": now_iso(),
+        "city": city, "ok": ok, "text": text, "error": error,
+        "source": source, "at": now_iso(),
     }));
     let _ = set_setting(conn, "weather_last_results",
         &Value::Array(arr).to_string());
@@ -11061,6 +11062,15 @@ fn cached_weather(conn: &Connection, city: &str) -> Option<String> {
     let v: Value = serde_json::from_str(&raw).ok()?;
     let at = v.get("at").and_then(|x| x.as_str())?;
     if days_since(at) * 24.0 > 3.0 { return None; }
+    // MET 备源尊重 Expires：过期即失效（3 小时上限同时满足
+    // 北欧以外不频繁重查的规矩）。
+    if let Some(exp) = v.get("expires_at").and_then(|x| x.as_str()) {
+        if let Ok(exp) = chrono::DateTime::parse_from_rfc3339(exp) {
+            if chrono::Utc::now() > exp.with_timezone(&chrono::Utc) {
+                return None;
+            }
+        }
+    }
     let text = v.get("text").and_then(|x| x.as_str())?.trim().to_string();
     if text.is_empty() { None } else { Some(text) }
 }
@@ -11211,6 +11221,105 @@ fn parse_forecast_response(status: u16, body: &Value) -> Result<String, WeatherE
     Ok(format!("{}，约 {:.0}°C", weather_code_label(code), temp))
 }
 
+
+/// 天气查询结果：文本 + 来源（设置页可见标注）+ 切换原因 + 过期时刻。
+struct WeatherOutcome {
+    text: String,
+    source: &'static str,
+    fallback_reason: Option<String>,
+    expires_at: Option<String>,
+}
+
+/// 主源哪些失败切备源（纯函数）：429 限流 / 接口异常切 MET Norway；
+/// 查不到城市、网络问题不切（备源也救不了）。
+fn should_fallback_to_met(category: &str) -> bool {
+    matches!(category, "rate_limited" | "api_error")
+}
+
+/// MET 规矩：经纬度截断到 4 位小数（纯函数）。
+fn truncate_coord(v: f64) -> f64 {
+    (v * 10_000.0).trunc() / 10_000.0
+}
+
+/// MET symbol_code 人话（纯函数）：去掉 _day/_night 等后缀再匹配。
+fn met_symbol_label(code: &str) -> &'static str {
+    let base = code.trim()
+        .trim_end_matches("_polartwilight")
+        .trim_end_matches("_day")
+        .trim_end_matches("_night");
+    if base.contains("thunder") { return "雷阵雨"; }
+    match base {
+        "clearsky" => "晴",
+        "fair" => "少云",
+        "partlycloudy" => "多云",
+        "cloudy" => "阴",
+        "fog" => "有雾",
+        "lightrain" | "lightrainshowers" => "小雨",
+        "rain" | "rainshowers" => "下雨",
+        "heavyrain" | "heavyrainshowers" => "大雨",
+        "lightsnow" | "lightsnowshowers" => "小雪",
+        "snow" | "snowshowers" => "下雪",
+        "heavysnow" | "heavysnowshowers" => "大雪",
+        "lightsleet" | "sleet" | "heavysleet"
+        | "lightsleetshowers" | "sleetshowers" | "heavysleetshowers" => "雨夹雪",
+        _ => "天气多变",
+    }
+}
+
+/// 解析 MET Norway compact 返回（纯函数，脱敏样本单测）：
+/// properties.timeseries[0] 的即时温度 + next_1_hours 天气符号。
+fn parse_met_response(status: u16, body: &Value) -> Result<String, WeatherError> {
+    if let Some(e) = weather_status_error(status, body) {
+        return Err(e);
+    }
+    let first = body.pointer("/properties/timeseries/0").ok_or_else(|| {
+        WeatherError::new("api_error", "备源天气这次没给数据，晚点会自动再试")
+    })?;
+    let temp = first.pointer("/data/instant/details/air_temperature")
+        .and_then(|v| v.as_f64())
+        .ok_or_else(|| WeatherError::new(
+            "api_error", "备源天气这次没给温度，晚点会自动再试"))?;
+    let symbol = first.pointer("/data/next_1_hours/summary/symbol_code")
+        .or_else(|| first.pointer("/data/next_6_hours/summary/symbol_code"))
+        .and_then(|v| v.as_str()).unwrap_or("");
+    Ok(format!("{}，约 {:.0}°C", met_symbol_label(symbol), temp))
+}
+
+fn weather_geo_key(city: &str) -> String {
+    format!("weather_geo_{}", city.trim())
+}
+
+/// 读缓存坐标：地理编码结果缓存复用，避免每次重查（也少打主源）。
+fn cached_geocode(conn: &Connection, city: &str) -> Option<(f64, f64)> {
+    let raw = get_setting(conn, &weather_geo_key(city));
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    Some((v.get("lat")?.as_f64()?, v.get("lon")?.as_f64()?))
+}
+
+/// MET Norway 备源查询：User-Agent 标识应用名+版本+官网/联系邮箱
+/// （MET 规矩，缺了会被 403）；坐标截断 4 位；Expires 透传给缓存。
+async fn fetch_met_weather(
+    state: &AppState, lat: f64, lon: f64,
+) -> Result<(String, Option<String>), WeatherError> {
+    let resp = state.http
+        .get("https://api.met.no/weatherapi/locationforecast/2.0/compact")
+        .query(&[("lat", format!("{:.4}", truncate_coord(lat))),
+                 ("lon", format!("{:.4}", truncate_coord(lon)))])
+        .header("User-Agent",
+            "ZhaoshouMuhou/0.4.1 (+https://zsmh.pages.dev; contact siben8@gmail.com)")
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(8))
+        .send().await
+        .map_err(|e| WeatherError::network(e.is_timeout()))?;
+    let status = resp.status().as_u16();
+    let expires_at = resp.headers().get("expires")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| chrono::DateTime::parse_from_rfc2822(h).ok())
+        .map(|t| t.with_timezone(&chrono::Utc).to_rfc3339());
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    Ok((parse_met_response(status, &body)?, expires_at))
+}
+
 /// 刷新双城市天气缓存（异步；失败静默不注入聊天，但写日志、
 /// 记录到设置页可见，并退避一段时间不自动重试）。
 async fn refresh_weather(state: &AppState, character_id: i64) {
@@ -11248,12 +11357,22 @@ async fn refresh_weather_city(state: &AppState, city: &str, force: bool) {
         }
     }
     match fetch_weather_text(state, city).await {
-        Ok(text) => {
+        Ok(outcome) => {
+            // 日志记明用了哪个源、为何切换（只记城市/来源/类别）。
+            app_log(&state.db_path, "INFO", "weather.fetch",
+                &format!("城市「{city}」天气查询成功（来源 {}）{}",
+                    outcome.source,
+                    outcome.fallback_reason.as_deref()
+                        .map(|r| format!("；主源{r}，已自动切换备源"))
+                        .unwrap_or_default()));
             if let Ok(conn) = state.conn() {
                 let _ = set_setting(&conn, &weather_cache_key(city),
-                    &json!({"at": now_iso(), "text": text}).to_string());
+                    &json!({"at": now_iso(), "text": outcome.text,
+                            "source": outcome.source,
+                            "expires_at": outcome.expires_at}).to_string());
                 let _ = set_setting(&conn, &weather_fail_key(city), "");
-                record_weather_result(&conn, city, true, &text, "");
+                record_weather_result(&conn, city, true, &outcome.text, "",
+                    outcome.source);
             }
         }
         Err(e) => {
@@ -11266,53 +11385,90 @@ async fn refresh_weather_city(state: &AppState, city: &str, force: bool) {
                 let _ = set_setting(&conn, &weather_fail_key(city),
                     &json!({"at": now_iso(), "category": e.category,
                             "error": e.message}).to_string());
-                record_weather_result(&conn, city, false, "", &e.message);
+                record_weather_result(&conn, city, false, "", &e.message, "");
             }
         }
     }
 }
 
-/// 查天气：城市名变体逐个试地理编码（泉州→泉州市），挑最佳结果；
-/// 超时 8 秒。限流/接口异常/网络问题立即停（不再试变体加重负担），
-/// 只有「没这个城市」才继续试下一个变体。失败按类别返回人话原因。
-async fn fetch_weather_text(state: &AppState, city: &str) -> Result<String, WeatherError> {
-    let mut best: Option<Value> = None;
-    for variant in weather_city_variants(city) {
+/// 查天气（双源）：坐标优先用缓存，没有才逐个变体试地理编码并缓存；
+/// Open-Meteo 主源预报，429 限流/接口异常自动切 MET Norway 备源。
+/// 限流/接口异常/网络问题立即停试变体，只有「没这个城市」继续试。
+async fn fetch_weather_text(state: &AppState, city: &str) -> Result<WeatherOutcome, WeatherError> {
+    let cached = state.conn().ok()
+        .and_then(|conn| cached_geocode(&conn, city));
+    let (lat, lon) = match cached {
+        Some(pair) => pair,
+        None => {
+            let mut best: Option<Value> = None;
+            for variant in weather_city_variants(city) {
+                let resp = state.http
+                    .get("https://geocoding-api.open-meteo.com/v1/search")
+                    .query(&[("name", variant.as_str()), ("count", "5"),
+                             ("language", "zh"), ("format", "json")])
+                    .timeout(Duration::from_secs(8))
+                    .send().await
+                    .map_err(|e| WeatherError::network(e.is_timeout()))?;
+                let status = resp.status().as_u16();
+                let body: Value = resp.json().await.unwrap_or(Value::Null);
+                if let Some(picked) = parse_geocode_response(status, &body)? {
+                    best = Some(picked);
+                    break;
+                }
+            }
+            let first = best.ok_or_else(|| WeatherError::new("city_not_found",
+                format!("没找到「{city}」这个城市，试试写全称（如泉州市）")))?;
+            let lat = first.get("latitude").and_then(|v| v.as_f64())
+                .ok_or_else(|| WeatherError::new("api_error",
+                    "天气服务给的城市坐标不完整，晚点会自动再试"))?;
+            let lon = first.get("longitude").and_then(|v| v.as_f64())
+                .ok_or_else(|| WeatherError::new("api_error",
+                    "天气服务给的城市坐标不完整，晚点会自动再试"))?;
+            if let Ok(conn) = state.conn() {
+                let _ = set_setting(&conn, &weather_geo_key(city),
+                    &json!({"lat": lat, "lon": lon, "at": now_iso()}).to_string());
+            }
+            (lat, lon)
+        }
+    };
+    // 主源预报。
+    let primary: Result<String, WeatherError> = async {
         let resp = state.http
-            .get("https://geocoding-api.open-meteo.com/v1/search")
-            .query(&[("name", variant.as_str()), ("count", "5"),
-                     ("language", "zh"), ("format", "json")])
+            .get("https://api.open-meteo.com/v1/forecast")
+            .query(&[
+                ("latitude", lat.to_string()), ("longitude", lon.to_string()),
+                ("current", "temperature_2m,weather_code".to_string()),
+                ("timezone", "auto".to_string()),
+            ])
             .timeout(Duration::from_secs(8))
             .send().await
             .map_err(|e| WeatherError::network(e.is_timeout()))?;
         let status = resp.status().as_u16();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
-        if let Some(picked) = parse_geocode_response(status, &body)? {
-            best = Some(picked);
-            break;
+        parse_forecast_response(status, &body)
+    }.await;
+    match primary {
+        Ok(text) => Ok(WeatherOutcome {
+            text, source: "open-meteo", fallback_reason: None, expires_at: None,
+        }),
+        Err(e) if should_fallback_to_met(e.category) => {
+            let reason = if e.category == "rate_limited" {
+                "限流（HTTP 429）".to_string()
+            } else {
+                "接口异常".to_string()
+            };
+            match fetch_met_weather(state, lat, lon).await {
+                Ok((text, expires_at)) => Ok(WeatherOutcome {
+                    text, source: "met-norway",
+                    fallback_reason: Some(reason), expires_at,
+                }),
+                Err(met_e) => Err(WeatherError::new(e.category, format!(
+                    "{}；备源 MET Norway 也没查到（{}），晚点会自动再试",
+                    e.message, met_e.message))),
+            }
         }
+        Err(e) => Err(e),
     }
-    let first = best.ok_or_else(|| WeatherError::new("city_not_found",
-        format!("没找到「{city}」这个城市，试试写全称（如泉州市）")))?;
-    let lat = first.get("latitude").and_then(|v| v.as_f64())
-        .ok_or_else(|| WeatherError::new("api_error",
-            "天气服务给的城市坐标不完整，晚点会自动再试"))?;
-    let lon = first.get("longitude").and_then(|v| v.as_f64())
-        .ok_or_else(|| WeatherError::new("api_error",
-            "天气服务给的城市坐标不完整，晚点会自动再试"))?;
-    let resp = state.http
-        .get("https://api.open-meteo.com/v1/forecast")
-        .query(&[
-            ("latitude", lat.to_string()), ("longitude", lon.to_string()),
-            ("current", "temperature_2m,weather_code".to_string()),
-            ("timezone", "auto".to_string()),
-        ])
-        .timeout(Duration::from_secs(8))
-        .send().await
-        .map_err(|e| WeatherError::network(e.is_timeout()))?;
-    let status = resp.status().as_u16();
-    let body: Value = resp.json().await.unwrap_or(Value::Null);
-    parse_forecast_response(status, &body)
 }
 
 // ---------- 主动消息与日记 ----------
@@ -15773,6 +15929,44 @@ mod tests {
         assert!(!weather_backoff_active("network", 31.0));
         assert!(weather_backoff_active("api_error", 30.0));
         assert!(!weather_backoff_active("api_error", 61.0));
+    }
+
+    #[test]
+    fn weather_met_compact_sample_parses() {
+        // 脱敏样本：MET Norway compact 形状（坐标/时间均为示例）。
+        let body = json!({"properties": {"timeseries": [{
+            "time": "2027-01-02T04:00:00Z",
+            "data": {
+                "instant": {"details": {"air_temperature": 9.6}},
+                "next_1_hours": {"summary": {"symbol_code": "partlycloudy_day"}}
+            }}]}});
+        assert_eq!(parse_met_response(200, &body).unwrap(), "多云，约 10°C");
+        // next_6_hours 兜底 + 夜间后缀。
+        let body6 = json!({"properties": {"timeseries": [{
+            "data": {
+                "instant": {"details": {"air_temperature": -2.4}},
+                "next_6_hours": {"summary": {"symbol_code": "lightsnow_night"}}
+            }}]}});
+        assert_eq!(parse_met_response(200, &body6).unwrap(), "小雪，约 -2°C");
+        // 备源异常也分类，不误报。
+        assert_eq!(parse_met_response(403, &json!({})).unwrap_err().category,
+            "api_error");
+        assert_eq!(parse_met_response(200, &json!({})).unwrap_err().category,
+            "api_error");
+    }
+
+    #[test]
+    fn weather_primary_429_falls_back_to_met() {
+        // 主源 429 → 切备源；查不到城市/网络问题不切。
+        let e = parse_forecast_response(429, &json!({"error": true})).unwrap_err();
+        assert!(should_fallback_to_met(e.category));
+        assert!(should_fallback_to_met("api_error"));
+        assert!(!should_fallback_to_met("city_not_found"));
+        assert!(!should_fallback_to_met("network"));
+        // MET 坐标截断 4 位小数。
+        assert_eq!(truncate_coord(30.29365), 30.2936);
+        assert_eq!(truncate_coord(120.16199), 120.1619);
+        assert_eq!(truncate_coord(-0.123456), -0.1234);
     }
 
     #[test]

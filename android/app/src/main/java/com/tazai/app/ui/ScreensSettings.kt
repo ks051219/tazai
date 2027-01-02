@@ -491,7 +491,12 @@ fun ChatPrefsScreen(
                 } else {
                     weatherStatus.forEach { w ->
                         Text(
-                            if (w.ok) t("· ${w.city}：${w.text}（${weatherTimeLabel(w.at)}查的）")
+                            if (w.ok) t("· ${w.city}：${w.text}（${weatherTimeLabel(w.at)}查的）") +
+                                when (w.source) {
+                                    "met-norway" -> t("（备源 MET Norway）")
+                                    "open-meteo" -> t("（来源 Open-Meteo）")
+                                    else -> ""
+                                }
                             else t("· ${w.city}：没查到——${w.error}（${weatherTimeLabel(w.at)}）"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (w.ok) Palette.Ink else Palette.Danger,

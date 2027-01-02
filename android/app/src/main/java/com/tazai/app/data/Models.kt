@@ -456,6 +456,8 @@ data class WeatherStatus(
     val text: String,
     val error: String,
     val at: String,
+    /** 天气来源（0.4.1）：open-meteo 主源 / met-norway 备源，设置页标注。 */
+    val source: String = "",
 )
 
 fun parseWeatherStatus(o: JSONObject): List<WeatherStatus> {
@@ -469,6 +471,7 @@ fun parseWeatherStatus(o: JSONObject): List<WeatherStatus> {
             text = w.optSafeText("text").trim(),
             error = w.optSafeText("error").trim(),
             at = w.optSafeText("at").trim(),
+            source = w.optSafeText("source").trim(),
         )
     }
 }
