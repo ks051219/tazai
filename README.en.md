@@ -77,7 +77,7 @@ New here? See the [getting-started tutorial](docs/getting-started.en.md) (model 
 ## Privacy and data
 
 - Characters, chats, memories, and lorebooks are stored locally (SQLite). Nothing passes through any server of ours — this project has no server.
-- Network traffic goes to only four places: **the model API you configure yourself** (chat content is sent to that provider); **the voice provider you choose**, when voice is configured (the message being read is sent for synthesis); a weather service when cities are set (city names only); and GitHub for update checks.
+- Network traffic goes to only four places: **the model API you configure yourself** (chat content is sent to that provider); **the voice provider you choose**, when voice is configured (the message being read is sent for synthesis); a weather service when cities are set (Open-Meteo primary, MET Norway backup; only the city name and coordinates looked up from it, never real-time location); and GitHub for update checks.
 - Model API keys stay on the device; backup files never contain keys.
 - You need your own model API. The app supports OpenAI-compatible `/chat/completions` endpoints, prefilled with DeepSeek (`https://api.deepseek.com`) by default; multiple model profiles with primary/fallback are supported.
 

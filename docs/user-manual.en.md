@@ -16,7 +16,7 @@ The app ships without a model; you use your own model service. Three things to k
 
 - **Fees are charged by the model provider**: the app itself is free; each reply costs a little usage. Daily chat usually runs a few to a few dozen yuan a month — top up a small amount first.
 - **Characters and memories live on your phone**: settings, chats, memories and the journal are stored on this device, not uploaded to any server of ours (there is none).
-- **Chat content is sent to your chosen provider** to generate replies; your key stays on your phone. The only other network use: weather lookup by city name if you set cities, and GitHub for update checks.
+- **Chat content is sent to your chosen provider** to generate replies; your key stays on your phone. The only other network use: weather lookup if you set cities (Open-Meteo primary, MET Norway backup; city name and coordinates looked up from it only), and GitHub for update checks.
 
 The onboarding's second step gives one recommended route, **DeepSeek**: the endpoint and model name are prefilled and deep thinking is off by default — paste a key, tap "Test connection", and you can chat. No key yet? Tap the tutorial link; the in-app guide walks you through registering, topping up a small amount, creating an API key, and pasting it back.
 
