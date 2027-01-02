@@ -66,7 +66,6 @@ import com.tazai.app.data.CharacterItem
 import com.tazai.app.data.AppSettings
 import com.tazai.app.data.ChatMessage
 import com.tazai.app.data.Tts
-import com.tazai.app.data.shouldAutoVoice
 import com.tazai.app.data.friendlyError
 import com.tazai.app.data.parseMessageTimeMillis
 import com.tazai.app.data.stripAsteriskMarkers
@@ -310,25 +309,6 @@ fun ChatScreen(
                                 content = reply, level = "L0", createdAt = java.time.Instant.now().toString(),
                             )
                         )
-                        // 多语音档：每条回复自动备好语音（偶尔档只给主动消息，
-                        // 在启动/唤醒检查里备）。失败静默，文字始终在。
-                        val replyId = messages.lastOrNull()?.id ?: -1L
-                        val ttsSettings = ttsGate.settings
-                        if (ttsSettings != null && ttsSettings.ttsApiKeySet &&
-                            replyId > 0 &&
-                            shouldAutoVoice(ttsSettings.ttsFrequency, proactive = false)
-                        ) {
-                            scope.launch {
-                                runCatching {
-                                    Tts.ensureAudio(
-                                        chatContext, ttsSettings,
-                                        character.id, character.voiceId, reply,
-                                    )
-                                    Tts.markVoiced(chatContext, replyId)
-                                    ttsGate.voicedTick++
-                                }
-                            }
-                        }
                         // 成功才清空，而且只清刚发出去的那句；
                         // 发送期间新打的字保留不动。
                         if (input.trim() == text) input = ""
@@ -905,9 +885,10 @@ private fun ChatRowItem(
                         if (mine) msg.content else stripAsteriskMarkers(msg.content),
                         style = MaterialTheme.typography.bodyLarge,
                     )
-                    // 语音消息（0.4.0）：TA 的消息可点开听，文字始终保留；
-                    // 已带语音的显示语音条，没带的点「听 TA 说」现合成（有缓存不重复计费）。
-                    if (!mine && msg.content.isNotBlank()) {
+                    // 语音消息（0.4.1 定版）：只有已带语音（主动语音）
+                    // 才显示播放条；普通文字消息不显示播放按钮，
+                    // 文字始终保留。
+                    if (!mine && voiced && msg.content.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -931,8 +912,7 @@ private fun ChatRowItem(
                                 when {
                                     voiceBusy -> t("正在合成语音…")
                                     voicePlaying -> t("正在播放，点一下停")
-                                    voiced -> t("语音 · 点开听")
-                                    else -> t("听 TA 说")
+                                    else -> t("语音 · 点开听")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Palette.Accent,

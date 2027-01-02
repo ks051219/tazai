@@ -4,7 +4,7 @@
 
 A single-user, multi-character AI companionship app for Android. It is not another SillyTavern: character cards and lorebooks are just the doorway to bring characters in. The core is **long-term, raising-style companionship** — a character's personality, forms of address, and relationship with you evolve as you spend time together; they reach out to you proactively, remember what matters, and let small things fade.
 
-Current version: 0.4.0 (early development; features and UI are still changing quickly).
+Current version: 0.4.1 (early development; features and UI are still changing quickly).
 
 New here? See the [getting-started tutorial](docs/getting-started.en.md) (model setup, your first TA); details and FAQ are in the [user manual](docs/user-manual.en.md).
 
@@ -32,7 +32,7 @@ New here? See the [getting-started tutorial](docs/getting-started.en.md) (model 
 - **Daily life vs. small theater**: everyday chat stays grounded in daily life; the small theater is a separate space where you perform scenes together with the character. Flirtation in daily chat follows the relationship setting, and theater-level content stays inside the theater.
 - **On-device first**: a single APK with an embedded Rust backend. No remote server; your data stays on your phone.
 
-## Features (0.4.0)
+## Features (0.4.1)
 
 - Multi-character raising-style companionship: import SillyTavern character cards or create your own; import and edit lorebooks (world books); confirm gender (female / male / other) on creation or import, and pronouns follow across the app (she / he / TA)
 - Daily chat with real-time awareness; long-press a message to quote it, pin it as an important memory, regenerate, delete, or copy
@@ -85,7 +85,7 @@ New here? See the [getting-started tutorial](docs/getting-started.en.md) (model 
 - First-launch onboarding (welcome → add a model → create your first TA → done); a weekly life line for each TA, wish keepsakes, and shared-moment invitations in the journal
 - Your own gender/pronouns in your identity (and per theater persona) — never inferred when left blank; character gender is confirmed on import instead of defaulting to female
 - Background keep-alive with proper notification/battery/autostart guidance; custom quiet hours; update dialog with plain-language release notes
-- **TA's voice (0.4.0)**: pick a voice provider (Volcano Doubao recommended / Fish Audio / MiniMax / custom OpenAI-compatible) under Me → Chat preferences → TA's voice; tap messages in chat to listen, text always stays; text-only / occasional / lots-of-voice frequencies, per-character voice IDs; provider fees per character (Volcano about ¥0.3/1,000 Chinese characters), voice key stays on-device and out of backups
+- **TA's voice (0.4.0)**: pick a voice provider (Volcano Doubao recommended / Fish Audio / MiniMax / custom OpenAI-compatible) under Me → Chat preferences → TA's voice; voice only rides on proactive messages (tap to listen), daily replies have no voice button, text always stays; text-only (proactive stays text) / occasional (about one in three proactive messages) / lots-of-voice (every proactive message) govern proactive messages only, per-character voice IDs; provider fees per character (Volcano about ¥0.3/1,000 Chinese characters), voice key stays on-device and out of backups
 - **Model page redesign (0.4.0)**: key-status bar, "who's working now" rows, full-width key status on profile cards, long explanations folded
 - **Scheduled wake-ups (0.4.0)**: no persistent notification; wakes about every half hour to check proactive messages and only notifies when TA reaches out; can be turned off (proactive messages may then be delayed), with battery/autostart guidance by brand
 - Extension packs in five kinds (character / story / life / rule incl. prompt packs / function): declared applicability scope (all / pick on import / specific character packages), initial memories, Ed25519 author signatures, rule packs with priorities, and Markdown content files alongside the JSON manifest; older JSON packs remain compatible

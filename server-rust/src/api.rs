@@ -11098,20 +11098,137 @@ fn weather_context_text(lines: &[String]) -> String {
     )
 }
 
-/// 刷新双城市天气缓存（异步；失败静默不注入聊天，但记录到设置页可见）。
+/// 天气失败分类（0.4.1）：限流 / 接口异常 / 查不到城市 / 网络问题，
+/// 设置页文案与日志都按类别说人话，不再一律报「缺少当前数据」。
+#[derive(Debug)]
+struct WeatherError {
+    category: &'static str,
+    message: String,
+}
+
+impl WeatherError {
+    fn new(category: &'static str, message: impl Into<String>) -> Self {
+        Self { category, message: message.into() }
+    }
+    fn rate_limited() -> Self {
+        Self::new("rate_limited",
+            "天气服务暂时限流了（查得太频繁或今日额度用完），不是城市填错；先歇一会儿，晚点会自动再试")
+    }
+    fn api(status: u16) -> Self {
+        Self::new("api_error",
+            format!("天气服务暂时异常（HTTP {status}），晚点会自动再试"))
+    }
+    fn network(timeout: bool) -> Self {
+        Self::new("network", if timeout {
+            "查天气超时（网络慢或天气服务连不上），晚点会自动再试"
+        } else {
+            "连不上天气服务（网络问题），晚点会自动再试"
+        })
+    }
+}
+
+/// 失败退避分钟数：限流歇久点（反复重试只会加重限流），
+/// 查不到城市一天内不自动重试（改了城市名是新键、手动查可绕过），
+/// 网络/接口异常短退避。
+fn weather_backoff_minutes(category: &str) -> f64 {
+    match category {
+        "rate_limited" => 180.0,
+        "city_not_found" => 1440.0,
+        "api_error" => 60.0,
+        _ => 30.0,
+    }
+}
+
+/// 纯函数：距上次失败 elapsed 分钟时是否还在退避期内。
+fn weather_backoff_active(category: &str, elapsed_minutes: f64) -> bool {
+    elapsed_minutes >= 0.0 && elapsed_minutes < weather_backoff_minutes(category)
+}
+
+fn weather_fail_key(city: &str) -> String {
+    format!("weather_fail_{}", city.trim())
+}
+
+/// 读失败退避记录；还在退避期内返回类别。记录损坏/时间读不出按无退避。
+fn weather_failure_backoff(conn: &Connection, city: &str) -> Option<&'static str> {
+    let raw = get_setting(conn, &weather_fail_key(city));
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let at = v.get("at").and_then(|x| x.as_str())?;
+    // days_since 解析失败回 0 会误判刚失败，先确认时间本身可解析。
+    chrono::DateTime::parse_from_rfc3339(at).ok()?;
+    let category = match v.get("category").and_then(|x| x.as_str()).unwrap_or("") {
+        "rate_limited" => "rate_limited",
+        "city_not_found" => "city_not_found",
+        "api_error" => "api_error",
+        _ => "network",
+    };
+    if weather_backoff_active(category, days_since(at) * 24.0 * 60.0) {
+        Some(category)
+    } else {
+        None
+    }
+}
+
+/// 状态码/错误体分类（纯函数，脱敏样本单测）：429=限流，
+/// 非 2xx 或 error:true=接口异常；正常返回 None。
+fn weather_status_error(status: u16, body: &Value) -> Option<WeatherError> {
+    if status == 429 {
+        return Some(WeatherError::rate_limited());
+    }
+    if !(200..300).contains(&status)
+        || body.get("error").and_then(|v| v.as_bool()) == Some(true)
+    {
+        return Some(WeatherError::api(status));
+    }
+    None
+}
+
+/// 解析地理编码返回（纯函数）：Ok(Some)=挑中结果，Ok(None)=没这个城市，
+/// Err=限流/接口异常（调用方立即停，不再试其他变体加重限流）。
+fn parse_geocode_response(status: u16, body: &Value) -> Result<Option<Value>, WeatherError> {
+    if let Some(e) = weather_status_error(status, body) {
+        return Err(e);
+    }
+    if !body.is_object() {
+        return Err(WeatherError::new("api_error", "天气服务返回读不懂，晚点会自动再试"));
+    }
+    match body.get("results").and_then(|r| r.as_array()) {
+        Some(results) => Ok(pick_geocode_result(results)),
+        None => Ok(None),
+    }
+}
+
+/// 解析预报返回（纯函数）：先查状态码再找 current，429 不再误报缺数据。
+fn parse_forecast_response(status: u16, body: &Value) -> Result<String, WeatherError> {
+    if let Some(e) = weather_status_error(status, body) {
+        return Err(e);
+    }
+    let current = body.get("current").ok_or_else(|| WeatherError::new(
+        "api_error", "天气服务这次没给当前天气，晚点会自动再试"))?;
+    let temp = current.get("temperature_2m").and_then(|v| v.as_f64())
+        .ok_or_else(|| WeatherError::new(
+            "api_error", "天气服务这次没给温度，晚点会自动再试"))?;
+    let code = current.get("weather_code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    Ok(format!("{}，约 {:.0}°C", weather_code_label(code), temp))
+}
+
+/// 刷新双城市天气缓存（异步；失败静默不注入聊天，但写日志、
+/// 记录到设置页可见，并退避一段时间不自动重试）。
 async fn refresh_weather(state: &AppState, character_id: i64) {
     let cities: Vec<String> = {
         let Ok(conn) = state.conn() else { return };
         let mut out: Vec<String> = Vec::new();
         if let Ok(Some(c)) = load_character(&conn, character_id) {
-            if !c.city.trim().is_empty() && cached_weather(&conn, &c.city).is_none() {
+            if !c.city.trim().is_empty()
+                && cached_weather(&conn, &c.city).is_none()
+                && weather_failure_backoff(&conn, &c.city).is_none() {
                 out.push(c.city.trim().to_string());
             }
         }
         let user_city = get_setting(&conn, "user_city");
         if !user_city.trim().is_empty()
             && !out.iter().any(|x| x == user_city.trim())
-            && cached_weather(&conn, &user_city).is_none() {
+            && cached_weather(&conn, &user_city).is_none()
+            && weather_failure_backoff(&conn, &user_city).is_none() {
             out.push(user_city.trim().to_string());
         }
         out
@@ -11122,9 +11239,12 @@ async fn refresh_weather(state: &AppState, character_id: i64) {
 }
 
 async fn refresh_weather_city(state: &AppState, city: &str, force: bool) {
-    if !force {
-        if let Ok(conn) = state.conn() {
-            if cached_weather(&conn, city).is_some() { return; }
+    if let Ok(conn) = state.conn() {
+        if !force && cached_weather(&conn, city).is_some() { return; }
+        // 退避期内不自动重试；手动「查一下天气」可绕过一般退避，
+        // 但限流退避连手动也尊重——再查只会加重限流，设置页已有说明。
+        if let Some(category) = weather_failure_backoff(&conn, city) {
+            if !force || category == "rate_limited" { return; }
         }
     }
     match fetch_weather_text(state, city).await {
@@ -11132,60 +11252,55 @@ async fn refresh_weather_city(state: &AppState, city: &str, force: bool) {
             if let Ok(conn) = state.conn() {
                 let _ = set_setting(&conn, &weather_cache_key(city),
                     &json!({"at": now_iso(), "text": text}).to_string());
+                let _ = set_setting(&conn, &weather_fail_key(city), "");
                 record_weather_result(&conn, city, true, &text, "");
             }
         }
-        Err(reason) => {
+        Err(e) => {
+            // 失败写应用日志：只记城市与原因类别/人话，不记密钥与对话。
+            app_log(&state.db_path, "WARN", "weather.fetch",
+                &format!("城市「{city}」天气查询失败（{}）：{}；{} 分钟内不自动重试",
+                    e.category, e.message,
+                    weather_backoff_minutes(e.category) as i64));
             if let Ok(conn) = state.conn() {
-                record_weather_result(&conn, city, false, "", &reason);
+                let _ = set_setting(&conn, &weather_fail_key(city),
+                    &json!({"at": now_iso(), "category": e.category,
+                            "error": e.message}).to_string());
+                record_weather_result(&conn, city, false, "", &e.message);
             }
         }
     }
 }
 
 /// 查天气：城市名变体逐个试地理编码（泉州→泉州市），挑最佳结果；
-/// 超时 8 秒（原 3 秒在移动网络太短）。失败返回人话原因供设置页显示。
-async fn fetch_weather_text(state: &AppState, city: &str) -> Result<String, String> {
+/// 超时 8 秒。限流/接口异常/网络问题立即停（不再试变体加重负担），
+/// 只有「没这个城市」才继续试下一个变体。失败按类别返回人话原因。
+async fn fetch_weather_text(state: &AppState, city: &str) -> Result<String, WeatherError> {
     let mut best: Option<Value> = None;
-    let mut last_err = String::new();
     for variant in weather_city_variants(city) {
-        match state.http
+        let resp = state.http
             .get("https://geocoding-api.open-meteo.com/v1/search")
             .query(&[("name", variant.as_str()), ("count", "5"),
                      ("language", "zh"), ("format", "json")])
             .timeout(Duration::from_secs(8))
             .send().await
-        {
-            Ok(resp) => match resp.json::<Value>().await {
-                Ok(geo) => {
-                    if let Some(results) = geo.get("results").and_then(|r| r.as_array()) {
-                        if let Some(picked) = pick_geocode_result(results) {
-                            best = Some(picked);
-                            break;
-                        }
-                    }
-                }
-                Err(e) => last_err = format!("地理编码返回读不懂：{e}"),
-            },
-            Err(e) => {
-                last_err = if e.is_timeout() {
-                    "查天气超时（网络慢或 open-meteo 不可达）".to_string()
-                } else {
-                    format!("连不上天气服务：{e}")
-                };
-            }
+            .map_err(|e| WeatherError::network(e.is_timeout()))?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        if let Some(picked) = parse_geocode_response(status, &body)? {
+            best = Some(picked);
+            break;
         }
     }
-    let first = best.ok_or_else(|| {
-        if last_err.is_empty() {
-            format!("没找到「{city}」这个城市，试试写全称（如泉州市）")
-        } else { last_err }
-    })?;
+    let first = best.ok_or_else(|| WeatherError::new("city_not_found",
+        format!("没找到「{city}」这个城市，试试写全称（如泉州市）")))?;
     let lat = first.get("latitude").and_then(|v| v.as_f64())
-        .ok_or_else(|| "地理编码结果缺少坐标".to_string())?;
+        .ok_or_else(|| WeatherError::new("api_error",
+            "天气服务给的城市坐标不完整，晚点会自动再试"))?;
     let lon = first.get("longitude").and_then(|v| v.as_f64())
-        .ok_or_else(|| "地理编码结果缺少坐标".to_string())?;
-    let fc: Value = state.http
+        .ok_or_else(|| WeatherError::new("api_error",
+            "天气服务给的城市坐标不完整，晚点会自动再试"))?;
+    let resp = state.http
         .get("https://api.open-meteo.com/v1/forecast")
         .query(&[
             ("latitude", lat.to_string()), ("longitude", lon.to_string()),
@@ -11194,18 +11309,11 @@ async fn fetch_weather_text(state: &AppState, city: &str) -> Result<String, Stri
         ])
         .timeout(Duration::from_secs(8))
         .send().await
-        .map_err(|e| if e.is_timeout() {
-            "查天气超时（网络慢或 open-meteo 不可达）".to_string()
-        } else { format!("连不上天气服务：{e}") })?
-        .json().await
-        .map_err(|e| format!("天气返回读不懂：{e}"))?;
-    let current = fc.get("current").ok_or_else(|| "天气返回缺少当前数据".to_string())?;
-    let temp = current.get("temperature_2m").and_then(|v| v.as_f64())
-        .ok_or_else(|| "天气返回缺少温度".to_string())?;
-    let code = current.get("weather_code").and_then(|v| v.as_i64()).unwrap_or(-1);
-    Ok(format!("{}，约 {:.0}°C", weather_code_label(code), temp))
+        .map_err(|e| WeatherError::network(e.is_timeout()))?;
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    parse_forecast_response(status, &body)
 }
-
 
 // ---------- 主动消息与日记 ----------
 
@@ -15607,6 +15715,64 @@ mod tests {
         assert!(text.contains("出门") && text.contains("穿衣") && text.contains("冷暖"), "{text}");
         assert!(text.contains("主动问") && text.contains("才") && text.contains("数字"), "{text}");
         assert!(weather_context_text(&[]).is_empty());
+    }
+
+    #[test]
+    fn weather_forecast_429_is_rate_limited_not_missing_data() {
+        // 脱敏样本：open-meteo 限流返回（0.4.1 实测预报接口 HTTP 429）。
+        let body = json!({"error": true,
+            "reason": "Daily API request limit exceeded. Please try again tomorrow."});
+        let e = parse_forecast_response(429, &body).unwrap_err();
+        assert_eq!(e.category, "rate_limited");
+        assert!(e.message.contains("限流"), "{}", e.message);
+        assert!(!e.message.contains("缺少"), "{}", e.message);
+    }
+
+    #[test]
+    fn weather_forecast_status_and_shape_classified() {
+        // 接口异常：非 2xx / 200 带 error / 缺 current 都归 api_error。
+        let e = parse_forecast_response(500, &json!({"error": true, "reason": "x"}))
+            .unwrap_err();
+        assert_eq!(e.category, "api_error");
+        let e = parse_forecast_response(200, &json!({"error": true})).unwrap_err();
+        assert_eq!(e.category, "api_error");
+        let e = parse_forecast_response(200, &json!({"latitude": 30.0})).unwrap_err();
+        assert_eq!(e.category, "api_error");
+        // 正常样本照常出人话。
+        let ok = parse_forecast_response(200, &json!({
+            "current": {"temperature_2m": 18.4, "weather_code": 0}})).unwrap();
+        assert_eq!(ok, "晴，约 18°C");
+    }
+
+    #[test]
+    fn weather_geocode_not_found_vs_rate_limited() {
+        // 查不到城市：200 无 results → Ok(None)，调用方继续试变体，
+        // 全试完才报 city_not_found。
+        assert!(parse_geocode_response(200, &json!({"generationtime_ms": 0.1}))
+            .unwrap().is_none());
+        assert!(parse_geocode_response(200, &json!({"results": []}))
+            .unwrap().is_none());
+        // 限流立即 Err，调用方停试变体。
+        let e = parse_geocode_response(429, &json!({"error": true})).unwrap_err();
+        assert_eq!(e.category, "rate_limited");
+        // 正常样本挑得中。
+        let picked = parse_geocode_response(200, &json!({"results": [
+            {"name": "杭州", "latitude": 30.29, "longitude": 120.16,
+             "country_code": "CN", "feature_code": "PPLA", "population": 1000000}
+        ]})).unwrap().unwrap();
+        assert_eq!(picked["name"], "杭州");
+    }
+
+    #[test]
+    fn weather_failure_backoff_windows() {
+        assert!(weather_backoff_active("rate_limited", 60.0));
+        assert!(!weather_backoff_active("rate_limited", 181.0));
+        assert!(weather_backoff_active("city_not_found", 600.0));
+        assert!(!weather_backoff_active("city_not_found", 1441.0));
+        assert!(weather_backoff_active("network", 10.0));
+        assert!(!weather_backoff_active("network", 31.0));
+        assert!(weather_backoff_active("api_error", 30.0));
+        assert!(!weather_backoff_active("api_error", 61.0));
     }
 
     #[test]

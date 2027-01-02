@@ -22,12 +22,18 @@ class TtsTest {
     }
 
     @Test fun autoVoiceByFrequency() {
-        assertFalse(shouldAutoVoice("text", proactive = true))
-        assertFalse(shouldAutoVoice("text", proactive = false))
-        assertTrue(shouldAutoVoice("occasional", proactive = true))
-        assertFalse(shouldAutoVoice("occasional", proactive = false))
-        assertTrue(shouldAutoVoice("many", proactive = true))
-        assertTrue(shouldAutoVoice("many", proactive = false))
+        // 0.4.1：三档只管主动语音，日常回复永不自动带语音。
+        assertFalse(shouldAutoVoice("text", proactive = true, messageId = 3))
+        assertFalse(shouldAutoVoice("text", proactive = false, messageId = 3))
+        // 偶尔：约三分之一主动消息（id 能被 3 整除的）。
+        assertTrue(shouldAutoVoice("occasional", proactive = true, messageId = 3))
+        assertTrue(shouldAutoVoice("occasional", proactive = true, messageId = 6))
+        assertFalse(shouldAutoVoice("occasional", proactive = true, messageId = 4))
+        assertFalse(shouldAutoVoice("occasional", proactive = true, messageId = 5))
+        assertFalse(shouldAutoVoice("occasional", proactive = false, messageId = 3))
+        // 多语音：每条主动都带，日常回复仍不带。
+        assertTrue(shouldAutoVoice("many", proactive = true, messageId = 4))
+        assertFalse(shouldAutoVoice("many", proactive = false, messageId = 4))
     }
 
     @Test fun cacheKeyStableAndScoped() {

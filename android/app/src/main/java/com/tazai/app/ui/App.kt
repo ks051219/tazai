@@ -817,7 +817,7 @@ private suspend fun runStartupChecks(
                             runCatching {
                                 val s = Api.settings()
                                 if (s.ttsApiKeySet &&
-                                    shouldAutoVoice(s.ttsFrequency, proactive = true)
+                                    shouldAutoVoice(s.ttsFrequency, proactive = true, messageId = msg.id)
                                 ) {
                                     Tts.ensureAudio(context, s, c.id, c.voiceId, msg.content)
                                     Tts.markVoiced(context, msg.id)

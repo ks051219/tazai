@@ -311,7 +311,7 @@ class KeepAliveWakeReceiver : BroadcastReceiver() {
                 )
                 // 偶尔/多语音：主动消息自动带语音（先合成缓存，点开即播）。
                 if (settings != null && settings.ttsApiKeySet && msg != null &&
-                    shouldAutoVoice(settings.ttsFrequency, proactive = true)
+                    shouldAutoVoice(settings.ttsFrequency, proactive = true, messageId = msg.id)
                 ) {
                     runCatching {
                         Tts.ensureAudio(context, settings, c.id, c.voiceId, msg.content)

@@ -1292,16 +1292,23 @@ fun normalizeTtsFrequency(raw: String): String = when (raw.trim().lowercase()) {
 }
 
 /**
- * 是否自动给这条 TA 消息带语音（0.4.0）：
- * 只文字永不自动；偶尔语音只给主动消息/早安这类偶发消息；
- * 多语音给每条 TA 回复。手动点播放不受频率限制。
+ * 是否自动给这条 TA 消息带语音（0.4.1 定版：只主动语音带播放，
+ * 日常回复永不自动合成、也不显示播放按钮）。三档只管主动消息：
+ * 只文字永不；偶尔语音约三分之一主动消息（按消息 id 确定性挑，
+ * 同一条重查结果不变）；多语音每条主动消息都带。
  */
-fun shouldAutoVoice(frequency: String, proactive: Boolean): Boolean =
-    when (normalizeTtsFrequency(frequency)) {
+fun shouldAutoVoice(
+    frequency: String,
+    proactive: Boolean,
+    messageId: Long = 0L,
+): Boolean {
+    if (!proactive) return false
+    return when (normalizeTtsFrequency(frequency)) {
         "text" -> false
         "many" -> true
-        else -> proactive
+        else -> messageId > 0 && messageId % 3L == 0L
     }
+}
 
 /** 模型配置对象，字段形状容错；掩码也兼容旧字段名 api_key。 */
 fun parseModelProfile(o: JSONObject): ModelProfile {

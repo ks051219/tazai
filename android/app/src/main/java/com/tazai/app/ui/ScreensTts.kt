@@ -183,7 +183,7 @@ fun TtsSettingsScreen(onBack: () -> Unit, showMessage: (String) -> Unit) {
         item {
             ScreenHeader(
                 t("TA 的声音"),
-                t("让 TA 的消息能点开听；文字始终保留"),
+                t("TA 主动找你时可能带语音；文字始终保留"),
                 onBack,
             )
             Text(
@@ -193,7 +193,7 @@ fun TtsSettingsScreen(onBack: () -> Unit, showMessage: (String) -> Unit) {
             )
         }
         item {
-            SettingsSectionCard(t("语音频率"), t("TA 多常自动带语音；手动点播放不受限")) {
+            SettingsSectionCard(t("语音频率"), t("只管 TA 主动找你时的语音；日常回复不带语音")) {
                 ChoiceChips(
                     TTS_FREQUENCIES.map { it.second },
                     TTS_FREQUENCIES.first { it.first == frequency }.second,
@@ -203,9 +203,9 @@ fun TtsSettingsScreen(onBack: () -> Unit, showMessage: (String) -> Unit) {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     when (frequency) {
-                        "text" -> t("只文字：TA 不自动发语音，你点哪条听哪条。")
-                        "many" -> t("多语音：TA 每条回复都自动备好语音，点开就听；费用也最高。")
-                        else -> t("偶尔语音（默认）：主动消息、早安这类偶发消息自动带语音，日常回复点哪条听哪条。")
+                        "text" -> t("只文字：TA 主动找你也只发文字，不带语音。")
+                        "many" -> t("多语音：TA 每次主动找你都带语音，点开就听；费用也最高。日常回复仍是文字。")
+                        else -> t("偶尔语音（默认）：TA 主动找你时约三分之一带语音；日常回复是文字，不带语音按钮。")
                     },
                     style = MaterialTheme.typography.bodySmall, color = Palette.Muted,
                 )
